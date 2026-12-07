@@ -374,7 +374,16 @@ end
         @test_throws CircuitSolveError initialize_nonlinear(shared;initial=Dict("c1"=>0.1,"xmodel.voltage"=>0.2))
         linearregistry=load_model_catalog()
         rf=instantiate_model(linearregistry,"rf.attenuator","xrf";ports=Dict("input"=>("a","0"),"output"=>("b","0")))
-        @test_throws ArgumentError compile_models(ModelAssembly(linearregistry,parse_netlist("R1 a 0 50\nR2 b 0 50");instances=[a,rf]))
+        # RF multiports in nonlinear assemblies are lowered as exact state-space
+        # blocks (TODO/17 step 3; formerly rejected).
+        rfbase=parse_netlist("V1 s 0 DC 1\nRS s a 50\nRL b 0 50")
+        rfc=compile_models(ModelAssembly(linearregistry,rfbase;instances=[a,rf]))
+        explicit=compile_models(ModelAssembly(linearregistry,rfbase;instances=[a,state_space_instance(rf)]))
+        @test rfc.E==explicit.E && rfc.K==explicit.K && rfc.unknown_names==explicit.unknown_names
+        rfop=solve_dc(rfc)
+        @test rfop.state==solve_dc(explicit).state
+        @test node_voltage(rfop,"a")≈0.5 rtol=1e-12
+        @test node_voltage(rfop,"b")≈0.5*rf.parameters["amplitude"] rtol=1e-12
         register_model!(registry,linearregistry.definitions[("electrical.resistor",1)])
         resistor=instantiate_model(registry,"electrical.resistor","xr";parameters=Dict("r"=>2.0),
             ports=Dict("branch"=>("a","0")))

@@ -130,3 +130,131 @@ Timings are machine- and workload-dependent. The report includes setup cost,
 which should be amortized over repeated solves before claiming a net benefit.
 
 FD/HB projection and unification of solver/time-step policy remain deferred.
+
+## Local error control (wave 3)
+
+`solve_transient(model, times; adaptive=true, reltol=1e-3, vntol=1e-6,
+abstol=1e-12, initial_step=maxstep/16)` replaces the fixed nominal grid by
+local-truncation-error control for `CompiledTDModel`s (full `TD()`, `ReducedTD()`
+and `ReducedLinearCircuit` models). Steps still land exactly on every output
+sample and breakpoint; inside each interval the step follows a divided-difference
+LTE estimate of the accepted history (trapezoidal `h³|x⁽³⁾|/12`, backward Euler
+and the second step after a restart `h²|x⁽²⁾|/2`), checked per probe
+(`reltol*max(|y_new|,|y_old|) + vntol|abstol`, on the state part `C*x`) and on
+the state vector (normwise, `reltol` relative). Rejected steps shrink by
+`max(0.2, 0.9*err^(-1/(p+1)))`, accepted steps grow at most 2×, and the
+history restarts at `t0` and at every breakpoint. Planned steps are quantized to
+half-octaves of `maxstep` so device-free models reuse their factorizations;
+`maxsteps` bounds accepted plus rejected steps. `metadata.rejected_steps`
+reports rejections. `adaptive=false` (default) is unchanged.
+
+The control is local (per step); the global error follows the tolerance but is
+not bounded by it. Compare against a tight fixed-step reference when claiming a
+waveform accuracy.
+
+## Latency: device bypass and partitioned corrector (wave 3)
+
+Two opt-in keywords of the same solver target circuits whose activity is
+localized (a long line driven at one end, a mesh with one active corner):
+
+- `bypass=true` (`bypass_reltol=1e-3`, `bypass_vntol=1e-6`,
+  `bypass_abstol=1e-12`, `bypass_chgtol=1e-14`): SPICE `BYPASS` for retained
+  devices. A device whose local coordinates and linearly predicted outputs
+  moved less than the tolerances since its last Jacobian evaluation is not
+  re-evaluated; its cached Jacobian is stamped *bitwise unchanged* and its values
+  are the cached linearization at the new coordinates. Results agree with the
+  unbypassed run to these tolerances.
+- `partition=:domains|:btf|:auto`, `domain_size`, `latency_tol`: passed to the
+  corrector's `LinearSolveCache` (below). Because bypassed devices restamp
+  identical Jacobian values, the blocks around latent devices keep their
+  factorizations (partial refactorization).
+
+`metadata` reports `device_kernel_evaluations`, `device_bypassed` and the
+`partition` statistics.
+
+## Partitioned, latency-aware linear solves
+
+`LinearSolveCache(; partition=false|true|:auto|:btf|:domains, domain_size=256,
+latency_tol=0.0)` (contract 1 unchanged; `partition=false` is the default and
+the monolithic path bit for bit):
+
+- The partition is computed on the **value pattern**: stored entries that were
+  nonzero in at least one factorization since the sparse pattern was set. Fixed
+  superset Jacobian patterns store explicit zeros (gmin slots, charge slots at
+  `α = 0`, unused device footprints); structural BTF on the stored pattern is
+  why KLU's own BTF had to be disabled. A maximum transversal (MC21) is found on
+  the value pattern; a stored zero that later becomes nonzero across blocks
+  triggers a new partition (`partition_updates`).
+- `:btf`: block-triangular form (Tarjan strongly connected components), forward
+  block substitution, scalar 1×1 blocks. Effective for one-way coupling
+  (controlled sources; DC Jacobians whose charge slots are stored zeros).
+  Irreducible matrices (typical TD Jacobians) stay monolithic.
+- `:domains`: bordered block-diagonal form from nested BFS-level bisection of
+  the matched, symmetrized value graph (domains of at most `domain_size`
+  unknowns plus separator border), solved through the Schur complement on the
+  border (KLU). The first solve after a factorization checks the residual
+  (iterative refinement / monolithic fallback if the bordered solve is not
+  backward stable).
+- `:auto` (`true`): BTF when it splits into several blocks none larger than
+  `n/2`; otherwise domains from `n >= 2*domain_size`; otherwise monolithic.
+- **Partial refactorization**: only blocks whose equilibrated values changed are
+  refactored (with their Schur contributions). With `latency_tol > 0`, blocks
+  whose entries moved by at most `latency_tol` keep their factors (latent
+  blocks); every solve is then refined against the current matrix, and stale
+  blocks are refactored exactly if refinement stalls. Blocks with an exactly
+  zero right-hand side are not solved.
+- **Singularity**: every block / Schur complement is checked with the same
+  pivot-ratio screen and condition estimate; if any is singular or deficient the
+  factorization falls back to the monolithic path, which decides (singular input
+  still raises `CircuitSolveError`; a backoff avoids retrying every call).
+- Warm partitioned `factorize!`/`solve!` allocate nothing.
+  `partition_statistics(cache)` reports blocks, border size and counters.
+- `with_linear_solve_options(f; partition=..., domain_size=..., latency_tol=...)`
+  sets these defaults (task-local dynamic scope) for every cache created inside
+  `f`, e.g. the nonlinear TD/DC Newton caches, until the integrator plumbs an
+  explicit keyword.
+
+### Measurements (`benchmark/latency_mor.jl`)
+
+M1 Max, Julia 1.11, one thread (other jobs were running; ratios are more
+reliable than absolute times).
+
+Refactorization when the values change in one corner only (alternating `A` and
+`A′`), `partition=:domains`:
+
+| Matrix | Monolithic KLU refactor | Partitioned | Speedup | Blocks / border |
+|---|---:|---:|---:|---:|
+| line, n = 20 000 (`domain_size` 1000) | 738 µs | 349 µs | 2.1× | 35 / 34 |
+| line, n = 200 000 | 9.12 ms | 3.28 ms | 2.8× | 335 / 334 |
+| mesh 100×100 (`domain_size` 1024) | 9.50 ms | 4.18 ms | 2.3× | 14 / 428 |
+| mesh 200×200 | 88.4 ms | 38.6 ms | 2.3× | 62 / 2 031 |
+
+Solutions agree to 1e-13 relative. The bookkeeping (equilibration, one scan
+for changed blocks) is `O(nnz)` per factorization and the Schur border is
+refactored whenever any domain changes, which bounds the gain; a partitioned
+solve costs 1.1–2× a monolithic one.
+
+Full sparse TD (`compile_td(…; mode=TD())`, fixed grid, 101 samples) of a 60×60
+RC mesh with diodes in one 4×4 corner: default 898 ms; `bypass=true` 868 ms
+(4 914 instead of 13 696 kernel calls, max deviation 4e-13 V);
+`partition=:domains` 726 ms (6 411 block refactorizations skipped, 1e-16);
+both 723 ms (**1.24×**). Per-step `O(n)` work (sparse products, residuals,
+recording) remains.
+
+Nonlinear TD of a 4 000-node diode ladder (a diode at every node: activity is
+global, no bypass in that integrator) inside
+`with_linear_solve_options(partition=:domains, domain_size=512)`: identical
+results (6e-16) but 476 ms instead of 323 ms: every Newton iteration changes
+every block, so partitioning only adds overhead. Use it where activity is
+localized.
+
+Local error control on a 200-section RC line reduced to order 21 (41 samples
+5 ms apart, 0.1 ms pulse edges, error against a 2 µs fixed-step reference):
+
+| Run | Steps | Rejected | Max error (V) |
+|---|---:|---:|---:|
+| fixed, on the samples | 79 | 0 | 3.4e-1 |
+| fixed, `maxstep = 0.5 ms` | 429 | 0 | 1.9e-3 |
+| fixed, `maxstep = 50 µs` | 4 029 | 0 | 2.7e-6 |
+| `adaptive=true, reltol=1e-3` | 124 | 6 | 2.3e-4 |
+| `adaptive=true, reltol=1e-4` | 210 | 8 | 5.6e-5 |

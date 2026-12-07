@@ -85,17 +85,9 @@ function NonlinearHBProblem(c::CompiledNonlinearCircuit,f0,harmonics;
         end
     end
     for b in c.blocks
-        b.instance.implementation.validity == :librating_phase || continue
-        p = only(b.instance.ports)
-        for e in c.netlist.elements
-            e.kind == :V || continue
-            a = _incidence(c.nodes,e.positive,e.negative,length(c.unknown_names))
-            (a == b.map[1,:] || a == -b.map[1,:]) &&
-                !iszero(real(values[e.name][1])) &&
-                throw(ArgumentError("imposed mean junction voltage requires phase winding; librating HB cannot represent it"))
-        end
+        _branch_hb_problem_check(b.instance.implementation, c, b, values)
     end
-    blocks = _linear_blocks(linear_blocks)
+    blocks = _circuit_linear_blocks(c,linear_blocks)
     terms = _linear_block_terms(c,blocks,[k*f for k in 0:h])
     return NonlinearHBProblem(c,f,h,source,values,ns,B,A,T,Vector{Any}(blocks),terms)
 end
@@ -343,15 +335,7 @@ function solve_hb(p::NonlinearHBProblem;initial=nothing,operating_point=nothing,
     state = hb_coefficients(run.x,n,h)
     samples = reshape(run.x,n,2h+1)*p.synthesis'
     for b in c.blocks
-        b.instance.implementation.validity == :librating_phase || continue
-        y = b.map*samples
-        critical = constitutive_values(b.instance.implementation,zeros(3)).df[1,3]
-        abs(real(dot(b.map[1,:],state[:,1]))) <= 1e-12 &&
-            maximum(abs,y[3,:]) < π &&
-            abs(real(dot(b.map[2,:],state[:,1]))) < critical*(1-128eps()) ||
-            throw(ArgumentError("HB junction trajectory leaves the zero phase well or has mean voltage; winding/running states unsupported"))
-        abs(real(dot(b.map[3,:],state[:,1]))) < π/2 ||
-            throw(ArgumentError("HB junction mean phase is on an unstable/out-of-well branch"))
+        _branch_hb_solution_check(b.instance.implementation, b, state, samples)
     end
     residual = hb_coefficients(run.residual,n,h)
     return NonlinearHBResult(c,p,p.f0,state,residual,run.residual_norm,run.iterations,

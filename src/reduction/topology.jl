@@ -44,9 +44,9 @@ subgraphs), and a `report` NamedTuple counting every applied transformation
 (`merged_shorts`, `series_resistors`, `parallel`, `dangling`, `floating`,
 `floating_elements`, `condensed_nodes`, `schur_resistors`).
 """
-struct SimplificationMap
-    original::Netlist
-    simplified::Netlist
+struct SimplificationMap{N<:Netlist,S<:Netlist}
+    original::N
+    simplified::S
     steps::Vector{_NodeStep}
     currents::Dict{String,_CurrentRecipe}
     undetermined::Set{String}
@@ -100,7 +100,7 @@ end
 _is_short(e) = e.kind == :V && !_netlist_has_excitation(e)
 
 mutable struct _TopologyState
-    elements::Vector{NetlistElement}
+    elements::Vector{NetlistElement{Float64}}
     alive::BitVector
     adjacency::Dict{String,Set{Int}}
     pinned::Set{String}
@@ -812,6 +812,9 @@ end
 function _simplified_assembly(assembly::ModelAssembly, keep)
     assembly.base === nothing && return assembly
     terminals = reduce(vcat, (_instance_nodes(m) for m in assembly.instances); init=String[])
+    for b in assembly.linear_blocks, pair in b.terminals
+        append!(terminals, pair)
+    end
     known = Set(terminals)
     for e in assembly.base.elements
         push!(known, e.name)
@@ -821,5 +824,5 @@ function _simplified_assembly(assembly::ModelAssembly, keep)
     unknown = [k for k in requested if !(k in known || _node_name(k) in known)]
     isempty(unknown) || throw(ArgumentError("keep entries $unknown are not nodes or elements of the assembly"))
     base, _ = simplify_netlist(assembly.base; keep=unique(vcat(requested, terminals)), strict_keep=false)
-    return ModelAssembly(assembly.registry, base; instances=assembly.instances)
+    return ModelAssembly(assembly.registry, base; instances=vcat(assembly.instances, assembly.linear_blocks))
 end

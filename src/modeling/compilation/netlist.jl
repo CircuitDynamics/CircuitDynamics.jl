@@ -38,8 +38,8 @@ function _sparse_incidence(lookup::AbstractDict{String,Int}, positive, negative,
     return sparsevec(indices, values, dimension)
 end
 
-_all_finite(A::SparseMatrixCSC) = all(isfinite, nonzeros(A))
-_all_finite(A) = all(isfinite, A)
+_all_finite(A::SparseMatrixCSC) = _circuit_allfinite(nonzeros(A))
+_all_finite(A) = _circuit_allfinite(A)
 
 """
 Compile a netlist to the sparse MNA descriptor `E*dx/dt + K*x = source`.
@@ -54,7 +54,7 @@ branch rows), G `gm*(vc⁺-vc⁻)` and F `gain*i_ctrl` (currents positive-to-neg
 through the element). K adds `-M = -k*sqrt(L1*L2)` to the coupled inductor rows of
 `E`; every coupled group's inductance matrix must be positive semidefinite.
 """
-function compile_netlist(netlist::Netlist)
+function compile_netlist(netlist::Netlist{T}) where T
     # Revalidate public mutable containers before stamping.
     netlist = Netlist(netlist.elements; ports=netlist.ports, title=netlist.title)
     nodes = String[]
@@ -73,12 +73,12 @@ function compile_netlist(netlist::Netlist)
     end
     n, m = length(nodes), length(nodes) + length(branches)
     branch_row = Dict{String,Int}(name => n + k for (k, name) in enumerate(branches))
-    KI, KJ, KV = Int[], Int[], Float64[]
-    EI, EJ, EV = Int[], Int[], Float64[]
+    KI, KJ, KV = Int[], Int[], T[]
+    EI, EJ, EV = Int[], Int[], T[]
     sources = Dict{String,Vector{Float64}}()
     index(node) = node == "0" ? 0 : lookup[node]
     branch = n
-    couplings = NetlistElement[]
+    couplings = NetlistElement{T}[]
     for element in netlist.elements
         p = index(element.positive)
         q = index(element.negative)
@@ -149,7 +149,7 @@ function compile_netlist(netlist::Netlist)
     end
     k = sparse(KI, KJ, KV, m, m)
     e = sparse(EI, EJ, EV, m, m)
-    _all_finite(k) && _all_finite(e) || throw(ArgumentError("circuit stamps exceed Float64 range"))
+    _all_finite(k) && _all_finite(e) || throw(ArgumentError("circuit stamps contain nonfinite coefficients"))
     return LinearCircuit(netlist, nodes, branches, k, e, sources)
 end
 
@@ -212,13 +212,13 @@ function _check_inductance_matrix(couplings, inductance)
         local_index = Dict(g => k for (k, g) in enumerate(members))
         L = zeros(length(members), length(members))
         for (k, g) in enumerate(members)
-            L[k, k] = inductance[names[g]]
+            L[k, k] = _circuit_primal(inductance[names[g]])
         end
         for e in couplings
             i = get(local_index, position[e.coupled[1]], 0)
             i == 0 && continue
             j = local_index[position[e.coupled[2]]]
-            mutual = e.value * sqrt(L[i, i] * L[j, j])
+            mutual = _circuit_primal(e.value) * sqrt(L[i, i] * L[j, j])
             L[i, j] += mutual
             L[j, i] += mutual
         end

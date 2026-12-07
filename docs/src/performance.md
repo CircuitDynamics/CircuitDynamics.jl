@@ -1,5 +1,9 @@
 # Performance
 
+This page reports measurements. For the settings and techniques that make your
+own simulations faster (engines, methods, tolerances, simplification,
+reduction, threads) see [Speeding up simulations](optimization.md).
+
 All comparisons use one workload: an N-section LC low-pass ladder between 50 Ω
 terminations. Each section is a 100 nH series inductor and a 40 pF shunt
 capacitor, so the image impedance is 50 Ω.

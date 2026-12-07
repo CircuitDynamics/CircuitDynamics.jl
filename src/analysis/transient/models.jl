@@ -1,9 +1,5 @@
 export ModelTransientResult
 
-_transient_descriptor(circuit::CompiledModelCircuit, branches) = _descriptor_split(circuit, circuit.storage)
-_transient_initial(circuit::CompiledModelCircuit, descriptor, branches, initial, rhs, atol, rtol) =
-    _descriptor_initial(circuit, descriptor, circuit.storage_names, initial, rhs, atol, rtol)
-
 """
 Original unknown×time states/derivatives and primitive currents. Total stored
 energy/balance is `nothing` if any realization lacks a verified energy contract.
@@ -51,37 +47,59 @@ function _circuit_power(circuit::CompiledModelCircuit, branches, state, sources)
     return power
 end
 
+# Stored energy and its balance against the integrated source/supply power,
+# with the trapezoidal rule's exact discrete identity (midpoint state, mean
+# source values) between consecutive reported states.
+function _model_energy_series(circuit::CompiledModelCircuit, time, state, sources)
+    branches = _transient_branches(circuit)
+    names = [e.name for e in circuit.netlist.elements if e.kind in (:V, :I)]
+    values(k) = Float64[sources[name][k] for name in names]
+    stored = [_circuit_energy(circuit, branches, view(state, :, k)) for k in axes(state, 2)]
+    balance = zeros(length(time))
+    work = 0.0
+    for k in 2:length(time)
+        midpoint = (state[:, k-1] .+ state[:, k]) ./ 2
+        work += (time[k]-time[k-1]) * _circuit_power(circuit, branches, midpoint, (values(k-1) .+ values(k)) ./ 2)
+        balance[k] = stored[k] - stored[1] - work
+    end
+    return stored, balance
+end
+
+"""
+    solve_transient(circuit::CompiledModelCircuit, times; waveforms=Dict(), initial=nothing,
+                    method=:trapezoidal, maxstep=nothing, maxsteps=1_000_000, breakpoints=Float64[])
+
+Fixed-step transient of a linear model circuit on the unified transient engine
+(`solve_transient(circuit.dae, …; adaptive=false)`: steps of the output spacing
+unless `maxstep` is smaller). `waveforms` accepts every source law of the
+nonlinear engine (constants, sinusoids, PULSE/PWL/EXP/SFFM, callables),
+`initial` storage names (C, L, model states) or node voltages. Stored energy
+and balance include the multiports' certified quadratic storage, supply and
+dissipation (exact for the trapezoidal rule when reported states are steps).
+"""
 function solve_transient(circuit::CompiledModelCircuit, times; waveforms=Dict(), initial=nothing,
                          method=:trapezoidal, maxstep=nothing, maxsteps=1_000_000,
-                         initial_atol=0, initial_rtol=1e-10, kwargs...)
-    isempty(kwargs) || throw(ArgumentError("model TD supports constants/sinusoids only; callbacks, PULSE and breakpoints are unsupported"))
+                         breakpoints=Float64[], kwargs...)
+    isempty(kwargs) ||
+        throw(ArgumentError("unsupported model TD keyword(s): $(join(keys(kwargs), ", "))"))
     all(m -> :td in m.definition.capabilities, circuit.instances) ||
         throw(ArgumentError("an assembled model does not support TD"))
-    elements = filter(e -> e.kind in (:V, :I), circuit.netlist.elements)
-    any(e -> e.waveform !== nothing, elements) && throw(ArgumentError("PULSE model sources are unsupported"))
-    overrides = _transient_overrides(waveforms, [e.name for e in elements], "waveform")
-    for value in values(overrides)
-        value isa SinusoidalSource || (value isa Real && !(value isa Bool)) ||
-            throw(ArgumentError("model TD accepts explicit constants or SinusoidalSource, not opaque callables"))
+    method in (:trapezoidal, :backward_euler) ||
+        throw(ArgumentError("model TD method must be :trapezoidal or :backward_euler"))
+    # A storage dictionary is an exact initial state (unlisted storage = 0).
+    if initial isa AbstractDict
+        values = _transient_overrides(initial, circuit.storage_names, "initial storage")
+        initial = isempty(circuit.storage_names) ? nothing : Dict{String,Float64}(name =>
+            _transient_real(get(values, name, 0.0), "initial $name") for name in circuit.storage_names)
     end
-    result = _solve_linear_transient(circuit, times; waveforms, initial, method, maxstep,
-        maxsteps, initial_atol, initial_rtol)
-    branches = _transient_branches(circuit)
-    descriptor = _transient_descriptor(circuit, branches)
-    laws = [(name=e.name, stamp=circuit.source_stamps[e.name], law=get(overrides, e.name, e.dc)) for e in elements]
-    derivative = zeros(size(result.state))
-    for (column, time) in enumerate(result.time)
-        rhs, rhs_rate = zeros(size(circuit.K, 1)), zeros(size(circuit.K, 1))
-        for law in laws
-            rhs .+= law.stamp .* result.sources[law.name][column]
-            rhs_rate .+= law.stamp .* _model_source_rate(law.law, time)
-        end
-        rate = isempty(descriptor.dynamic) ? Float64[] :
-            _transient_solve(descriptor.differential_factor,
-                transpose(descriptor.dynamic) * (rhs - circuit.K*result.state[:, column]))
-        derivative[:, column] .= _transient_state(circuit, descriptor, rate, rhs_rate)
-    end
-    return ModelTransientResult(circuit, result.time, result.state, derivative, result.currents,
-        result.sources, circuit.energy_supported ? result.stored_energy : nothing,
-        circuit.energy_supported ? result.energy_balance : nothing, result.method, result.steps)
+    # Default: one step per output interval (outputs are steps, so the energy
+    # identity below is exact).
+    samples = collect(times)
+    maxstep === nothing && length(samples) >= 2 && (maxstep = maximum(diff(Float64.(samples))))
+    r = solve_transient(circuit.dae, times; waveforms, initial, method, adaptive=false, maxstep,
+        maxsteps, breakpoints, energy=false)
+    stored, balance = circuit.energy_supported ?
+        _model_energy_series(circuit, r.time, r.state, r.sources) : (nothing, nothing)
+    return ModelTransientResult(circuit, r.time, r.state, r.derivative, r.currents, r.sources,
+        stored, balance, r.method, r.steps)
 end

@@ -209,7 +209,9 @@ added together.
 
 ## Authoring another linear model
 
-[Catalog metadata](../models/catalog.toml) records schema version, stable
+[Catalog metadata](../models/catalog.toml) — generated from each model's
+`_declare_catalog!` declaration next to its factory (`write_model_catalog`
+regenerates the file; a test keeps it in sync) — records schema version, stable
 ID/version, description, parameter units/defaults/bounds, oriented ports and
 references, capabilities, validity, energy contract and noise status.
 Unknown/missing schema fields and wrong unit tags are rejected.
@@ -280,9 +282,11 @@ minimum compatibility declaration is retained, not claimed newly certified.
 - `linear_hb` is an exact LTI harmonic solve, not a new nonlinear Newton HB
   implementation. Passing a compiled model circuit to nonlinear `HBProblem`
   is rejected; the existing nonlinear netlist/network APIs remain separate.
-- Model-circuit TD supports constants and `SinusoidalSource`. PULSE,
-  arbitrary callables, callbacks and hotspot attachments are rejected on
-  this path, rather than quietly approximated.
+- Model-circuit TD runs on the unified nonlinear engine (fixed steps at the
+  requested outputs unless `maxstep` is smaller): constants, every source law
+  (`SinusoidalSource`, PULSE/`PulseSource`, PWL, EXP, SFFM) and callables
+  `t -> value` are supported and breakpoints are honoured. Callbacks and
+  hotspot attachments are rejected.
 - No automatic thermal or active model noise. `model_noise` explicitly
   rejects inference, including for passive catalog elements.
 - No fitted frequency tables, exact delays, complex/frequency-dependent RF

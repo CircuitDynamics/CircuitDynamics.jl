@@ -34,7 +34,7 @@ works without blocks).
 function solve_ac(c::CompiledNonlinearCircuit,frequency::Frequency;
                   operating_point, sources=Dict(), linear_blocks=[])
     _nl_capability(c,:ac)
-    blocks = _linear_blocks(linear_blocks)
+    blocks = _circuit_linear_blocks(c,linear_blocks)
     if operating_point === :auto
         operating_point = isempty(blocks) ? solve_dc(c) : solve_dc(c,blocks)
     end

@@ -4,6 +4,10 @@
 
 # CircuitDynamics.jl
 
+[![Julia tests](https://github.com/itstorque/CircuitDynamics.jl/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/itstorque/CircuitDynamics.jl/actions/workflows/ci.yml)
+[![Docs](https://github.com/itstorque/CircuitDynamics.jl/actions/workflows/docs.yml/badge.svg?branch=main)](https://github.com/itstorque/CircuitDynamics.jl/actions/workflows/docs.yml)
+[![Documentation: dev](https://img.shields.io/badge/docs-dev-blue.svg)](https://www.itstorque.com/CircuitDynamics.jl/dev/)
+
 A native Julia circuit and RF simulator built around one shared equation form.
 Circuits — from SPICE decks, Julia netlists, a versioned model catalog or
 user-written devices — are elaborated into a single sparse modified-nodal DAE
@@ -24,6 +28,19 @@ Touchstone, vector fitting) sit on top of the same core.
 Version 0.1, unregistered, and under active development: APIs may change
 and coverage is incomplete (see [Limitations](#limitations)).
 
+## Citation
+
+If you use CircuitDynamics.jl in research, please cite the software using the
+metadata in [CITATION.cff](CITATION.cff) and include the commit hash used, since
+the project is under active development.
+
+> Torque El Dandachi. *CircuitDynamics.jl: A native Julia circuit and RF
+> simulator* [Computer software].
+> <https://github.com/itstorque/CircuitDynamics.jl>.
+
+The repository's **Cite this repository** link provides APA and BibTeX exports.
+There is no companion paper yet; this citation refers to the software itself.
+
 ## Acknowledgments and references
 
 CircuitDynamics.jl is an independent implementation, and it owes a lot to prior
@@ -33,10 +50,8 @@ each source.
 
 - **scikit-rf** [1] inspired the RF network layer: its network conventions
   (S/Z/Y/T, media, Touchstone handling) and its test-driven, well-documented
-  approach. Parity tests run against a reference checkout of scikit-rf. The scattering conversions and the
-  Redheffer cascade follow its BSD-licensed `network.py` and the papers cited
-  there [9, 10, 11]. This package is not affiliated with or endorsed by
-  scikit-rf and makes no Python API compatibility promise.
+  approach. Parity tests and timings run against scikit-rf as a numerical
+  oracle.
 - **JosephsonCircuits.jl** [2] (K. P. O'Brien) inspired how to structure
   harmonic-balance analysis of superconducting circuits in Julia and serves as a
   benchmark and cross-check for the Josephson-junction cases; the underlying
@@ -58,6 +73,8 @@ each source.
   harmonic-balance loader informed the model design) shaped netlist semantics,
   device models and benchmarks. No code from these tools is included.
 - **Numerical methods:** PRIMA [12], vector fitting [19] and KLU [20].
+- **Cryogenic noise:** the opt-in Callen-Welton symmetrized thermal-noise
+  convention follows [22]; the classical noise defaults are unchanged.
 
 Attribution notices and redistribution terms are in [NOTICE](NOTICE) and
 [LICENSE](LICENSE).
@@ -92,7 +109,7 @@ Attribution notices and redistribution terms are in [NOTICE](NOTICE) and
 10. R. B. Marks and D. F. Williams, "A general waveguide circuit theory," *J.
     Res. Natl. Inst. Stand. Technol.* **97**, 533 (1992).
 11. R. Redheffer (1959), linear fractional/star-product cascade, as cited in
-    scikit-rf. **TODO:** exact reference as given in [NOTICE](NOTICE).
+    scikit-rf. **TODO:** exact reference.
 12. A. Odabasioglu, M. Celik and L. T. Pileggi, "PRIMA: passive reduced-order
     interconnect macromodeling algorithm," *IEEE Trans. CAD* **17**, 645 (1998).
 13. V. Karam, O. Medeiros, T. E. Dandachi, M. Castellani, R. Foster,
@@ -115,6 +132,9 @@ Attribution notices and redistribution terms are in [NOTICE](NOTICE) and
     and J. C. Bardin, "A superconducting nanowire can be modeled by using
     SPICE," *Supercond. Sci. Technol.* **31**, 055010 (2018).
     doi:[10.1088/1361-6668/aab149](https://doi.org/10.1088/1361-6668/aab149).
+22. "A Multiport Approach to Thermal Noise and Scattering Parameter Simulation
+    of Cryogenic Experiments," arXiv:2209.04008 (2022).
+    <https://arxiv.org/abs/2209.04008>.
 
 ## Architecture: from definitions to solves
 

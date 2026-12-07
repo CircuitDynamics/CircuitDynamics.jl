@@ -139,3 +139,56 @@ function SpiceMOSFET(; polarity::Symbol=:nmos, vto=0.0, kp=2e-5, gamma=0.0, phi=
 end
 _catalog_spice_nmos(p) = SpiceMOSFET(; polarity=:nmos, (Symbol(k) => v for (k, v) in p)...)
 _catalog_spice_pmos(p) = SpiceMOSFET(; polarity=:pmos, (Symbol(k) => v for (k, v) in p)...)
+
+# Catalog declaration (generates the TOML catalog entry; see `write_model_catalog`).
+_declare_catalog!(_catalog_spice_nmos, :semiconductor, "spice_nmos";
+    id="spice.nmos", version=1,
+    description="SPICE level-1 NMOS (Shichman-Hodges) with Meyer-type charges",
+    capabilities=["dc", "ac", "td", "hb"],
+    validity="Level-1 square law; charge-conserving Meyer-type gate charges; bulk junction diodes with SPICE default IS and gmin; no temperature or noise",
+    energy="passive", noise="unsupported",
+    parameters=[
+        (name="vto", unit="volt", default=0.0),
+        (name="kp", unit="ampere_per_volt_squared", default=2.0e-5, lower=0, strict_lower=true),
+        (name="gamma", unit="sqrt_volt", default=0.0, lower=0),
+        (name="phi", unit="volt", default=0.6, lower=0, strict_lower=true),
+        (name="lambda", unit="per_volt", default=0.0, lower=0),
+        (name="rd", unit="ohm", default=0.0, lower=0),
+        (name="rs", unit="ohm", default=0.0, lower=0),
+        (name="cbd", unit="farad", default=0.0, lower=0),
+        (name="cbs", unit="farad", default=0.0, lower=0),
+        (name="cgso", unit="farad_per_meter", default=0.0, lower=0),
+        (name="cgdo", unit="farad_per_meter", default=0.0, lower=0),
+        (name="cgbo", unit="farad_per_meter", default=0.0, lower=0),
+        (name="tox", unit="meter", default=0.0, lower=0),
+        (name="w", unit="meter", default=0.0001, lower=0, strict_lower=true),
+        (name="l", unit="meter", default=0.0001, lower=0, strict_lower=true),
+        (name="m", unit="one", default=1.0, lower=0, strict_lower=true),
+        (name="gmin", unit="siemens", default=1.0e-12, lower=0)],
+    terminals=["d", "g", "s", "b"])
+
+_declare_catalog!(_catalog_spice_pmos, :semiconductor, "spice_pmos";
+    id="spice.pmos", version=1,
+    description="SPICE level-1 PMOS (Shichman-Hodges) with Meyer-type charges",
+    capabilities=["dc", "ac", "td", "hb"],
+    validity="Level-1 square law; charge-conserving Meyer-type gate charges; bulk junction diodes with SPICE default IS and gmin; no temperature or noise",
+    energy="passive", noise="unsupported",
+    parameters=[
+        (name="vto", unit="volt", default=0.0),
+        (name="kp", unit="ampere_per_volt_squared", default=2.0e-5, lower=0, strict_lower=true),
+        (name="gamma", unit="sqrt_volt", default=0.0, lower=0),
+        (name="phi", unit="volt", default=0.6, lower=0, strict_lower=true),
+        (name="lambda", unit="per_volt", default=0.0, lower=0),
+        (name="rd", unit="ohm", default=0.0, lower=0),
+        (name="rs", unit="ohm", default=0.0, lower=0),
+        (name="cbd", unit="farad", default=0.0, lower=0),
+        (name="cbs", unit="farad", default=0.0, lower=0),
+        (name="cgso", unit="farad_per_meter", default=0.0, lower=0),
+        (name="cgdo", unit="farad_per_meter", default=0.0, lower=0),
+        (name="cgbo", unit="farad_per_meter", default=0.0, lower=0),
+        (name="tox", unit="meter", default=0.0, lower=0),
+        (name="w", unit="meter", default=0.0001, lower=0, strict_lower=true),
+        (name="l", unit="meter", default=0.0001, lower=0, strict_lower=true),
+        (name="m", unit="one", default=1.0, lower=0, strict_lower=true),
+        (name="gmin", unit="siemens", default=1.0e-12, lower=0)],
+    terminals=["d", "g", "s", "b"])

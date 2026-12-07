@@ -52,8 +52,10 @@ perf_td(c, T; kwargs...) = solve_transient(c, range(0, T; length=11);
             short, long = perf_td(c, 5e-8; method, jacobian_reuse=reuse), perf_td(c, 2e-7; method, jacobian_reuse=reuse)
             extra_steps = (long.steps + long.rejected_steps) - (short.steps + short.rejected_steps)
             @test extra_steps > 100
-            a_short = @allocated perf_td(c, 5e-8; method, jacobian_reuse=reuse)
-            a_long = @allocated perf_td(c, 2e-7; method, jacobian_reuse=reuse)
+            # Minimum over repeats: one-off compilation/caching work is noise,
+            # a per-step allocation would show up in every repeat.
+            a_short = minimum(@allocated(perf_td(c, 5e-8; method, jacobian_reuse=reuse)) for _ in 1:3)
+            a_long = minimum(@allocated(perf_td(c, 2e-7; method, jacobian_reuse=reuse)) for _ in 1:3)
             println("TD_STEP_ALLOCATION method=$method reuse=$reuse extra_steps=$extra_steps bytes=$(a_long - a_short)")
             # Allow bookkeeping noise (restart lists), far below one vector per step.
             @test a_long - a_short <= 4096

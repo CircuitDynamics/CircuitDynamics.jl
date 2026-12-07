@@ -1,8 +1,17 @@
+_nl_instance_capable(m,analysis) = analysis in m.definition.capabilities ||
+    (m.implementation isa MetaComponent && analysis in (:dc,:hb) && :linear_hb in m.definition.capabilities) ||
+    (m.implementation isa RealMultiport && analysis == :dc && :ac in m.definition.capabilities)
+# Frequency-domain `LinearBlock`s have no time-domain realization.
+_nl_capabilities(instances; frequency_blocks::Bool=false) =
+    Symbol[a for a in (:dc,:ac,:td,:hb) if all(m -> _nl_instance_capable(m,a), instances) &&
+        !(frequency_blocks && a == :td)]
 function _nl_capability(c,analysis)
-    all(m->analysis in m.definition.capabilities ||
-        (m.implementation isa MetaComponent && analysis in (:dc,:hb) &&
-         :linear_hb in m.definition.capabilities),c.instances) ||
-        throw(ArgumentError("one catalog instance does not declare $analysis capability"))
+    analysis == :td && hasproperty(c,:linear_blocks) && !isempty(c.linear_blocks) &&
+        throw(ArgumentError("frequency-domain LinearBlocks have no transient realization; use " *
+            "LinearStateSpaceBlock/state_space_instance (or vector_fit + state_space) for TD"))
+    capable = hasproperty(c,:capabilities) ? analysis in c.capabilities :
+        all(m->_nl_instance_capable(m,analysis),c.instances)
+    capable || throw(ArgumentError("one catalog instance does not declare $analysis capability"))
 end
 function _nl_static_sources(c,overrides,field)
     elements = filter(e->e.kind in (:I,:V),c.netlist.elements)
@@ -35,11 +44,6 @@ function _nl_guess(c,initial)
 end
 function _nl_stationary_branch(c,x)
     for b in c.blocks
-        b.instance.implementation.validity == :librating_phase || continue
-        y = b.map*x
-        critical = constitutive_values(b.instance.implementation,zeros(3)).df[1,3]
-        abs(y[1]) <= 1e-12 && abs(y[3]) < π/2 &&
-            abs(y[2]) < critical*(1-128eps()) ||
-            throw(ArgumentError("junction $(b.instance.name) requires zero voltage and stable zero-well phase |delta|<pi/2; specify a subcritical bias/guess"))
+        _branch_stationary_check(b.instance.implementation, b, x)
     end
 end

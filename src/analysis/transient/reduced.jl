@@ -65,12 +65,24 @@ struct CompiledTDModel
     C::Matrix{Float64}
     D::Matrix{Float64}
     probes::Vector{Tuple{String,String,String}}
-    sources::Vector{NetlistElement}
+    sources::Vector{NetlistElement{Float64}}
     devices::Vector{_TDRetainedDevice}
     row_scales::Vector{Float64}
     metadata::NamedTuple
 end
 
+"""
+Result of `solve_transient` on a `CompiledTDModel` (`compile_td`,
+`compile_reduced_td`) or `ReducedLinearCircuit`: `outputs` are the compiled
+probes by sample `time` (access with `node_voltage`/`branch_current`; other
+observables are not reconstructed), `state` the compiled coordinates at the
+samples (empty with `save_state=false`), `sources` the source values,
+`stored_energy` the passive plus retained-device stored energy, `method`,
+`steps`, `refinements`; `metadata` merges the model metadata with solver
+counters (`corrector`, `device_evaluations`, `jacobian_factorizations`,
+`adaptive`, `rejected_steps`, `device_kernel_evaluations`, `device_bypassed`,
+`partition`).
+"""
 struct ReducedTransientResult
     circuit::CompiledTDModel
     time::Vector{Float64}
@@ -86,6 +98,8 @@ end
 
 function _td_input(input)
     if input isa ModelAssembly
+        isempty(input.linear_blocks) ||
+            throw(ArgumentError("ReducedTD/compile_td has no time-domain realization of frequency-domain LinearBlocks"))
         any(m -> m.implementation isa RealMultiport, input.instances) &&
             throw(ArgumentError("ReducedTD/compile_td supports passive RLC blocks and retained constitutive devices, not RF wave realizations"))
         for m in input.instances
@@ -106,6 +120,8 @@ function _td_input(input)
         end
         return Netlist(elements), devices
     elseif input isa CompiledNonlinearCircuit
+        isempty(input.linear_blocks) ||
+            throw(ArgumentError("ReducedTD/compile_td has no time-domain realization of frequency-domain LinearBlocks"))
         isempty(input.devices) ||
             throw(ArgumentError("ReducedTD/compile_td does not support N-terminal devices yet; use the full nonlinear TD"))
         return Netlist(input.netlist.elements), [_copy_model_instance(b.instance) for b in input.blocks]
@@ -539,6 +555,18 @@ function compile_td(input; probes, mode=TD(), options=ReductionOptions())
     return CompiledTDModel(M,K,Bnew,Cnew,p.D,normalized,copy(p.sources),blocks,row_scales,metadata)
 end
 
+"""
+    compile_reduced_td(input; probes, options=ReductionOptions()) -> CompiledTDModel
+
+`compile_td(input; probes, mode=ReducedTD(), options)`: Krylov (real rational,
+congruence) projection of the eligible passive RLC coordinates of a netlist,
+hierarchy, `ModelAssembly` or compiled circuit, adaptively ordered until every
+sampled source/probe (and retained-device interface) transfer meets
+`options` on `[0, options.bandwidth]`, else `ReductionToleranceError`.
+Nonlinear constitutive devices, their terminals and states are retained
+exactly; instances/elements marked non-reducible keep their coordinates.
+Integrate with `solve_transient` (see `docs/reduced-td.md`).
+"""
 compile_reduced_td(input; kwargs...) = compile_td(input; mode=ReducedTD(),kwargs...)
 
 """Passive source-to-probe transfer `[probe, source, frequency]`; nonlinear laws require operating-point AC instead."""
@@ -576,6 +604,20 @@ mutable struct _TDEvaluator
     stamps::Vector{Matrix{Int}}
     storage::Vector{BitVector}
     evaluations::Int
+    # Opt-in device bypass (latency): cached local coordinates/outputs per device
+    # at its last Jacobian evaluation; see `_td_bypass_ok`.
+    bypass::Bool
+    bypass_tolerances::NTuple{4,Float64}
+    cy::Vector{Vector{Float64}}
+    cq::Vector{Vector{Float64}}
+    cf::Vector{Vector{Float64}}
+    cdq::Vector{Matrix{Float64}}
+    cdf::Vector{Matrix{Float64}}
+    bq::Vector{Vector{Float64}}
+    bf::Vector{Vector{Float64}}
+    cvalid::Vector{Bool}
+    device_evaluations::Int
+    bypassed::Int
 end
 
 function _td_nzindex(A::SparseMatrixCSC, i::Int, j::Int)
@@ -594,7 +636,8 @@ function _td_scatter(pattern::SparseMatrixCSC, A::SparseMatrixCSC)
     return values
 end
 
-function _td_evaluator(c::CompiledTDModel)
+function _td_evaluator(c::CompiledTDModel; bypass::Bool=false,
+                       bypass_tolerances::NTuple{4,Float64}=(1e-3, 1e-6, 1e-12, 1e-14))
     M, K = sparse(c.M), sparse(c.K)
     n = size(K, 1)
     PI, PJ = Int[], Int[]
@@ -615,8 +658,42 @@ function _td_evaluator(c::CompiledTDModel)
     dq = SparseMatrixCSC(n, n, copy(pattern.colptr), copy(rowvals(pattern)), copy(dq0))
     df = SparseMatrixCSC(n, n, copy(pattern.colptr), copy(rowvals(pattern)), copy(df0))
     coordinates = [zeros(size(b.map, 1)) for b in c.devices]
+    N = [size(b.map, 1) for b in c.devices]
+    R = [length(b.rows) for b in c.devices]
     return _TDEvaluator(M, K, zeros(n), zeros(n), dq, df, dq0, df0, c.devices,
-        coordinates, entries, stamps, storage, 0)
+        coordinates, entries, stamps, storage, 0, bypass, bypass_tolerances,
+        [zeros(k) for k in N], [zeros(r) for r in R], [zeros(r) for r in R],
+        [zeros(r, k) for (r, k) in zip(R, N)], [zeros(r, k) for (r, k) in zip(R, N)],
+        [zeros(r) for r in R], [zeros(r) for r in R], fill(false, length(N)), 0, 0)
+end
+
+# SPICE-style bypass test for retained device `d` at local coordinates `y`: every
+# coordinate moved by at most `reltol*max(|y|,|y_old|) + tol` (vntol for
+# voltages, abstol for currents/other) since its last Jacobian evaluation, and
+# the linearly predicted outputs stay within `reltol*|out| + abstol/chgtol`.
+# On success the predicted (linearized) outputs are left in `bq`/`bf`.
+function _td_bypass_ok(ev::_TDEvaluator, d::Int, y::Vector{Float64}, model)
+    reltol, vntol, abstol, chgtol = ev.bypass_tolerances
+    cy = ev.cy[d]
+    @inbounds for j in eachindex(y)
+        tol = model.coordinates[j].quantity == :current ? abstol : vntol
+        abs(y[j] - cy[j]) <= reltol * max(abs(y[j]), abs(cy[j])) + tol || return false
+    end
+    cq, cf, cdq, cdf, bq, bf = ev.cq[d], ev.cf[d], ev.cdq[d], ev.cdf[d], ev.bq[d], ev.bf[d]
+    @inbounds for i in eachindex(cq)
+        dq, df = 0.0, 0.0
+        for j in eachindex(y)
+            delta = y[j] - cy[j]
+            dq += cdq[i, j] * delta
+            df += cdf[i, j] * delta
+        end
+        bq[i] = cq[i] + dq
+        bf[i] = cf[i] + df
+        current_row = model.rows[i].quantity == :current
+        abs(df) <= reltol * max(abs(bf[i]), abs(cf[i])) + (current_row ? abstol : vntol) || return false
+        abs(dq) <= reltol * max(abs(bq[i]), abs(cq[i])) + (current_row ? chgtol : vntol * 1e-12) || return false
+    end
+    return true
 end
 
 function _td_kernel(model, y)
@@ -645,7 +722,19 @@ function _td_evaluate!(ev::_TDEvaluator, x::AbstractVector; jacobian::Bool=true)
         @inbounds for e in eachindex(I)
             y[I[e]] += V[e] * x[J[e]]
         end
-        lq, lf, ldq, ldf = _td_kernel(b.instance.implementation, y)
+        model = b.instance.implementation
+        if ev.bypass && ev.cvalid[d] && _td_bypass_ok(ev, d, y, model)
+            lq, lf, ldq, ldf = ev.bq[d], ev.bf[d], ev.cdq[d], ev.cdf[d]
+            ev.bypassed += 1
+        else
+            lq, lf, ldq, ldf = _td_kernel(model, y)
+            ev.device_evaluations += 1
+            if ev.bypass && jacobian
+                copyto!(ev.cy[d], y); copyto!(ev.cq[d], lq); copyto!(ev.cf[d], lf)
+                copyto!(ev.cdq[d], ldq); copyto!(ev.cdf[d], ldf)
+                ev.cvalid[d] = true
+            end
+        end
         rows, stored = b.rows, ev.storage[d]
         @inbounds for i in eachindex(rows)
             ev.q[rows[i]] += lq[i]
@@ -696,6 +785,156 @@ function _td_source_values(c,laws,t)
         for (j,law) in enumerate(laws)]
 end
 
+# Half-octave step ladder below `limit` (factor reuse on the linear path).
+_td_quantize(h, limit) = h >= limit ? limit : limit * 2.0^(-ceil(2 * log2(limit / h)) / 2)
+
+# Divided differences of the newest `m+1` points (m = 2 or 3) of a history.
+function _td_divided(ts, vs, m)
+    k = length(ts)
+    if m == 2
+        t0, t1, t2 = ts[k-2], ts[k-1], ts[k]
+        v0, v1, v2 = vs[k-2], vs[k-1], vs[k]
+        return @. ((v2 - v1) / (t2 - t1) - (v1 - v0) / (t1 - t0)) / (t2 - t0)
+    end
+    t0, t1, t2, t3 = ts[k-3], ts[k-2], ts[k-1], ts[k]
+    v0, v1, v2, v3 = vs[k-3], vs[k-2], vs[k-1], vs[k]
+    a = @. ((v2 - v1) / (t2 - t1) - (v1 - v0) / (t1 - t0)) / (t2 - t0)
+    b = @. ((v3 - v2) / (t3 - t2) - (v2 - v1) / (t2 - t1)) / (t3 - t1)
+    return @. (b - a) / (t3 - t0)
+end
+
+# Weighted local-truncation-error ratio of the candidate `(tn, xn, yn)` and the
+# order `p` of the estimate (0: not enough history, accept).
+function _td_lte_ratio(hist_t, hist_x, hist_y, tn, xn, yn, theta, lte, voltage, xpeak)
+    k = length(hist_t)
+    h = tn - hist_t[end]
+    if k >= 3 && theta == 0.5
+        m, factor, p = 3, h^3 / 2, 2
+    elseif k >= 2
+        m, factor, p = 2, h^2, 1
+    else
+        return 0.0, 0
+    end
+    ts = vcat(hist_t[end-m+1:end], tn)
+    ex = _td_divided(ts, vcat(hist_x[end-m+1:end], [xn]), m)
+    ey = _td_divided(ts, vcat(hist_y[end-m+1:end], [yn]), m)
+    xold, yold = hist_x[end], hist_y[end]
+    ratio = 0.0
+    for j in eachindex(ey)
+        scale = lte.reltol * max(abs(yn[j]), abs(yold[j])) + (voltage[j] ? lte.vntol : lte.abstol)
+        ratio = max(ratio, factor * abs(ey[j]) / max(scale, floatmin()))
+    end
+    xscale = lte.reltol * max(norm(xn, Inf), norm(xold, Inf), 1e-3 * xpeak)
+    ratio = max(ratio, factor * norm(ex, Inf) / max(xscale, floatmin()))
+    return ratio, p
+end
+
+# Adaptive (LTE-controlled) stepping of `solve_transient(::CompiledTDModel)`;
+# updates `x`, `u`, `rhs`, `qold`, `fold` in place and records output samples.
+function _td_adaptive_run!(c, ev, J, cache, x, u, rhs, laws, t, events, breaks, qold, fold, theta,
+        limit, floorstep, budget, lte, atol, rtol, maxiter, record!, nonlinear, factors)
+    n = length(x)
+    residual, trial_residual = zeros(n), zeros(n)
+    voltage = [p[1] == "voltage" for p in c.probes]
+    C = c.C
+    hist_t, hist_x, hist_y = Float64[], Vector{Float64}[], Vector{Float64}[]
+    function remember!(tt)
+        push!(hist_t, tt); push!(hist_x, copy(x)); push!(hist_y, C * x)
+        if length(hist_t) > 3
+            popfirst!(hist_t); popfirst!(hist_x); popfirst!(hist_y)
+        end
+    end
+    function restart!(tt)
+        empty!(hist_t); empty!(hist_x); empty!(hist_y)
+        remember!(tt)
+    end
+    restart!(first(t))
+    start = min(lte.start, limit)
+    hnext = start
+    xpeak = norm(x, Inf)
+    steps, refinements, rejected = 0, 0, 0
+    current, output = first(t), 2
+    breakset = Set(breaks)
+    retry = false
+    for stop in events[2:end]
+        while current < stop
+            steps + rejected < budget || throw(CircuitSolveError("TD maxsteps exhausted (accepted plus rejected steps)"))
+            remaining = stop - current
+            # Stretch onto a close stop, but never after a rejection.
+            h = !retry && remaining <= 1.2hnext ? remaining : min(hnext, remaining)
+            right = h == remaining ? stop : current + h
+            right > current || throw(CircuitSolveError("TD step is not representable"))
+            next_u = _td_source_values(c, laws, right == stop && stop in breakset ? prevfloat(stop) : right)
+            next_rhs = c.B * next_u
+            z = nothing
+            if !nonlinear
+                hs = round(h; sigdigits=12)
+                factor, explicit = get!(factors, hs) do
+                    length(factors) > 256 && empty!(factors)
+                    (_td_sparse_factor(c.M / hs + theta * c.K, "TD implicit step"), c.M / hs - (1 - theta) * c.K)
+                end
+                z = factor \ (explicit * x + (1 - theta) * rhs + theta * next_rhs)
+            else
+                step = w -> begin
+                    _td_evaluate!(ev, w)
+                    @. residual = (ev.q - qold) / h + theta * (ev.f - next_rhs) + (1 - theta) * (fold - rhs)
+                    (residual, _td_combine!(J, ev, 1 / h, theta))
+                end
+                step_residual = w -> begin
+                    _td_evaluate!(ev, w; jacobian=false)
+                    @. trial_residual = (ev.q - qold) / h + theta * (ev.f - next_rhs) + (1 - theta) * (fold - rhs)
+                    trial_residual
+                end
+                try
+                    z = _nl_newton(step, x, c.row_scales; analysis=:td, atol, rtol, maxiter,
+                        linear_cache=cache, residual_evaluate=step_residual).x
+                catch e
+                    e isa NonlinearConvergenceError || rethrow()
+                    hnext = h / 2
+                    retry = true
+                    refinements += 1
+                    hnext >= floorstep || throw(NonlinearConvergenceError(:td, :minstep,
+                        steps, e.residual_norm, "Newton failed at t=$current after refinement: $(e.message)"))
+                    continue
+                end
+            end
+            all(isfinite, z) || throw(CircuitSolveError("TD step produced nonfinite state"))
+            ratio, p = _td_lte_ratio(hist_t, hist_x, hist_y, right, z, C * z, theta, lte, voltage, xpeak)
+            if ratio > 1 && h > floorstep * (1 + 1e-9)
+                rejected += 1
+                hnext = max(floorstep, min(0.9h, h * max(0.2, 0.9 * ratio^(-1 / (p + 1)))))
+                retry = true
+                continue
+            end
+            retry = false
+            x .= z; u .= next_u; rhs .= next_rhs
+            if nonlinear
+                _td_evaluate!(ev, x; jacobian=false)
+                qold .= ev.q; fold .= ev.f
+            end
+            current = right
+            remember!(current)
+            xpeak = max(xpeak, norm(x, Inf))
+            steps += 1
+            grow = p == 0 || ratio <= 0 ? 2.0 : min(2.0, 0.9 * ratio^(-1 / (p + 1)))
+            plan = clamp(h * grow, floorstep, limit)
+            h < hnext && (plan = max(plan, hnext))
+            hnext = max(floorstep, _td_quantize(plan, limit))
+        end
+        u .= _td_source_values(c, laws, stop)
+        rhs .= c.B * u
+        if output <= length(t) && stop == t[output]
+            record!(output)
+            output += 1
+        end
+        if stop in breakset
+            restart!(stop)
+            hnext = min(hnext, start)
+        end
+    end
+    return steps, refinements, rejected
+end
+
 """
 Integrate only compiled coordinates using stable implicit trapezoidal or backward
 Euler stepping. Nonlinear terminal/device equations are solved self-consistently
@@ -708,10 +947,41 @@ requires consistent algebraic and device zero state. Other storage
 initialization is deliberately rejected. `save_state=false` stores
 probes/energy only, without full state reconstruction. Solver/Newton
 tolerances do not change the reduction validation tolerance.
+
+Local error control (opt-in, `adaptive=true`): steps still land on every
+output sample and breakpoint, but inside each interval the step size is chosen
+from a divided-difference estimate of the local truncation error (trapezoidal:
+`h³|x⁽³⁾|/12` from the third divided difference of the last accepted points;
+backward Euler and the second step after a restart: `h²|x⁽²⁾|/2`). A step is
+accepted when every probe's state part `C*x` satisfies
+`|LTE| <= reltol*max(|y_new|,|y_old|) + tol` (`tol = vntol` for voltage probes,
+`abstol` for current probes) and the state vector satisfies
+`‖LTE‖∞ <= reltol*max(‖x_new‖∞,‖x_old‖∞)` (with a `1e-3*reltol` floor relative
+to the largest state norm so far); otherwise it is rejected and retried with
+`h*max(0.2, 0.9*err^(-1/(p+1)))`. Accepted steps grow by at most 2×; after
+`t0` and every breakpoint the history restarts at `initial_step` (default
+`maxstep/16`). Planned steps are quantized to half-octaves of `maxstep` so the
+linear (device-free) path reuses its factorizations; `maxsteps` bounds accepted
+plus rejected steps. `adaptive=false` (default)
+is the fixed nominal grid above, unchanged.
+
+Latency options (opt-in): `bypass=true` skips the kernel of a retained device
+whose local coordinates moved less than `bypass_reltol*|y| + bypass_vntol`
+(`bypass_abstol` for currents) since its last Jacobian evaluation and stamps its
+cached Jacobian with linearly predicted values (SPICE `BYPASS`); results then
+agree with the unbypassed run to these tolerances. `partition`,
+`domain_size`, `latency_tol` are passed to the corrector's `LinearSolveCache`
+(partial refactorization of the blocks whose values changed; with bypass, the
+blocks around latent devices keep their factors). `metadata` reports
+`rejected_steps`, `device_bypassed`, `device_kernel_evaluations` and
+`partition` statistics.
 """
 function solve_transient(c::CompiledTDModel,times;waveforms=Dict(),initial=nothing,
         method=:trapezoidal,maxstep=nothing,minstep=nothing,maxsteps=1_000_000,
-        breakpoints=Float64[],save_state::Bool=true,atol=1e-10,rtol=1e-8,maxiter=80)
+        breakpoints=Float64[],save_state::Bool=true,atol=1e-10,rtol=1e-8,maxiter=80,
+        adaptive::Bool=false,reltol=1e-3,vntol=1e-6,abstol=1e-12,initial_step=nothing,
+        bypass::Bool=false,bypass_reltol=1e-3,bypass_vntol=1e-6,bypass_abstol=1e-12,
+        bypass_chgtol=1e-14,partition=nothing,domain_size=nothing,latency_tol=nothing)
     method in (:trapezoidal,:backward_euler) || throw(ArgumentError("TD supports trapezoidal/backward_euler"))
     t = [_transient_real(v,"sample time";minimum=0) for v in times]
     length(t)>=2 && all(>(0),diff(t)) || throw(ArgumentError("TD samples must increase strictly"))
@@ -748,9 +1018,18 @@ function solve_transient(c::CompiledTDModel,times;waveforms=Dict(),initial=nothi
     n = size(c.K,1)
     x = zeros(n)
     nonlinear = !isempty(c.devices)
-    ev = _td_evaluator(c)
+    ev = _td_evaluator(c;bypass,bypass_tolerances=(
+        _transient_real(bypass_reltol,"bypass_reltol";minimum=0),
+        _transient_real(bypass_vntol,"bypass_vntol";minimum=0),
+        _transient_real(bypass_abstol,"bypass_abstol";minimum=0),
+        _transient_real(bypass_chgtol,"bypass_chgtol";minimum=0)))
     J = SparseMatrixCSC(n,n,copy(ev.dq.colptr),copy(rowvals(ev.dq)),zeros(nnz(ev.dq)))
-    cache = LinearSolveCache(; context="TD corrector Jacobian")
+    cache_options = (; (k=>v for (k,v) in pairs((; partition,domain_size,latency_tol)) if v !== nothing)...)
+    cache = LinearSolveCache(; context="TD corrector Jacobian",cache_options...)
+    lte = adaptive ? (; reltol=_transient_real(reltol,"reltol";minimum=0,strict=true),
+        vntol=_transient_real(vntol,"vntol";minimum=0),abstol=_transient_real(abstol,"abstol";minimum=0),
+        start=initial_step === nothing ? limit/16 :
+            _transient_real(initial_step,"initial_step";minimum=0,strict=true)) : nothing
     residual, trial_residual = zeros(n), zeros(n)
     if initial === nothing
         if !nonlinear
@@ -788,8 +1067,14 @@ function solve_transient(c::CompiledTDModel,times;waveforms=Dict(),initial=nothi
         end
         mul!(work,c.M,x)
         energy[k] = dot(x,work)/2
-        for b in c.devices
-            energy[k] += constitutive_energy(b.instance.implementation,b.map*x)
+        for (d,b) in enumerate(c.devices)
+            # Local coordinates from the map's nonzeros (b.map*x would cost O(dimension)).
+            local rows_,cols_,vals_ = ev.entries[d]
+            local y = zeros(size(b.map,1))
+            for e in eachindex(rows_)
+                y[rows_[e]] += vals_[e]*x[cols_[e]]
+            end
+            energy[k] += constitutive_energy(b.instance.implementation,y)
         end
     end
     record!(1)
@@ -802,6 +1087,12 @@ function solve_transient(c::CompiledTDModel,times;waveforms=Dict(),initial=nothi
     end
     steps,refinements,output = 0,0,2
     current = first(t)
+    rejected = 0
+    if adaptive
+        steps,refinements,rejected = _td_adaptive_run!(c,ev,J,cache,x,u,rhs,laws,t,events,breaks,
+            qold,fold,theta,limit,floorstep,budget,lte,atol,rtol,maxiter,record!,nonlinear,factors)
+        events = Float64[]
+    end
     for stop in events[2:end]
         pieces = max(1,ceil(Int,(stop-current)/limit))
         nominal = (stop-current)/pieces
@@ -810,6 +1101,13 @@ function solve_transient(c::CompiledTDModel,times;waveforms=Dict(),initial=nothi
             h = min(nominal,stop-current)
             while true
                 right = current+h
+                # Accumulated grid round-off may leave a remainder just above the
+                # snapping tolerance below; a ~1e-18 s step would only amplify
+                # round-off, so the step is stretched onto the stop instead.
+                gap = stop-right
+                if 8eps(max(abs(right),abs(stop))) < gap <= 1e-9*h
+                    right = stop; h = stop-current
+                end
                 right > current || throw(CircuitSolveError("TD step is not representable"))
                 next_u = _td_source_values(c,laws,right == stop && stop in breaks ? prevfloat(stop) : right)
                 next_rhs = c.B*next_u
@@ -863,7 +1161,9 @@ function solve_transient(c::CompiledTDModel,times;waveforms=Dict(),initial=nothi
         end
     end
     metadata = merge(c.metadata,(; corrector=nonlinear ? :sparse_newton_klu : :linear_factor_reuse,
-        device_evaluations=ev.evaluations,jacobian_factorizations=cache.factorizations))
+        device_evaluations=ev.evaluations,jacobian_factorizations=cache.factorizations,
+        adaptive,rejected_steps=rejected,device_kernel_evaluations=ev.device_evaluations,
+        device_bypassed=ev.bypassed,partition=partition_statistics(cache)))
     return ReducedTransientResult(c,t,states,outputs,source_samples,energy,method,steps,refinements,metadata)
 end
 

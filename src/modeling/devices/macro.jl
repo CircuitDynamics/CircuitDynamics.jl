@@ -14,7 +14,10 @@ struct DeviceTemplate{K,LF,NT<:NamedTuple}
     limit_pairs::Vector{Tuple{Int,Int}}
     limiter::LF
     energy::Symbol
+    linear::Union{Nothing,Bool}
 end
+DeviceTemplate(name, terminals, states, defaults, kernel, limit_pairs, limiter, energy) =
+    DeviceTemplate(name, terminals, states, defaults, kernel, limit_pairs, limiter, energy, nothing)
 
 _device_parameter_value(x::Real) = x isa Bool ? x : Float64(x)
 _device_parameter_value(x) = x
@@ -31,7 +34,7 @@ function (t::DeviceTemplate)(; kwargs...)
             throw(ArgumentError("device $(t.name) parameter $key must be finite"))
     end
     return TerminalDevice(t.name, t.terminals, t.kernel; states=t.states, parameters,
-        limiter=t.limiter, limit_pairs=t.limit_pairs, energy=t.energy)
+        limiter=t.limiter, limit_pairs=t.limit_pairs, energy=t.energy, linear=t.linear)
 end
 
 # ---------------------------------------------------------------------------
@@ -130,17 +133,27 @@ required (`p::T` type annotations are accepted and ignored). Jacobians are
 derived with ForwardDiff, so the body must be generic in the number type.
 `limit` keyword arguments may only depend on parameters. Energy metadata
 (default `:unverified`) goes between header and body:
-`@device Name(a, b; R=1.0) energy=:passive begin ... end`. See `docs/devices.md`.
+`@device Name(a, b; R=1.0) energy=:passive begin ... end`. `linear=true`
+(checked: construction fails unless the body is affine in the terminal
+voltages and states) or `linear=false` (never fold) may be given the same way;
+by default affine devices are folded into the constant circuit matrices
+automatically (see `TerminalDevice`). See `docs/devices.md`.
 """
 macro device(call, args...)
     length(args) >= 1 || error("@device: missing body")
     body = args[end]
     energy = :unverified
+    linear = nothing
     for opt in args[1:end-1]
-        opt isa Expr && opt.head == :(=) && opt.args[1] === :energy ||
-            error("@device: only `energy=:symbol` metadata may precede the body")
-        e = opt.args[2]
-        energy = e isa QuoteNode ? e.value : e
+        opt isa Expr && opt.head == :(=) && opt.args[1] in (:energy, :linear) ||
+            error("@device: only `energy=:symbol` and `linear=true|false` metadata may precede the body")
+        if opt.args[1] === :linear
+            opt.args[2] isa Bool || error("@device: linear must be a literal true or false")
+            linear = opt.args[2]
+        else
+            e = opt.args[2]
+            energy = e isa QuoteNode ? e.value : e
+        end
     end
     call isa Expr && call.head == :call && call.args[1] isa Symbol ||
         error("@device: expected Name(terminals...; parameters...)")
@@ -224,7 +237,7 @@ macro device(call, args...)
     end
     kfn = gensym(string(name, "_kernel"))
     kernel = quote
-        function $kfn($y::$(SVector){$L,$T}, $p) where {$T}
+        @inline function $kfn($y::$(SVector){$L,$T}, $p) where {$T}
             $(unpack...)
             $((:($a = $(zero)($T)) for a in qacc)...)
             $((:($a = $(zero)($T)) for a in facc)...)
@@ -259,7 +272,7 @@ macro device(call, args...)
     isempty(pnames) && (defaults = :(NamedTuple()))
     template = :($(DeviceTemplate)($(string(name)), $([string(t) for t in terminals]),
         $(ConstitutiveQuantity)[$((:($(_terminal_state)($s)) for s in states)...)],
-        $defaults, $kfn, $(pairs), $limiter, $(QuoteNode(energy))))
+        $defaults, $kfn, $(pairs), $limiter, $(QuoteNode(energy)), $linear))
     assignment = Expr(:macrocall, GlobalRef(Base, Symbol("@__doc__")), __source__, :($name = $template))
     return esc(quote
         $kernel

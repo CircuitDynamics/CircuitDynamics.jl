@@ -175,3 +175,55 @@ function _catalog_spice_vswitch(p)
     vh < 0 && return SmoothSwitch(; ron, roff, vt, vh=abs(vh))
     return HystereticSwitch(; ron, roff, vt, vh)
 end
+
+# Catalog declaration (generates the TOML catalog entry; see `write_model_catalog`).
+_declare_catalog!(_catalog_spice_njf, :semiconductor, "spice_njf";
+    id="spice.njf", version=1,
+    description="SPICE level-1 N-channel JFET",
+    capabilities=["dc", "ac", "td", "hb"],
+    validity="Shichman-Hodges JFET with gate junctions (plus gmin) and depletion charges at 27 C; no noise",
+    energy="passive", noise="unsupported",
+    parameters=[
+        (name="vto", unit="volt", default=-2.0),
+        (name="beta", unit="ampere_per_volt_squared", default=0.0001, lower=0, strict_lower=true),
+        (name="lambda", unit="per_volt", default=0.0, lower=0),
+        (name="rd", unit="ohm", default=0.0, lower=0),
+        (name="rs", unit="ohm", default=0.0, lower=0),
+        (name="cgs", unit="farad", default=0.0, lower=0),
+        (name="cgd", unit="farad", default=0.0, lower=0),
+        (name="is", unit="ampere", default=1.0e-14, lower=0, strict_lower=true),
+        (name="area", unit="one", default=1.0, lower=0, strict_lower=true),
+        (name="gmin", unit="siemens", default=1.0e-12, lower=0)],
+    terminals=["d", "g", "s"])
+
+_declare_catalog!(_catalog_spice_pjf, :semiconductor, "spice_pjf";
+    id="spice.pjf", version=1,
+    description="SPICE level-1 P-channel JFET",
+    capabilities=["dc", "ac", "td", "hb"],
+    validity="Shichman-Hodges JFET with gate junctions (plus gmin) and depletion charges at 27 C; no noise",
+    energy="passive", noise="unsupported",
+    parameters=[
+        (name="vto", unit="volt", default=-2.0),
+        (name="beta", unit="ampere_per_volt_squared", default=0.0001, lower=0, strict_lower=true),
+        (name="lambda", unit="per_volt", default=0.0, lower=0),
+        (name="rd", unit="ohm", default=0.0, lower=0),
+        (name="rs", unit="ohm", default=0.0, lower=0),
+        (name="cgs", unit="farad", default=0.0, lower=0),
+        (name="cgd", unit="farad", default=0.0, lower=0),
+        (name="is", unit="ampere", default=1.0e-14, lower=0, strict_lower=true),
+        (name="area", unit="one", default=1.0, lower=0, strict_lower=true),
+        (name="gmin", unit="siemens", default=1.0e-12, lower=0)],
+    terminals=["d", "g", "s"])
+
+_declare_catalog!(_catalog_spice_vswitch, :semiconductor, "spice_vswitch";
+    id="spice.vswitch", version=1,
+    description="Voltage-controlled switch (SPICE/LTspice S): event-driven hysteresis (vh >= 0) or smooth transition (vh < 0)",
+    capabilities=["dc", "ac", "td", "hb"],
+    validity="vh >= 0: two-mode switch (1/ron, 1/roff) with located threshold events vt+-vh in TD (vh = 0 hard switch), static analyses use the smooth vt+-vh transition (vh > 0) or the hard characteristic (vh = 0); vh < 0: log-conductance C1 smoothstep over vt+-|vh| in every analysis",
+    energy="passive", noise="unsupported",
+    parameters=[
+        (name="ron", unit="ohm", default=1.0, lower=0, strict_lower=true),
+        (name="roff", unit="ohm", default=1.0e12, lower=0, strict_lower=true),
+        (name="vt", unit="volt", default=0.0),
+        (name="vh", unit="volt", default=0.0)],
+    terminals=["p", "n", "cp", "cn"])

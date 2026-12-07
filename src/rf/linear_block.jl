@@ -176,6 +176,16 @@ function _linear_block_incidence(b::LinearBlock, lookup, n)
     return SparseMatrixCSC{Float64,Int}(reduce(hcat, columns))
 end
 
+# Circuit-owned blocks (`ModelAssembly` instances) followed by the extra
+# analysis-keyword blocks; a block already owned by the circuit is not repeated.
+function _circuit_linear_blocks(c, extra)
+    list = LinearBlock[b for b in c.linear_blocks]
+    for b in _linear_blocks(extra)
+        any(x -> x === b, list) || push!(list, b)
+    end
+    return list
+end
+
 function _linear_blocks(blocks)
     blocks isa LinearBlock && return LinearBlock[blocks]
     applicable(iterate, blocks) || throw(ArgumentError("linear_blocks must be a collection of LinearBlock"))
@@ -215,7 +225,7 @@ function solve_dc(c::CompiledNonlinearCircuit, linear_blocks::AbstractVector{<:L
                   sources=Dict(), initial=nothing, atol=1e-10, rtol=1e-8, maxiter=80,
                   max_backtracks=40, source_steps=10)
     _nl_capability(c, :dc)
-    blocks = _linear_blocks(linear_blocks)
+    blocks = _circuit_linear_blocks(c, linear_blocks)
     terms = _linear_block_terms(c, blocks, [0.0])
     values = _nl_static_sources(c, sources, :dc)
     return _nl_dc_with_terms(c, terms, values, _nl_guess(c, initial); atol, rtol,

@@ -19,6 +19,19 @@ struct LCSection <: _AbstractLCSection
     reducible::Bool
 end
 
+"""
+Trained POD (optionally POD + ECSW) approximation of an `LCSection`, returned by
+`train_reduced_section`. `source` is the original full section (restored with
+`assemble_section_chain(...; reduction=false)`); `basis` maps reduced flux
+coordinates to section node flux (the two ports are retained exactly as the
+first columns, `ports == [1, 2]`); `C`, `G`, `stiffness` are the projected
+capacitance, conductance and linear stiffness; `incidence`, `kernels`,
+`branch_names` and nonnegative `weights` describe the (sampled) kinetic
+branches whose weighted energies form the reduced potential. `metadata` holds
+`pod_error`, `sampling_error`, `stiffness_error`, orders and branch counts
+(training-domain evidence, not a trajectory bound). Use it wherever an
+`LCSection` is accepted by `assemble_section_chain` and `solve_transient`.
+"""
 struct ReducedLCSection <: _AbstractLCSection
     source::LCSection
     basis::Matrix{Float64}

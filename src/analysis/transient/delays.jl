@@ -6,10 +6,10 @@
 export transmission_line_block
 
 """Unknown indices (0 = ground) of one ideal line `T`."""
-struct _TLine
+struct _TLine{T}
     name::String
-    z0::Float64
-    delay::Float64
+    z0::T
+    delay::T
     p1::Int
     n1::Int
     p2::Int
@@ -19,7 +19,7 @@ struct _TLine
 end
 
 function _tlines(elements, nodes, branches)
-    any(e -> e.kind == :T, elements) || return _TLine[]
+    any(e -> e.kind == :T, elements) || return _TLine{Float64}[]
     node = Dict{String,Int}(n => k for (k, n) in enumerate(nodes))
     nn = length(nodes)
     row = Dict{String,Int}(b => nn + k for (k, b) in enumerate(branches))
@@ -30,7 +30,7 @@ function _tlines(elements, nodes, branches)
             for e in elements if e.kind == :T]
 end
 _tlines(c) = hasproperty(c, :netlist) && hasproperty(c, :nodes) && hasproperty(c, :branches) ?
-    _tlines(c.netlist.elements, c.nodes, c.branches) : _TLine[]
+    _tlines(c.netlist.elements, c.nodes, c.branches) : _TLine{Float64}[]
 _has_tlines(c) = hasproperty(c, :netlist) && any(e -> e.kind == :T, c.netlist.elements)
 
 @inline _tl_value(x, i) = i == 0 ? zero(eltype(x)) : x[i]
@@ -40,8 +40,8 @@ _has_tlines(c) = hasproperty(c, :netlist) && any(e -> e.kind == :T, c.netlist.el
 
 # Delayed-wave coefficients of each characteristic row: row b1 contains
 # -(v2 + Z0 i2), row b2 -(v1 + Z0 i1) at DC (see `_stamp_tline!`).
-function _tl_delayed_entries(l::_TLine)
-    entries = Tuple{Int,Int,Float64}[]
+function _tl_delayed_entries(l::_TLine{T}) where T
+    entries = Tuple{Int,Int,T}[]
     for (row, p, n, b) in ((l.b1, l.p2, l.n2, l.b2), (l.b2, l.p1, l.n1, l.b1))
         p == 0 || push!(entries, (row, p, 1.0))
         n == 0 || push!(entries, (row, n, -1.0))
@@ -62,15 +62,15 @@ end
 # Linear AC: rows b1/b2 become v1 - Z0 i1 - e^{-jωTD} w2 = 0 (and symmetric).
 
 """Per-frequency correction `A += (1 - e^{-jωTD})·(delayed entries)` of `K + jωE`."""
-struct _TLineAC
-    delays::Vector{Float64}
+struct _TLineAC{T}
+    delays::Vector{T}
     nz::Vector{Int}
     line::Vector{Int}
-    value::Vector{Float64}
+    value::Vector{T}
 end
 
-function _tl_ac_correction(lines::Vector{_TLine}, P::SparseMatrixCSC)
-    nz, owner, value = Int[], Int[], Float64[]
+function _tl_ac_correction(lines::Vector{_TLine{T}}, P::SparseMatrixCSC) where T
+    nz, owner, value = Int[], Int[], T[]
     for (k, l) in enumerate(lines), (i, j, v) in _tl_delayed_entries(l)
         push!(nz, _tl_nz_index(P, i, j)); push!(owner, k); push!(value, v)
     end
@@ -85,7 +85,7 @@ function _tl_ac_apply!(A::SparseMatrixCSC, corr::_TLineAC, f)
     return A
 end
 
-function _tl_ac_apply!(A::AbstractMatrix, lines::Vector{_TLine}, f)
+function _tl_ac_apply!(A::AbstractMatrix, lines::Vector{<:_TLine}, f)
     for l in lines
         factor = 1 - cis(-2pi * f * l.delay)
         for (i, j, v) in _tl_delayed_entries(l)
@@ -105,8 +105,8 @@ between accepted points are interpolated quadratically within restart
 segments (never across a breakpoint or event, where waves may kink or jump),
 linearly when a segment has only two points.
 """
-mutable struct _TDDelays
-    lines::Vector{_TLine}
+mutable struct _TDDelays{T}
+    lines::Vector{_TLine{T}}
     t::Vector{Float64}
     w::Vector{Float64}            # 2*length(lines) values per accepted point
     restarts::Vector{Int}          # indices of points that start a segment
@@ -127,7 +127,7 @@ function _td_wave_atols(lines, atols; defaults=nothing, vntol=1e-6)
         for l in lines for (p,n,b) in ((l.p1,l.n1,l.b1),(l.p2,l.n2,l.b2))]
 end
 
-function _TDDelays(lines::Vector{_TLine}, span, vntol=1e-6;
+function _TDDelays(lines::Vector{<:_TLine}, span, vntol=1e-6;
         unknown_atols=nothing, default_atols=nothing)
     mindelay = minimum(l.delay for l in lines)
     cap = 100_000 + 4 * length(lines) * ceil(Int, min(span / mindelay, 1e7))
@@ -250,7 +250,7 @@ mutable struct _DelayEvaluator{E,M}
     nz::Vector{Int}
 end
 
-function _DelayEvaluator(ev, lines::Vector{_TLine})
+function _DelayEvaluator(ev, lines::Vector{<:_TLine})
     rows, cols, vals = Int[], Int[], Float64[]
     for l in lines, (i, j, v) in _tl_delayed_entries(l)
         push!(rows, i); push!(cols, j); push!(vals, v)

@@ -1,10 +1,12 @@
-export AbstractNoiseModel, ThermalNoise, CovarianceNoise, WhiteNoise, ShotNoise,
+export AbstractNoiseModel, ThermalNoise, CallenWeltonNoise, thermal_noise_psd,
+       CovarianceNoise, WhiteNoise, ShotNoise,
        FlickerNoise, NoiseNetwork, noise_covariance, propagate_covariance,
        linearized_covariance, output_noise_psd, noise_factor, noise_figure,
        integrate_noise_psd, integrated_noise_power, shot_noise_psd,
        flicker_noise_psd
 
 const _NOISE_BOLTZMANN = 1.380649e-23
+const _NOISE_PLANCK = 6.62607015e-34
 const _NOISE_ELEMENTARY_CHARGE = 1.602176634e-19
 const _NOISE_RTOL = 1e-10
 
@@ -74,7 +76,7 @@ function _noise_power_references(network::Network)
     return nothing
 end
 
-"""`ThermalNoise(temperature)` models a passive network at temperature in kelvin."""
+"""`ThermalNoise(temperature)` models classical passive thermal noise at temperature in kelvin."""
 struct ThermalNoise <: AbstractNoiseModel
     temperature::Float64
     function ThermalNoise(temperature::Real)
@@ -82,7 +84,53 @@ struct ThermalNoise <: AbstractNoiseModel
     end
 end
 
-function noise_covariance(model::ThermalNoise, network::Network)
+"""
+    CallenWeltonNoise(temperature)
+
+Symmetrized passive thermal noise at temperature in kelvin, with available-wave
+density `(h*f/2)*coth(h*f/(2*kB*T))` in W/Hz. Includes the zero-point half photon;
+this is not normally ordered emitted power or a pumped quantum-device model.
+The DC limit is `kB*T`; at zero temperature the density is `h*f/2`.
+"""
+struct CallenWeltonNoise <: AbstractNoiseModel
+    temperature::Float64
+    function CallenWeltonNoise(temperature::Real)
+        new(_noise_nonnegative(temperature, "temperature"))
+    end
+end
+
+const _ThermalNoiseModel = Union{ThermalNoise,CallenWeltonNoise}
+
+"""
+    thermal_noise_psd(model, frequency)
+
+Matched thermal source density in W/Hz for `ThermalNoise` (classical `kB*T`)
+or `CallenWeltonNoise` (symmetrized, zero-point-inclusive). Frequency is a
+finite nonnegative scalar in Hz or a `Frequency` grid, returning a scalar or
+vector respectively. A passive network's covariance is this density times
+`I-S*S'`; source and reference models must use the intended PSD convention.
+"""
+function thermal_noise_psd(model::ThermalNoise, frequency::Real)
+    _noise_nonnegative(frequency, "frequency")
+    return _NOISE_BOLTZMANN * model.temperature
+end
+
+function thermal_noise_psd(model::CallenWeltonNoise, frequency::Real)
+    f = _noise_nonnegative(frequency, "frequency")
+    thermal = _NOISE_BOLTZMANN * model.temperature
+    half_quantum = (_NOISE_PLANCK / 2) * f
+    iszero(f) && return thermal
+    iszero(thermal) && return half_quantum
+    x = half_quantum / thermal
+    iszero(x) && return thermal
+    # Keep the high-temperature limit accurate and avoid 0*Inf at low temperature.
+    return x <= 1 ? thermal * (x / tanh(x)) : half_quantum / tanh(x)
+end
+
+thermal_noise_psd(model::_ThermalNoiseModel, frequency::Frequency) =
+    [thermal_noise_psd(model, f) for f in frequency.hz]
+
+function noise_covariance(model::_ThermalNoiseModel, network::Network)
     _noise_power_references(network)
     ports, points = nports(network), length(network)
     result = Array{ComplexF64,3}(undef, ports, ports, points)
@@ -93,13 +141,14 @@ function noise_covariance(model::ThermalNoise, network::Network)
         SS = S * S'
         deficit = Hermitian(identity - SS)
         decomposition = eigen(deficit)
-        # This tolerance is dimensionless, before multiplying by the tiny kT density.
+        # This tolerance is dimensionless, before multiplying by the tiny noise density.
         tolerance = _NOISE_RTOL * max(1.0, opnorm(SS))
         minimum(decomposition.values) >= -tolerance ||
-            throw(ArgumentError("ThermalNoise requires a passive network at every frequency"))
+            throw(ArgumentError("$(nameof(typeof(model))) requires a passive network at every frequency"))
         D = decomposition.vectors * Diagonal(max.(decomposition.values, 0)) *
             decomposition.vectors'
-        result[:, :, point] = (_NOISE_BOLTZMANN * model.temperature) .* ((D + D') / 2)
+        density = thermal_noise_psd(model, network.frequency.hz[point])
+        result[:, :, point] = density .* ((D + D') / 2)
     end
     return result
 end
@@ -125,7 +174,7 @@ end
     noise_covariance(model, network) / noise_covariance(noise_network)
 
 Port noise-wave covariance `[port, port, frequency]` (W/Hz) that a noise
-`model` (`ThermalNoise`, `CovarianceNoise`, `WhiteNoise`, `ShotNoise`,
+`model` (`ThermalNoise`, `CallenWeltonNoise`, `CovarianceNoise`, `WhiteNoise`, `ShotNoise`,
 `FlickerNoise`) generates for `network`, or a copy of a `NoiseNetwork`'s
 covariance.
 """
@@ -258,6 +307,8 @@ end
 A deterministic network with a validated additive b-wave covariance in W/Hz.
 Covariance data are copied; the deterministic network is retained by reference.
 Do not mutate its frequency grid or S parameters after constructing this wrapper.
+No thermal-model metadata is retained: source and reference PSD conventions
+must be selected explicitly when evaluating output metrics.
 """
 struct NoiseNetwork
     network::Network
@@ -410,47 +461,68 @@ end
 
 """
     output_noise_psd(network, port=nports(network);
-                     source_temperature=nothing, input_port=1)
+                     source_temperature=nothing, source_model=nothing, input_port=1)
 
-Delivered one-sided output density in W/Hz into a matched load. With no source
-temperature, only internal noise is included. Otherwise add one independent
-matched input source at that temperature; other incident waves are noiseless.
-This delivered-power interpretation requires real power-wave references.
+One-sided output density in W/Hz at a matched port. By default only internal
+noise is included. `source_temperature=T` adds one independent classical
+matched input source; alternatively `source_model=ThermalNoise(T)` or
+`CallenWeltonNoise(T)` specifies its convention. The two keywords are mutually
+exclusive; other incident waves are noiseless. Real power-wave references are
+required. Symmetrized quantum density includes zero-point noise and is not
+normally ordered delivered heat or photon-counting power.
 """
 function output_noise_psd(network::NoiseNetwork, port::Integer=nports(network);
-                          source_temperature::Union{Nothing,Real}=nothing, input_port::Integer=1)
+                          source_temperature::Union{Nothing,Real}=nothing,
+                          source_model::Union{Nothing,_ThermalNoiseModel}=nothing,
+                          input_port::Integer=1)
     _noise_power_references(network.network)
+    source_temperature === nothing || source_model === nothing ||
+        throw(ArgumentError("specify source_temperature or source_model, not both"))
     output = _noise_port(network, port)
     result = real.(network.covariance[output, output, :])
-    if source_temperature !== nothing
+    model = source_temperature === nothing ? source_model : ThermalNoise(source_temperature)
+    if model !== nothing
         input = _noise_port(network, input_port)
-        temperature = _noise_nonnegative(source_temperature, "source temperature")
-        result .+= (_NOISE_BOLTZMANN * temperature) .* abs2.(network.network.s[output, input, :])
+        result .+= thermal_noise_psd(model, network.network.frequency) .*
+                   abs2.(network.network.s[output, input, :])
     end
     return result
 end
 
 """
-    noise_factor(network; temperature=290)
+    noise_factor(network; temperature=nothing, reference_model=nothing)
 
-Matched-source/load two-port noise factor `1 + C22/(k*T0*abs2(S21))`.
-T0 is in kelvin and must be positive. Zero forward gain returns `Inf`, including
-a noiseless zero-gain network, because an input SNR cannot be transmitted.
+Matched-source/load two-port density ratio `1 + C22/(density*abs2(S21))`.
+The default reference is classical 290 K; `temperature=T` selects classical
+noise at positive T. Alternatively supply `reference_model=ThermalNoise(T)` or
+`CallenWeltonNoise(T)`; the keywords are mutually exclusive. Reference density
+must be positive at every frequency. The symmetrized quantum ratio is not a
+photon-counting noise figure. Zero forward gain returns `Inf`, including a
+noiseless zero-gain network, because an input SNR cannot be transmitted.
 """
-function noise_factor(network::NoiseNetwork; temperature::Real=290.0)
+function noise_factor(network::NoiseNetwork; temperature::Union{Nothing,Real}=nothing,
+                      reference_model::Union{Nothing,_ThermalNoiseModel}=nothing)
     nports(network) == 2 || throw(ArgumentError("noise factor requires a two-port network"))
     _noise_power_references(network.network)
-    T0 = _noise_nonnegative(temperature, "reference temperature")
-    T0 > 0 || throw(ArgumentError("reference temperature must be positive"))
+    temperature === nothing || reference_model === nothing ||
+        throw(ArgumentError("specify temperature or reference_model, not both"))
+    model = reference_model === nothing ?
+            ThermalNoise(temperature === nothing ? 290.0 : temperature) : reference_model
+    model isa ThermalNoise && iszero(model.temperature) &&
+        throw(ArgumentError("reference temperature must be positive"))
+    density = thermal_noise_psd(model, network.network.frequency)
+    all(>(0), density) ||
+        throw(ArgumentError("reference noise density must be positive at every frequency"))
     gain = abs2.(network.network.s[2, 1, :])
     return [iszero(gain[p]) ? Inf :
-            1 + real(network.covariance[2, 2, p]) / (_NOISE_BOLTZMANN * T0 * gain[p])
+            1 + real(network.covariance[2, 2, p]) / (density[p] * gain[p])
             for p in 1:length(network)]
 end
 
 """Matched two-port noise figure in dB; see `noise_factor` for assumptions."""
-noise_figure(network::NoiseNetwork; temperature::Real=290.0) =
-    10 .* log10.(noise_factor(network; temperature=temperature))
+noise_figure(network::NoiseNetwork; temperature::Union{Nothing,Real}=nothing,
+             reference_model::Union{Nothing,_ThermalNoiseModel}=nothing) =
+    10 .* log10.(noise_factor(network; temperature=temperature, reference_model=reference_model))
 
 """
     integrate_noise_psd(frequency, density; band=nothing)
@@ -488,11 +560,12 @@ function integrate_noise_psd(frequency::Frequency, density::AbstractVector{<:Rea
     return power
 end
 
-"""Integrate `output_noise_psd` over the network grid or a specified band, in watts."""
+"""Integrate `output_noise_psd`; the result in watts retains its classical/symmetrized convention."""
 function integrated_noise_power(network::NoiseNetwork, port::Integer=nports(network);
                                 band=nothing, source_temperature::Union{Nothing,Real}=nothing,
+                                source_model::Union{Nothing,_ThermalNoiseModel}=nothing,
                                 input_port::Integer=1)
     density = output_noise_psd(network, port; source_temperature=source_temperature,
-                               input_port=input_port)
+                               source_model=source_model, input_port=input_port)
     return integrate_noise_psd(network.network.frequency, density; band=band)
 end

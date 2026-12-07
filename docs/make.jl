@@ -1,6 +1,8 @@
 using Documenter
 using CircuitDynamics
 
+include(joinpath(@__DIR__, "api_groups.jl"))
+
 # TikZ block diagrams (needs TikzPictures.jl, which bundles a TeX engine)
 include(joinpath(@__DIR__, "diagrams", "build.jl"))
 

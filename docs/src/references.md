@@ -11,6 +11,20 @@ files.
     institution, DOI or URL) and a description of how they were used. They are
     listed so the intended credit is not lost; they are not final citations.
 
+## How to cite
+
+If you use CircuitDynamics.jl in research, please cite the software using the
+metadata in [CITATION.cff](https://github.com/itstorque/CircuitDynamics.jl/blob/main/CITATION.cff)
+and include the commit hash used, since the project is under active development.
+
+> Torque El Dandachi. *CircuitDynamics.jl: A native Julia circuit and RF
+> simulator* [Computer software].
+> <https://github.com/itstorque/CircuitDynamics.jl>.
+
+The [GitHub repository](https://github.com/itstorque/CircuitDynamics.jl) provides
+APA and BibTeX exports through **Cite this repository**. There is no companion
+paper yet; this citation refers to the software itself.
+
 ## People and groups
 
 Parts of this work were done in Karl K. Berggren's Quantum Nanostructures and
@@ -22,10 +36,8 @@ JosephsonCircuits.jl, helped shape the harmonic-balance and Josephson work.
 **[1] scikit-rf** (BSD-3-Clause). <https://github.com/scikit-rf/scikit-rf>
 
 The RF network layer takes its conventions (S/Z/Y/T parameters, media,
-Touchstone handling) from scikit-rf. The scattering conversions and the two-port
-Redheffer cascade follow its `network.py` and the papers it cites ([9-11]), and
-a local checkout (kept under `upstream/`, excluded from the package source)
-serves as the reference for parity tests.
+Touchstone handling) from scikit-rf. A local checkout (kept under `upstream/`, excluded from the package
+source) serves as the oracle for parity tests.
 
 **[2] JosephsonCircuits.jl**, K. P. O'Brien.
 <https://github.com/kpobrien/JosephsonCircuits.jl>
@@ -116,7 +128,7 @@ conversion.
 (complex-reference) S-parameter conversions.
 
 **[11]** R. Redheffer (1959): linear fractional / star-product cascade of
-two-ports. **TODO:** exact reference as given in `NOTICE`.
+two-ports. **TODO:** exact reference.
 
 **[12]** A. Odabasioglu, M. Celik, L. T. Pileggi, "PRIMA: passive reduced-order
 interconnect macromodeling algorithm," *IEEE Trans. CAD* **17**, 645 (1998): the
@@ -138,6 +150,12 @@ and J. C. Bardin, "A superconducting nanowire can be modeled by using SPICE,"
 Two simplified one-dimensional SPICE models of a superconducting nanowire, which
 underlie the nanowire device models.
 
-## How to cite
+**[22]** "A Multiport Approach to Thermal Noise and Scattering Parameter
+Simulation of Cryogenic Experiments," arXiv:2209.04008 (2022).
+[arXiv](https://arxiv.org/abs/2209.04008).
 
-**TODO:** add a `CITATION.cff` and a Zenodo DOI once the package is released.
+Section IV, Eq. (24) supplies the opt-in Callen-Welton symmetrized thermal
+density; Sections II and V describe multiport covariance reduction and
+component-specific temperatures. The implementation uses the existing native
+connection solver, not code from the paper's scikit-rf prototype. The cryogenic
+example is an analytic illustrative network, not the experimental fixture.

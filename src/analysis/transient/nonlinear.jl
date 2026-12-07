@@ -123,26 +123,58 @@ function _nl_device_currents!(currents,c,state,derivative,events=nothing,times=n
     for b in c.devices
         m = b.instance.implementation
         d = events === nothing ? nothing : findfirst(==(b.instance.name),events.names)
-        nt = length(m.terminals)
-        out = [zeros(size(state,2)) for _ in 1:nt]
-        y, ydot = zeros(length(b.cols)), zeros(length(b.cols))
-        for k in axes(state,2)
-            d === nothing || event_state!(events.devices[d],events.states[d][searchsortedfirst(events.state_times[d],times[k])])
-            for (i,j) in enumerate(b.cols)
-                y[i] = j == 0 ? 0.0 : state[j,k]
-                ydot[i] = j == 0 || derivative === nothing ? 0.0 : derivative[j,k]
-            end
-            v = device_values(m,y)
-            current = v.f .+ v.dq*ydot
-            for t in 1:nt
-                out[t][k] = current[t]
-            end
-        end
+        out = _nl_terminal_currents(m,b,state,derivative,d,events,times)
         for (t,terminal) in enumerate(m.terminals)
             currents["$(b.instance.name).$(terminal)"] = out[t]
         end
     end
     return currents
+end
+
+# out[i][k] += Σ_j A[i,j] X[cols[j],k] for the terminal rows i of a constant stamp.
+function _nl_stamp_currents!(out,A::SparseMatrixCSC{Float64,Int},X::AbstractMatrix{Float64},cols)
+    nt = length(out)
+    rv, nz = rowvals(A), nonzeros(A)
+    for j in axes(A,2)
+        col = cols[j]
+        col == 0 && continue
+        for p in nzrange(A,j)
+            i = rv[p]
+            i <= nt || continue
+            a, o = nz[p], out[i]
+            @inbounds for k in axes(X,2)
+                o[k] += a*X[col,k]
+            end
+        end
+    end
+    return out
+end
+
+# Terminal currents `f + dq*ydot` of one device at every sample (function
+# barrier; folded linear devices use their constant stamps, no kernel call).
+function _nl_terminal_currents(m,b,state,derivative,d,events,times)
+    nt = length(m.terminals)
+    out = [zeros(size(state,2)) for _ in 1:nt]
+    if _is_linear_device(m)
+        lin = _linear_device_stamps(m)
+        _nl_stamp_currents!(out,lin.df,state,b.cols)
+        derivative === nothing || _nl_stamp_currents!(out,lin.dq,derivative,b.cols)
+        return out
+    end
+    y, ydot = zeros(length(b.cols)), zeros(length(b.cols))
+    for k in axes(state,2)
+        d === nothing || event_state!(events.devices[d],events.states[d][searchsortedfirst(events.state_times[d],times[k])])
+        for (i,j) in enumerate(b.cols)
+            y[i] = j == 0 ? 0.0 : state[j,k]
+            ydot[i] = j == 0 || derivative === nothing ? 0.0 : derivative[j,k]
+        end
+        v = device_values(m,y)
+        current = v.f .+ v.dq*ydot
+        for t in 1:nt
+            out[t][k] = current[t]
+        end
+    end
+    return out
 end
 
 function _nl_energy(c,x,branches=_transient_branches(c))
@@ -431,7 +463,7 @@ function _td_structural_pattern(c,n)
 end
 
 function _TDCorrector(c,ev; sparse_jacobian=nothing, xtol_abs, rtol_abs, xtol_rel, spice,
-        maxiter, max_backtracks, jacobian_reuse::Symbol=:never)
+        maxiter, max_backtracks, jacobian_reuse::Symbol=:never, linear_options=NamedTuple())
     n = length(c.unknown_names)
     prototype = jacobian_prototype(ev)
     use_sparse = sparse_jacobian === nothing ? (prototype isa SparseMatrixCSC || n >= 32) : sparse_jacobian
@@ -440,7 +472,7 @@ function _TDCorrector(c,ev; sparse_jacobian=nothing, xtol_abs, rtol_abs, xtol_re
     else
         J,dense = _td_structural_pattern(c,n),Matrix{Float64}(undef,n,n)
     end
-    cache = LinearSolveCache(context="nonlinear TD Newton Jacobian")
+    cache = LinearSolveCache(; context="nonlinear TD Newton Jacobian", linear_options...)
     jacobian_reuse in _TD_REUSE_MODES ||
         throw(ArgumentError("jacobian_reuse must be one of $(join(_TD_REUSE_MODES,", "))"))
     reuse = spice && J isa SparseMatrixCSC && ev.dq isa SparseMatrixCSC &&
@@ -756,7 +788,298 @@ function _td_correct_reuse!(w,x,a,history,b,tolerance)
 end
 
 # ---------------------------------------------------------------------------
-# Integration state: last three accepted points since the last restart.
+# Variable-order BDF (`method=:gear`) history: the last `cap = maxorder+2`
+# accepted points (index 1 newest; index 1 itself is read from `S.X[1]/S.Q[1]`,
+# which event resets may update), order bookkeeping and allocation-free
+# scratch for the formula weights, predictor, dense output and the
+# divided-difference error estimates.
+
+mutable struct _GearHistory
+    cap::Int
+    maxorder::Int
+    ts::Vector{Float64}
+    X::Vector{Vector{Float64}}
+    Q::Vector{Vector{Float64}}
+    order::Int
+    steps_at_order::Int
+    tau::Vector{Float64}
+    w::Vector{Float64}
+    xs::Vector{Vector{Float64}}
+    dd::Vector{Vector{Float64}}
+    err::Vector{Float64}
+    r::Vector{Float64}         # error ratios at orders k-1, k, k+1 (Inf: unavailable)
+    reversals::Vector{Int}     # significant sign reversals of dx_i/dt since the restart
+    ratemax::Vector{Float64}   # largest |dx_i/dt| since the restart
+    oscillatory::Bool
+    stabcap::Int               # stability order cap once oscillatory
+    a::Float64                 # leading coefficient of the last formula
+    V::Matrix{Float64}         # Arnoldi basis (stability check)
+    z::Vector{Float64}
+end
+function _GearHistory(n, maxorder, active::Bool)
+    cap = active ? maxorder+2 : 0
+    z() = zeros(n)
+    return _GearHistory(cap, maxorder, zeros(cap), [z() for _ in 1:cap], [z() for _ in 1:cap], 1, 0,
+        zeros(cap+1), zeros(cap+1), Vector{Vector{Float64}}(undef, cap+1),
+        [zeros(active ? n : 0) for _ in 1:cap+1], zeros(active ? n : 0), fill(Inf, 3),
+        zeros(Int, active ? n : 0), zeros(active ? n : 0), false, maxorder, NaN,
+        zeros(active ? n : 0, active ? min(_GEAR_ARNOLDI, n)+1 : 0), zeros(active ? n : 0))
+end
+_gear_active(G::_GearHistory) = G.cap > 0
+
+function _gear_accept!(G::_GearHistory, t, x, q)
+    _gear_active(G) || return G
+    cap = G.cap
+    xl, ql = G.X[cap], G.Q[cap]
+    @inbounds for j in cap:-1:2
+        G.ts[j] = G.ts[j-1]; G.X[j] = G.X[j-1]; G.Q[j] = G.Q[j-1]
+    end
+    G.ts[1] = t; G.X[1] = xl; G.Q[1] = ql
+    copyto!(xl, x); copyto!(ql, q)
+    return G
+end
+
+# Accepted points usable since the last restart.
+_gear_points(G, S) = min(S.npts, G.cap)
+_gear_X(G, S, j) = j == 1 ? S.X[1] : G.X[j]
+_gear_Q(G, S, j) = j == 1 ? S.Q[1] : G.Q[j]
+
+# Order-k BDF step: `a*q + history` approximates dq/dt at `t+h`; the predictor
+# extrapolates the polynomial through the last `min(k+1, points)` states.
+function _gear_formula!(history, S, G, k, h)
+    t = S.ts[1]
+    tn = t + h
+    G.tau[1] = tn
+    @inbounds for j in 1:k
+        G.tau[j+1] = G.ts[j]
+    end
+    _gear_deriv_weights!(G.w, G.tau, k+1, tn)
+    a = G.w[1]
+    G.a = a
+    # history = -a*Q1 + Σ_{j≥2} α_j (Q_j - Q1) (the weights sum to zero): exact
+    # cancellation for constant charges, as with the fixed-order formulas.
+    Q1 = S.Q[1]
+    @inbounds for i in eachindex(history)
+        history[i] = -a * Q1[i]
+    end
+    @inbounds for j in 2:k
+        wj = G.w[j+1]
+        Qj = G.Q[j]
+        for i in eachindex(history)
+            history[i] += wj * (Qj[i] - Q1[i])
+        end
+    end
+    return a
+end
+function _gear_predict!(out, S, G, k, τ)
+    p = min(_gear_points(G, S), k+1)
+    p == 1 && return copyto!(out, S.X[1])
+    _gear_interp_weights!(G.w, G.ts, p, τ)
+    for j in 1:p
+        G.xs[j] = _gear_X(G, S, j)
+    end
+    return _gear_combine!(out, G.w, G.xs, p, S.X[1], false)
+end
+# Dense output (or its rate) of the order-k step polynomial through the new
+# point and the k newest accepted points.
+function _gear_dense!(out, S, G, k, τ, tnew; rate::Bool=false)
+    m = min(k, _gear_points(G, S)) + 1
+    G.tau[1] = tnew
+    G.xs[1] = S.x
+    for j in 1:m-1
+        G.tau[j+1] = G.ts[j]
+        G.xs[j+1] = _gear_X(G, S, j)
+    end
+    rate ? _gear_deriv_weights!(G.w, G.tau, m, τ) : _gear_interp_weights!(G.w, G.tau, m, τ)
+    return _gear_combine!(out, G.w, G.xs, m, S.X[1], rate)
+end
+
+"""
+Local-error ratios of an order-k gear step at orders `k-1`, `k`, `k+1` (into
+`G.r`; `Inf` where too few points exist): the BDF_j defect in `dq/dt` units is
+`q[t_{n+1},…,t_{n+1-j-1}]·Π_{m=1}^{j}(t_{n+1}-t_{n+1-m})` (Newton divided
+differences of the charges through the new and accepted points), mapped to
+the unknowns through the Newton matrix and weighted like the other methods.
+Right after a restart (one accepted point) order 1 uses the rate-based
+backward-Euler defect.
+"""
+function _gear_errors!(S, G, w, k, h, reltol, trtol, atols, rate_atols)
+    fill!(G.r, Inf)
+    old = _gear_points(G, S)
+    maxp = min(k+2, old)                 # highest divided-difference order
+    if maxp < k+1                        # only possible for k == 1, one point
+        _td_defect_order1!(S.defect, h, S.ts[1], S.QD[1], S.ts[1]+h, S.qd)
+        G.r[2] = _gear_ratio!(S, G, w, S.defect, reltol, trtol, rate_atols)
+        return G.r
+    end
+    G.tau[1] = S.ts[1] + h
+    copyto!(G.dd[1], S.q)
+    @inbounds for j in 1:maxp
+        G.tau[j+1] = G.ts[j]
+        copyto!(G.dd[j+1], _gear_Q(G, S, j))
+    end
+    @inbounds for p in 1:maxp, i in (maxp+1):-1:(p+1)
+        d, e = G.dd[i], G.dd[i-1]
+        s = 1 / (G.tau[i] - G.tau[i-p])
+        for l in eachindex(d)
+            d[l] = (d[l] - e[l]) * s
+        end
+    end
+    for (slot, j) in enumerate((k-1, k, k+1))
+        (j < 1 || j+1 > maxp) && continue
+        scale = 1.0
+        for m in 1:j
+            scale *= G.tau[1] - G.tau[m+1]
+        end
+        @. S.defect = scale * G.dd[j+2]
+        G.r[slot] = _gear_ratio!(S, G, w, S.defect, reltol, trtol, atols)
+    end
+    return G.r
+end
+function _gear_order!(G, S)
+    if S.npts == 1
+        G.order, G.steps_at_order = 1, 0
+        fill!(G.reversals, 0)
+        fill!(G.ratemax, 0.0)
+        G.oscillatory = false
+        G.stabcap = G.maxorder
+    end
+    return min(G.order, _gear_points(G, S))
+end
+
+# Stability safeguard: BDF3–5 are only A(α)-stable (sectors 86.0°, 73.4°,
+# 51.8° around the negative real axis); a lightly damped oscillatory mode
+# outside the sector of the order in use grows (by about the local error per
+# step, accumulating over every step). Once any unknown's increment has
+# reversed sign `_GEAR_OSC_REVERSALS` times since the last restart (increments
+# above the error-control tolerance, rates of at least `_GEAR_OSC_LEVEL` of the
+# largest since the restart: an oscillation, not round-off or a small
+# overshoot), the modes of the linearized circuit around the current step
+# scale are estimated (shift-invert Arnoldi on `(a·dq + df)⁻¹·dq` with the
+# existing factorization) and the order is capped at the highest order whose
+# stability sector contains them all (2 for a lightly damped resonance; no
+# cap for forced oscillations of well-damped circuits) until the next restart.
+const _GEAR_OSC_REVERSALS = 4
+const _GEAR_OSC_LEVEL = 0.1
+const _GEAR_ARNOLDI = 12
+const _GEAR_SECTOR = (90.0, 90.0, 86.03, 73.35, 51.84)
+
+function _gear_watch!(G, S, w, reltol, atols)
+    (G.oscillatory || S.npts < 3) && return G
+    X1, X2, X3 = S.X[1], S.X[2], S.X[3]
+    h1, h0 = S.ts[1]-S.ts[2], S.ts[2]-S.ts[3]
+    @inbounds for i in eachindex(G.reversals)
+        d1, d0 = X1[i]-X2[i], X2[i]-X3[i]
+        r1, r0 = abs(d1)/h1, abs(d0)/h0
+        G.ratemax[i] = max(G.ratemax[i], r1, r0)
+        d1*d0 < 0 || continue
+        # Changes resolved by the error control (not round-off) and of
+        # oscillation size (not a small overshoot).
+        tol = reltol*S.xmax[i] + atols[i]
+        min(abs(d1), abs(d0)) > tol || continue
+        max(r1, r0) >= _GEAR_OSC_LEVEL*G.ratemax[i] || continue
+        G.reversals[i] += 1
+        if G.reversals[i] >= _GEAR_OSC_REVERSALS
+            G.oscillatory = true
+            G.stabcap = _gear_stability_order(G, S, w)
+            break
+        end
+    end
+    return G
+end
+
+# Highest order whose stability sector contains the estimated modes
+# λ = a - 1/μ (μ: Ritz values of (a·dq + df)⁻¹·dq, the modes nearest the
+# step scale); 2 if the estimate fails.
+function _gear_stability_order(G, S, w)
+    n = length(S.x)
+    m = min(_GEAR_ARNOLDI, n)
+    (m >= 1 && isfinite(G.a)) || return 2
+    V, z = G.V, G.z
+    dq = w.ev.dq
+    v1 = view(V, :, 1)
+    v1 .= S.qd .+ 1e-3 .* maximum(abs, S.qd; init=0.0) .* sin.(1:n)
+    nv = norm(v1)
+    nv > 0 || (v1 .= 1.0; nv = norm(v1))
+    v1 ./= nv
+    H = zeros(m+1, m)
+    k = m
+    try
+        for j in 1:m
+            mul!(z, dq, view(V, :, j))
+            solve!(z, w.cache, copy(z))
+            for _ in 1:2, i in 1:j
+                c = dot(view(V, :, i), z)
+                H[i, j] += c
+                z .-= c .* view(V, :, i)
+            end
+            H[j+1, j] = norm(z)
+            if H[j+1, j] <= 1e-12*maximum(abs, view(H, 1:j, j); init=1.0)
+                k = j
+                break
+            end
+            view(V, :, j+1) .= z ./ H[j+1, j]
+        end
+    catch e
+        e isa CircuitSolveError || rethrow()
+        return 2
+    end
+    cap = G.maxorder
+    for μ in eigvals(H[1:k, 1:k])
+        abs(μ) > 1e-6/G.a || continue
+        λ = G.a - 1/μ
+        real(λ) < 0 || continue
+        θ = atand(abs(imag(λ)), -real(λ))
+        while cap > 2 && θ > _GEAR_SECTOR[cap]
+            cap -= 1
+        end
+    end
+    return cap
+end
+
+# Order and step-size selection after an accepted order-k step (DASSL-like):
+# lower the order when the order-(k-1) error estimate is not larger than the
+# order-k one; raise it after k+1 steps at constant order when the order-(k+1)
+# estimate is smaller; at most the stability cap once oscillatory. The step follows
+# the chosen order's estimate.
+# Returns the step-size factor.
+function _gear_select!(G, k, retried)
+    growth(r, j) = 0.9*max(r, 1e-4)^(-1/(j+1))
+    r = G.r
+    G.steps_at_order += 1
+    new, g = k, growth(r[2], k)
+    if k > 1 && isfinite(r[1]) && r[1] <= r[2]
+        new, g = k-1, growth(r[1], k-1)
+    elseif k < G.maxorder && isfinite(r[3]) && G.steps_at_order >= k+1 && r[3] < r[2] &&
+            !(G.oscillatory && k >= G.stabcap)
+        new, g = k+1, growth(r[3], k+1)
+    end
+    if G.oscillatory && new > G.stabcap
+        new, g = G.stabcap, isfinite(r[1]) && k == G.stabcap+1 ? growth(r[1], G.stabcap) : min(g, 1.0)
+    end
+    if new != k
+        G.order = new
+        G.steps_at_order = 0
+    end
+    g = clamp(g, 0.2, 2.0)
+    retried && (g = min(g, 1.0))
+    return g
+end
+
+function _gear_ratio!(S, G, w, defect, reltol, trtol, atols)
+    err = G.err
+    solve!(err, w.cache, defect)
+    ratio = 0.0
+    @inbounds for i in eachindex(err)
+        scale = trtol*(reltol*max(S.xmax[i], abs(S.x[i])) + atols[i])
+        ratio = max(ratio, abs(err[i])/scale)
+    end
+    return ratio
+end
+
+# ---------------------------------------------------------------------------
+# Integration state: last three accepted points since the last restart
+# (`npts` counts all accepted points since the restart).
 
 mutable struct _TDState
     ts::Vector{Float64}
@@ -779,11 +1102,12 @@ mutable struct _TDState
     xmax::Vector{Float64}
     f::Vector{Float64}
     bnorm::Float64
+    gear::_GearHistory
 end
-function _TDState(n,nsources)
+function _TDState(n,nsources,gear=_GearHistory(n,_GEAR_MAXORDER,false))
     z() = zeros(n)
     return _TDState(zeros(3),[z() for _ in 1:3],[z() for _ in 1:3],[z() for _ in 1:3],0,
-        z(),z(),z(),0.0,z(),z(),z(),z(),z(),z(),zeros(nsources),z(),z(),0.0)
+        z(),z(),z(),0.0,z(),z(),z(),z(),z(),z(),zeros(nsources),z(),z(),0.0,gear)
 end
 function _td_accept!(S,t)
     S.X[3],S.X[2],S.X[1] = S.X[2],S.X[1],S.X[3]
@@ -791,7 +1115,8 @@ function _td_accept!(S,t)
     S.QD[3],S.QD[2],S.QD[1] = S.QD[2],S.QD[1],S.QD[3]
     S.ts[3],S.ts[2],S.ts[1] = S.ts[2],S.ts[1],t
     copyto!(S.X[1],S.x); copyto!(S.Q[1],S.q); copyto!(S.QD[1],S.qd)
-    S.npts = min(S.npts+1,3)
+    S.npts += 1
+    _gear_accept!(S.gear,t,S.x,S.q)
     @. S.xmax = max(S.xmax,abs(S.x))
     return S
 end
@@ -823,7 +1148,16 @@ a breakpoint). Leaves the solution in `S.x/S.q/S.qd`. Returns `(ok, reason)`.
 function _td_step!(S,w,c,laws,method,order,h,btime,predict::Bool,atol,rtol,D=nothing)
     t = S.ts[1]
     b,history = S.b,S.history
-    if method == :trbdf2 && order == 2
+    if method === :gear
+        _td_rhs!(b,S.values,laws,btime,D)
+        a = _gear_formula!(history,S,S.gear,order,h)
+        predict ? _gear_predict!(S.x,S,S.gear,order,t+h) : copyto!(S.x,S.X[1])
+        tolerance = atol + rtol*max(1.0,_td_reference(b,w.scales),S.bnorm)
+        ok,reason,_ = _td_correct!(w,S.x,a,history,b,tolerance)
+        ok || return (false,reason)
+        copyto!(S.q,w.q); copyto!(S.f,w.f); _td_qdot!(S.qd,w.f,b)
+        return (true,:converged)
+    elseif method == :trbdf2 && order == 2
         γ = _TRBDF2_GAMMA
         S.tg = t + γ*h
         _td_rhs!(b,S.values,laws,S.tg,D)
@@ -919,6 +1253,7 @@ end
 # Dense output at τ in (t_n, t_{n+1}) after the step has been computed (before
 # acceptance): polynomial of the method's order through the step's points.
 function _td_dense!(out,S,method,order,τ,tnew;rate::Bool=false)
+    method === :gear && return _gear_dense!(out,S,S.gear,order,τ,tnew;rate)
     t = S.ts[1]
     poly! = rate ? _td_polynomial_rate! : _td_polynomial!
     if method == :trbdf2 && order == 2
@@ -963,15 +1298,23 @@ _td_close(a,b) = abs(a-b) <= 8eps(max(abs(a),abs(b)))
         maxstep=nothing, minstep=nothing, maxsteps=1_000_000, breakpoints=[],
         save_steps=false, force_output_steps=false, energy=!adaptive,
         atol=1e-10, rtol=1e-8, maxiter=nothing, max_backtracks=nothing,
-        sparse_jacobian=nothing, jacobian_reuse=:auto, threaded=:auto)
+        sparse_jacobian=nothing, jacobian_reuse=:auto, threaded=:auto, maxorder=5,
+        bypass=false, partition=nothing, domain_size=nothing, latency_tol=nothing)
 
 Charge-form implicit integration of `d q(x)/dt + f(x) = b(t)` with the
 original nonlinear charges/fluxes (no `C*v` linearization, so charge is
 conserved to Newton tolerance).
 
 Methods (`method`): `:trapezoidal` (default, SPICE-like), `:backward_euler`,
-variable-coefficient `:bdf2` (Gear-2) and L-stable `:trbdf2` (γ = 2-√2).
-Trapezoidal can ring on stiff/algebraic modes; BDF2/TR-BDF2 damp them.
+variable-coefficient `:bdf2` (Gear-2), L-stable `:trbdf2` (γ = 2-√2) and
+`:gear` (alias `:bdf`): variable-order, variable-step BDF of orders
+1–`maxorder` (default 5) in Lagrange form on the same charge-form corrector,
+with divided-difference error estimates at orders k-1, k, k+1, DASSL-style
+order selection, order-matched predictor/dense output, order 1 after
+restarts, and a stability cap for lightly damped oscillatory modes (BDF3–5 are
+only A(α)-stable; see `docs/transient-events.md`). Trapezoidal can ring on
+stiff/algebraic modes; BDF2/TR-BDF2 damp them; `:gear` pays off at tight
+tolerances on non-oscillatory or well-damped circuits.
 
 Adaptive mode (default): local truncation error is estimated per step from
 divided differences of `dq/dt`, mapped to the unknowns through the Newton
@@ -1063,6 +1406,11 @@ computed on several tasks. Both are bitwise identical to the serial
 computation for any thread count. `:auto` enables them only when Julia runs
 with several threads, from 1024 devices (kernels, `_THREADED_MIN_DEVICES`) and
 2048 unknowns (samples, `_TD_THREADED_MIN_UNKNOWNS`).
+Latency (opt-in): `bypass=true` uses the evaluator's SPICE device bypass
+(`NonlinearEvaluator(c; bypass=true)`; results agree to the bypass
+tolerances); `partition`, `domain_size`, `latency_tol` are passed to the
+Newton Jacobian's `LinearSolveCache` (block/domain partitioned, latency-aware
+refactorization; `partition=false`, the default, is the monolithic path).
 `initial=nothing` starts from the DC operating point at the first time;
 storage dictionaries and complete states are checked as in
 `initialize_nonlinear`. `derivative` is the consistent index-1 rate at each
@@ -1108,8 +1456,11 @@ function solve_transient(c::CompiledNonlinearCircuit,times;waveforms=Dict(),
         maxstep=nothing,minstep=nothing,maxsteps=1_000_000,breakpoints=Float64[],
         save_steps::Bool=false,force_output_steps::Bool=false,energy=nothing,
         atol=1e-10,rtol=1e-8,maxiter=nothing,max_backtracks=nothing,sparse_jacobian=nothing,
-        jacobian_reuse::Symbol=:auto,threaded=:auto)
+        jacobian_reuse::Symbol=:auto,threaded=:auto,maxorder::Integer=_GEAR_MAXORDER,
+        bypass::Bool=false,partition=nothing,domain_size=nothing,latency_tol=nothing)
     _nl_capability(c,:td)
+    linear_options = NamedTuple(k => v for (k, v) in pairs((; partition, domain_size, latency_tol)) if v !== nothing)
+    method === :bdf && (method = :gear)
     method in _TD_METHODS ||
         throw(ArgumentError("nonlinear TD method must be one of $(join(_TD_METHODS,", "))"))
     t = [_transient_real(v,"sample time";minimum=0) for v in times]
@@ -1124,6 +1475,8 @@ function solve_transient(c::CompiledNonlinearCircuit,times;waveforms=Dict(),
     floorstep = minstep===nothing ? (adaptive ? 1e-9limit : limit/2^20) :
         _transient_real(minstep,"minstep";minimum=0,strict=true)
     floorstep<=limit || throw(ArgumentError("minstep exceeds maxstep"))
+    1 <= maxorder <= _GEAR_MAXORDER || throw(ArgumentError("maxorder must lie in 1:$(_GEAR_MAXORDER)"))
+    method === :gear && !adaptive && throw(ArgumentError("method=:gear needs adaptive=true (order selection uses the local-error estimates)"))
     budget = _hb_integer(maxsteps,"maxsteps";minimum=1)
     rel = _transient_real(reltol,"reltol";minimum=0,strict=true)
     tr = _transient_real(trtol,"trtol";minimum=0,strict=true)
@@ -1165,18 +1518,19 @@ function solve_transient(c::CompiledNonlinearCircuit,times;waveforms=Dict(),
         _td_events_initial!(events,crun;initial,t=t[1],waveforms,guess,atol,rtol,maxiter=init_limit,init_options...)
 
     n = length(init.state)
-    ev = NonlinearEvaluator(crun)
+    ev = NonlinearEvaluator(crun; bypass)
     device_threads,output_threads = _td_thread_plan(threaded,ev,n)
     evaluator = device_threads ? ThreadedEvaluator(ev) : ev
     delays = isempty(lines) ? nothing : _TDDelays(lines,span,atols_by_unit[1];
         unknown_atols=configured ? atols : nothing,default_atols)
     delays === nothing || (evaluator = _DelayEvaluator(evaluator,lines))
     w = _TDCorrector(crun,evaluator;sparse_jacobian,xtol_abs=atols,rtol_abs=row_atols,xtol_rel=rel,
-        spice=adaptive,maxiter=newton_limit,max_backtracks=backtracks,jacobian_reuse)
+        spice=adaptive,maxiter=newton_limit,max_backtracks=backtracks,jacobian_reuse,linear_options)
     # Function barrier: the evaluator type depends on the circuit's device groups.
     return _td_integrate(crun,w,laws,t,init.state,user_breaks,
         (;adaptive,force_output_steps,save_steps,floorstep,limit,span,budget,track,method,rel,tr,atol,rtol,atols,
-          output_threads,history_rates=init.derivative === nothing,events,delays,result_circuit=c))
+          output_threads,history_rates=init.derivative === nothing,events,delays,result_circuit=c,
+          maxorder=Int(maxorder)))
 end
 
 # Backward-Euler re-solve after an event: algebraic unknowns may jump far from
@@ -1240,7 +1594,7 @@ end
 
 function _td_integrate(c,w,laws,t,x_init,user_breaks,options)
     (;adaptive,force_output_steps,save_steps,floorstep,limit,span,budget,track,method,rel,tr,atol,rtol,atols,
-      output_threads,history_rates,events,delays,result_circuit) = options
+      output_threads,history_rates,events,delays,result_circuit,maxorder) = options
     # Rates of reported samples from the discrete history (interpolating
     # polynomials) also for event devices (modes change between samples) and
     # ideal lines (no index-1 rate system with delayed waves).
@@ -1249,7 +1603,8 @@ function _td_integrate(c,w,laws,t,x_init,user_breaks,options)
     n = length(x_init)
     branches = _transient_branches(c)
     ew = _NLEnergyWorkspace(c,branches)
-    S = _TDState(n,length(laws))
+    S = _TDState(n,length(laws),_GearHistory(n,maxorder,method === :gear))
+    G = S.gear
 
     # Restart breakpoints (sources + user) and plain stops (outputs if forced).
     restarts = copy(user_breaks)
@@ -1319,7 +1674,7 @@ function _td_integrate(c,w,laws,t,x_init,user_breaks,options)
     # consistent rate (`history_rates`: source currents of capacitor-source
     # loops jump with the source slope) every method restarts with backward
     # Euler, which needs no rate (SPICE-like).
-    order_of(m) = m == :backward_euler ? 1 :
+    order_of(m) = m === :gear ? _gear_order!(G,S) : m == :backward_euler ? 1 :
         (S.npts == 1 && (m == :bdf2 || ((adaptive || history_rates) && m == :trapezoidal) ||
             (history_rates && m == :trbdf2))) ? 1 : 2
     xbuf = zeros(n)
@@ -1414,7 +1769,9 @@ function _td_integrate(c,w,laws,t,x_init,user_breaks,options)
                 continue
             end
             if adaptive && !post_event
-                ratio = !history_rates ? _td_error_ratio!(S,w,method,order,tnew-current,rel,tr,atols) :
+                ratio = method === :gear ?
+                    _gear_errors!(S,G,w,order,tnew-current,rel,tr,atols,history_rates ? lte_atols : atols)[2] :
+                    !history_rates ? _td_error_ratio!(S,w,method,order,tnew-current,rel,tr,atols) :
                     _td_charge_history(S,method,order) ?
                     _td_error_ratio!(S,w,method,order,tnew-current,rel,tr,atols;charge=true) :
                     _td_error_ratio!(S,w,method,order,tnew-current,rel,tr,lte_atols)
@@ -1422,7 +1779,13 @@ function _td_integrate(c,w,laws,t,x_init,user_breaks,options)
                 if ratio > 1
                     rejected += 1
                     retried = true
-                    h_try *= max(0.125,0.9*ratio^(-1/(order+1)))
+                    if method === :gear && G.r[1] < ratio
+                        # The lower order has the smaller error: drop it.
+                        G.order, G.steps_at_order = order-1, 0
+                        h_try *= max(0.125,0.9*G.r[1]^(-1/order))
+                    else
+                        h_try *= max(0.125,0.9*ratio^(-1/(order+1)))
+                    end
                     h_try >= floorstep ||
                         throw(NonlinearConvergenceError(:td,:minstep,accepted,ratio,
                             "local truncation error not controlled above minstep at t=$current s"))
@@ -1532,6 +1895,10 @@ function _td_integrate(c,w,laws,t,x_init,user_breaks,options)
             retried && (growth = min(growth,1.0))   # no growth right after a rejection
             previous_ratio = e
             h = micro ? h_saved : h_try*growth
+            if method === :gear && !micro
+                _gear_watch!(G,S,w,rel,atols)
+                h = h_try*_gear_select!(G,order,retried)
+            end
             if landing && stop in restart_set && stop_index < length(stops)
                 h = min(h,0.1*(stops[stop_index+1]-current))
             end

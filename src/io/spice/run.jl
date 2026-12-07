@@ -141,7 +141,7 @@ Base.keys(r::AnalysisResult) = copy(r.names)
 
 # --- options ------------------------------------------------------------------
 
-const _SPICE_METHODS = Dict("trap" => :trapezoidal, "trapezoidal" => :trapezoidal, "gear" => :bdf2,
+const _SPICE_METHODS = Dict("trap" => :trapezoidal, "trapezoidal" => :trapezoidal, "gear" => :gear,
     "bdf2" => :bdf2, "euler" => :backward_euler, "be" => :backward_euler, "trbdf2" => :trbdf2,
     "modtrap" => :trapezoidal)
 const _SPICE_IGNORED_OPTIONS = Set(["plotwinsize", "numdgt", "nomarch", "measdgt", "noopiter",
@@ -170,6 +170,8 @@ function _spice_options_cards(deck, scope)
                     m = get(_SPICE_METHODS, lowercase(text), nothing)
                     m === nothing && throw(ArgumentError("unsupported integration method '$text'"))
                     method = m
+                    # [wave3/td-engine] SPICE gear defaults to maxord = 2 (ngspice).
+                    m === :gear && (tran[:maxorder] = get(tran, :maxorder, 2))
                 elseif key in _SPICE_IGNORED_OPTIONS
                     continue
                 elseif key in ("temp", "tnom")
@@ -187,6 +189,8 @@ function _spice_options_cards(deck, scope)
                         dc[:maxiter] = round(Int, value)
                     elseif key == "itl4"
                         tran[:maxiter] = round(Int, value)
+                    elseif key == "maxord"   # [wave3/td-engine] variable-order gear
+                        tran[:maxorder] = round(Int, value)
                     elseif key == "maxstep"
                         maxstep = value
                     else
@@ -315,7 +319,45 @@ function _spice_vector_set(compiled, sc, state::AbstractMatrix{T}, currents::Dic
         push!(names, _spice_element_display(name))
         vectors["i($name)"] = vec(state[row, :])
     end
+    _spice_terminal_currents!(names, vectors, compiled, sc, state, currents)
     return names, vectors
+end
+
+# Terminal currents of N-terminal devices (TODO/17 E4): `I(D1)` for two-terminal
+# devices, switches and B sources (current into the first terminal), `I<terminal>(Q1)` (e.g. `Ic`, `Ib`,
+# `Ie`; `Id`, `Ig`, `Is` for FETs) otherwise, flowing from the node into the
+# device. Transient results carry them (`<instance>.<terminal>`); operating
+# points use the static device currents. AC phasors are not reported.
+function _spice_terminal_currents!(names, vectors::AbstractDict{String,Vector{T}}, compiled, sc, state,
+                                   currents) where {T}
+    compiled isa CompiledNonlinearCircuit && T <: Real || return nothing
+    lookup = Dict(d.instance => d for d in sc.devices)
+    for b in compiled.devices
+        d = get(lookup, b.instance.name, nothing)
+        d === nothing && continue
+        name = d.name
+        terminals = b.instance.implementation.terminals
+        values = if all(t -> haskey(currents, "$(b.instance.name).$t"), terminals)
+            [currents["$(b.instance.name).$t"] for t in terminals]
+        else
+            columns = [device_currents(compiled, b.instance.name, view(state, :, k)) for k in axes(state, 2)]
+            [[col[j] for col in columns] for j in eachindex(terminals)]
+        end
+        branch = length(terminals) == 2 || d.id in ("behavioral", "spice.vswitch")
+        selected = branch ? [(1, "")] : [(j, lowercase(t)) for (j, t) in enumerate(terminals)]
+        for (j, suffix) in selected
+            key = "i$(suffix)($(lowercase(name)))"
+            haskey(vectors, key) && continue
+            push!(names, "I$(suffix)($(uppercase(name)))")
+            value = values[j]
+            if value isa Function
+                vectors.pending[key] = value
+            else
+                vectors[key] = convert(Vector{T}, value)
+            end
+        end
+    end
+    return nothing
 end
 
 """Element currents from states (columns), with C currents `C*s*v` (`s = nothing`: DC, zero)."""

@@ -38,7 +38,7 @@ end
 
 mutable struct _SpiceContext
     deck::SpiceDeck
-    elements::Vector{NetlistElement}
+    elements::Vector{NetlistElement{Float64}}
     devices::Vector{SpiceDevice}
     element_ic::Dict{String,Float64}
     names::Set{String}
@@ -123,7 +123,7 @@ function spice_circuit(deck::SpiceDeck; parameters=Dict(), sources=Dict(),
     scope = _spice_global_scope(deck, parameters)
     timing = _spice_timing(deck, scope)
     overrides = Dict{String,Float64}(lowercase(string(k)) => Float64(v) for (k, v) in sources)
-    ctx = _SpiceContext(deck, NetlistElement[], SpiceDevice[], Dict{String,Float64}(), Set{String}(),
+    ctx = _SpiceContext(deck, NetlistElement{Float64}[], SpiceDevice[], Dict{String,Float64}(), Set{String}(),
         timing, maxdepth, maxelements, overrides, Set{String}())
     element_cards = [c for c in deck.cards if !startswith(_spice_directive(c.tokens), ".")]
     models = Dict{String,Tuple{SpiceCard,_SpiceScope}}(name => (card, scope) for (name, card) in deck.models)

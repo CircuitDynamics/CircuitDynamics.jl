@@ -10,6 +10,7 @@ every export has a docstring (`?name` in the REPL).
 |---|---|
 | SPICE decks (`run_netlist`, `.model`, `.step`, `.meas`, `.raw`) and strict linear netlists | [netlists.md](netlists.md) |
 | N-terminal devices: `@device`, SPICE diode/BJT/MOS/JFET/switch, behavioral sources, bypass | [devices.md](devices.md) |
+| Component forms and linear folding (user components compile like built-in ones) | [components.md](components.md) |
 | Catalog nonlinear primitives (diode, nonlinear capacitor, Josephson junction, kinetic inductor) | [nonlinear-models.md](nonlinear-models.md) |
 | Linear catalog models (R/L/C, attenuator, amplifier, circulators) | [models-v1.md](models-v1.md) |
 | Authoring components, current/charge laws and `@poly` | [component-definitions-and-lowering.md](component-definitions-and-lowering.md) |

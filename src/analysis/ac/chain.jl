@@ -11,28 +11,29 @@
 const _CHAIN_AC = Ref(true)
 
 # Admittance coefficients: y(s) = g + s*c + l/s.
-const _Adm = NTuple{3,Float64}
+const _Adm{T} = NTuple{3,T}
 
 _adm_add(a::_Adm, b::_Adm) = (a[1] + b[1], a[2] + b[2], a[3] + b[3])
 @inline _adm(a::_Adm, s, is) = a[1] + s * a[2] + a[3] * is
 
-struct _ChainPlan
+struct _ChainPlan{T}
     order::Vector{Int}                              # state index of each path position
     starts::Vector{Bool}                            # position begins a path
-    diag::Vector{_Adm}                              # shunt + incident series admittances
-    edge::Vector{_Adm}                              # series admittance to the next position
-    drives::Vector{Tuple{Int,_Adm,String,Float64}}  # (position, admittance, source, sign): y*sign*V
+    diag::Vector{_Adm{T}}                              # shunt + incident series admittances
+    edge::Vector{_Adm{T}}                              # series admittance to the next position
+    drives::Vector{Tuple{Int,_Adm{T},String,Float64}}  # (position, admittance, source, sign): y*sign*V
     injects::Vector{Tuple{Int,String,Float64}}      # (position, source, sign): sign*I
     fixed::Vector{Tuple{Int,String,Float64}}        # (node, source, sign): v = sign*V
-    inductors::Vector{Tuple{Int,Int,Float64}}       # (p, q, 1/L) in branch order
+    inductors::Vector{Tuple{Int,Int,T}}       # (p, q, 1/L) in branch order
     sourcebranch::Vector{Int}                       # per branch: 0 for L, else index into `fixedinfo`
-    fixedinfo::Vector{Tuple{Int,Float64,Vector{Tuple{Int,_Adm}},Vector{Tuple{String,Float64}}}}
+    fixedinfo::Vector{Tuple{Int,Float64,Vector{Tuple{Int,_Adm{T}}},Vector{Tuple{String,Float64}}}}
     branch_inductor::Vector{Int}                    # per branch: index into `inductors`, else 0
 end
 
 _chain_plan(circuit) = nothing   # model circuits and other descriptors use the general solver
 
-function _chain_plan(circuit::LinearCircuit)
+function _chain_plan(circuit::LinearCircuit{T}) where T
+    z = zero(T)
     elements = circuit.netlist.elements
     all(e -> e.kind in (:R, :L, :C, :V, :I), elements) || return nothing
     lookup = Dict(name => i for (i, name) in enumerate(circuit.nodes))
@@ -49,25 +50,25 @@ function _chain_plan(circuit::LinearCircuit)
     end
     isfree(i) = i != 0 && !haskey(fixed, i)
 
-    series = Dict{Tuple{Int,Int},_Adm}()
-    shunt = Dict{Int,_Adm}()
-    drive_edges = Tuple{Int,_Adm,Int}[]      # (free node, admittance, fixed node)
-    touching = Dict{Int,Vector{Tuple{Int,_Adm}}}()
+    series = Dict{Tuple{Int,Int},_Adm{T}}()
+    shunt = Dict{Int,_Adm{T}}()
+    drive_edges = Tuple{Int,_Adm{T},Int}[]      # (free node, admittance, fixed node)
+    touching = Dict{Int,Vector{Tuple{Int,_Adm{T}}}}()
     for e in elements
         e.kind in (:R, :L, :C) || continue
         a, b = idx(e.positive), idx(e.negative)
         a == b && return nothing
         (e.kind == :C ? e.value >= 0 : e.value > 0) || return nothing
-        y = e.kind == :R ? (1 / e.value, 0.0, 0.0) : e.kind == :C ? (0.0, e.value, 0.0) : (0.0, 0.0, 1 / e.value)
+        y = e.kind == :R ? (1 / e.value, z, z) : e.kind == :C ? (z, e.value, z) : (z, z, 1 / e.value)
         for (u, w) in ((a, b), (b, a))
-            haskey(fixed, u) && push!(get!(touching, u, Tuple{Int,_Adm}[]), (w, y))
+            haskey(fixed, u) && push!(get!(touching, u, Tuple{Int,_Adm{T}}[]), (w, y))
         end
         if isfree(a) && isfree(b)
             key = a < b ? (a, b) : (b, a)
-            series[key] = _adm_add(get(series, key, (0.0, 0.0, 0.0)), y)
+            series[key] = _adm_add(get(series, key, (z, z, z)), y)
         elseif isfree(a) || isfree(b)
             u, w = isfree(a) ? (a, b) : (b, a)
-            shunt[u] = _adm_add(get(shunt, u, (0.0, 0.0, 0.0)), y)
+            shunt[u] = _adm_add(get(shunt, u, (z, z, z)), y)
             w != 0 && push!(drive_edges, (u, y, w))
         end
     end
@@ -99,8 +100,8 @@ function _chain_plan(circuit::LinearCircuit)
     end
     length(order) == length(free) || return nothing              # a cycle remains
 
-    diag = [get(shunt, node, (0.0, 0.0, 0.0)) for node in order]
-    edge = fill((0.0, 0.0, 0.0), length(order))
+    diag = [get(shunt, node, (z, z, z)) for node in order]
+    edge = fill((z, z, z), length(order))
     for (t, node) in enumerate(order)
         t < length(order) && !starts[t + 1] || continue
         y = series[node < order[t + 1] ? (node, order[t + 1]) : (order[t + 1], node)]
@@ -119,10 +120,10 @@ function _chain_plan(circuit::LinearCircuit)
     end
     fixedlist = [(node, name, sign) for (node, (name, sign)) in fixed]
 
-    inductors = Tuple{Int,Int,Float64}[]
+    inductors = Tuple{Int,Int,T}[]
     sourcebranch = Int[]
     branch_inductor = Int[]
-    fixedinfo = Tuple{Int,Float64,Vector{Tuple{Int,_Adm}},Vector{Tuple{String,Float64}}}[]
+    fixedinfo = Tuple{Int,Float64,Vector{Tuple{Int,_Adm{T}}},Vector{Tuple{String,Float64}}}[]
     byname = Dict(e.name => e for e in elements)
     for name in circuit.branches
         e = byname[name]
@@ -137,7 +138,7 @@ function _chain_plan(circuit::LinearCircuit)
                 idx(s.positive) == node && push!(currents, (s.name, 1.0))
                 idx(s.negative) == node && push!(currents, (s.name, -1.0))
             end
-            push!(fixedinfo, (node, sign, get(touching, node, Tuple{Int,_Adm}[]), currents))
+            push!(fixedinfo, (node, sign, get(touching, node, Tuple{Int,_Adm{T}}[]), currents))
             push!(branch_inductor, 0); push!(sourcebranch, length(fixedinfo))
         end
     end
@@ -145,15 +146,15 @@ function _chain_plan(circuit::LinearCircuit)
                       sourcebranch, fixedinfo, branch_inductor)
 end
 
-function _chain_frequency_solve!(state, plan::_ChainPlan, circuit, hz, sources)
+function _chain_frequency_solve!(state::AbstractMatrix{T}, plan::_ChainPlan, circuit, hz, sources) where T
     n = length(circuit.nodes)
     P = length(plan.order)
     ok = Threads.Atomic{Bool}(true)
     _foreach_chunk(_frequency_chunks(length(hz))) do range
-        w = Vector{ComplexF64}(undef, P)
-        z = Vector{ComplexF64}(undef, P)
-        y = Vector{ComplexF64}(undef, P)
-        iw = Vector{ComplexF64}(undef, P)
+        w = Vector{T}(undef, P)
+        z = Vector{T}(undef, P)
+        y = Vector{T}(undef, P)
+        iw = Vector{T}(undef, P)
         for k in range
             f = hz[k]
             if !(f > 0)
@@ -180,7 +181,7 @@ function _chain_frequency_solve!(state, plan::_ChainPlan, circuit, hz, sources)
                     w[t] = d - y[t - 1] * r
                     z[t] += z[t - 1] * r
                 end
-                if !isfinite(w[t]) || iszero(w[t])
+                if !isfinite(w[t]) || iszero(_circuit_primal(w[t]))
                     good = false
                     break
                 end
@@ -198,14 +199,14 @@ function _chain_frequency_solve!(state, plan::_ChainPlan, circuit, hz, sources)
             for (node, name, sign) in plan.fixed
                 col[node] = sign * sources[name][k]
             end
-            volt(i) = i == 0 ? zero(ComplexF64) : col[i]
+            volt(i) = i == 0 ? zero(T) : col[i]
             for (b, _) in enumerate(circuit.branches)
                 if plan.branch_inductor[b] != 0
                     p, q, g = plan.inductors[plan.branch_inductor[b]]
                     col[n + b] = (volt(p) - volt(q)) * (g * is)
                 else
                     node, sign, edges, currents = plan.fixedinfo[plan.sourcebranch[b]]
-                    leaving = zero(ComplexF64)
+                    leaving = zero(T)
                     for (other, a) in edges
                         leaving += _adm(a, s, is) * (col[node] - volt(other))
                     end
@@ -215,7 +216,7 @@ function _chain_frequency_solve!(state, plan::_ChainPlan, circuit, hz, sources)
                     col[n + b] = -sign * leaving
                 end
             end
-            all(isfinite, col) || (ok[] = false; return)
+            _circuit_allfinite(col) || (ok[] = false; return)
         end
     end
     return ok[]

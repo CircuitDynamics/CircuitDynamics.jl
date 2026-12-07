@@ -25,7 +25,7 @@ struct ReducedLinearCircuit
     B::Matrix{Float64}
     L::Matrix{Float64}
     D::Matrix{Float64}
-    sources::Vector{NetlistElement}
+    sources::Vector{NetlistElement{Float64}}
     probes::Vector{Tuple{String,String,String}}
     model::CompiledTDModel
     basis::Union{Nothing,Matrix{Float64}}

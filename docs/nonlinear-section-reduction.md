@@ -250,3 +250,98 @@ The focused test in `test/cross_domain/nonlinear_section_example.jl` exercises
 the physical short-section netlist, independent short-section training,
 full/POD/ECSW longer-line outputs, measured error reports and an explicit mixed
 raw/reduced chain. It never trains the full-length line.
+
+## Generalization: repeated nonlinear subcircuits (wave 3)
+
+The same POD + nonnegative cubature (ECSW) workflow applies to **any repeated
+nonlinear subcircuit** of a compiled nonlinear circuit (`MetaComponent` /
+SPICE `.subckt` instances, any device kinds: `TerminalDevice`s such as
+`spice.diode`/BJT/MOS and constitutive branches), not only to passive kinetic
+LC sections:
+
+```julia
+train = spice_compile(spice_circuit(parse_spice(two_cell_deck)))     # training circuit
+training = [solve_transient(train, times; waveforms=drive_a),
+            solve_transient(train, times; waveforms=drive_b)]
+model = train_subcircuit_reduction(train, training; instances=["x1", "x2"],
+    options=SubcircuitReductionOptions(pod_rtol=1e-4, sampling_rtol=1e-3))
+model.metadata    # order, pod_error, projection_error, sampling_error, sampled_devices, ...
+
+target = spice_compile(spice_circuit(parse_spice(sixteen_cell_deck)))  # held-out circuit
+full = reduce_subcircuits(target, nothing)                            # identity: same integrator
+reduced = reduce_subcircuits(target, model; instances=["x$k" for k in 1:16])
+reference = solve_transient(full, heldout_times; waveforms=heldout, maxstep=dt)
+candidate = solve_transient(reduced, heldout_times; waveforms=heldout, maxstep=dt)
+report = validate_subcircuit_reduction(reference, candidate; nodes=["p0", "p8", "p16"],
+    rtol=0.005, atol=1e-6, throw_on_failure=true)
+node_voltage(candidate, "x3:n2")   # interior observables are reconstructed (x = T ξ)
+```
+
+**Instances and templates.** An instance is named by its hierarchical name
+(`"x1"`): its interior unknowns are the node voltages `x1:…`, branch currents of
+elements touching them and the internal states of devices touching them; port
+nodes (exterior) are kept exactly. Local keys replace the instance name by `•`,
+so every instance of the same definition shares one layout; a different
+definition (or a different size) is rejected. Devices whose names do not carry
+the instance name (model instances attached to `MetaComponent` nodes) are keyed
+by the interior nodes they touch and their model type, and their own unknowns
+(constitutive branch currents, internal states) by device and position. Those
+algebraic device unknowns are projected like any interior unknown; truncating
+their directions costs accuracy quickly (a 12-stage RC cell with three attached
+diodes: order 9 of 15 gave 0.5 % held-out error, order 12 0.08 %), so use a
+tight `pod_rtol` there.
+
+**Training (offline).** POD of the interior snapshots of every listed training
+instance (scaled by the unknown scales, energy truncation `pod_rtol`, at most
+`max_order`), then ECSW: for every snapshot projected onto the basis, each
+device's Galerkin-projected charges and currents (interior rows through the
+basis, port rows exact) form one column; Lawson–Hanson NNLS with greedy early
+termination selects a sparse set of devices with **nonnegative** weights that
+reproduces the sum of all devices to `sampling_rtol` (charge and current blocks
+normalized separately). Devices outside the reduced instances are always exact.
+
+**Projection.** `x = T ξ` keeps every exterior unknown and replaces each
+instance interior by `basis*z`. Residual rows are tested with `W = D T`, where
+`D` negates netlist branch-current rows: the *passive form* used by PRIMA, so
+the projected linear part keeps `G + Gᵀ ⪰ 0`, `C ⪰ 0` for R/L/C elements. (A
+plain Galerkin projection of the unsymmetric MNA produced spurious stiff
+dynamics and Newton failures in development.) `E`, `K` and source stamps are
+projected exactly.
+
+**Integrator.** `solve_transient(::ReducedNonlinearCircuit, times; maxstep,
+method=:trapezoidal|:backward_euler, initial, partition)`: fixed nominal grid
+(samples, breakpoints, source corners), chord Newton from a linear predictor
+with the factorization kept across equal steps, typed allocation-free device
+groups. `reduce_subcircuits(c, nothing)` runs the unreduced DAE on the same
+integrator: the fair full-order baseline.
+
+**Measured** (`benchmark/latency_mor.jl`, M1 Max, one thread, other jobs
+running). Cell: 32-stage varactor-loaded R–L–C line (95 interior unknowns, 31
+interior diodes); trained on a 2-cell circuit with two drives (0.6 V/200 MHz,
+0.8 V/330 MHz); held out: a **16-cell** line (1 539 unknowns) driven at
+0.7 V/260 MHz, never trained, 601 samples over 30 ns, `maxstep = 25 ps`:
+
+| Model | Unknowns | Device evaluations | Solve | vs full (same integrator) | Max held-out error (peak-relative, 5 junctions) |
+|---|---:|---:|---:|---:|---:|
+| Full order (identity) | 1 539 | 5.45 M | 0.613 s | 1× | reference |
+| POD (all devices) | 275 | 5.23 M | 0.854 s | 0.72× | 0.20 % |
+| POD + ECSW (12 of 31 devices) | 275 | 2.12 M | 0.401 s | **1.53×** | 0.18 % |
+
+POD order 16 (`pod_error` 8.9e-5), ECSW `sampling_error` 6.9e-4, training
+3.1 s (plus two full training solves). POD alone is *slower* than full order:
+every device's Galerkin Jacobian contribution is a dense rank-`R` update of an
+`r×r` block, more expensive than its 2×2 full-order stamp; the speedup comes
+from sampling devices and from chord Newton keeping the (small, dense)
+factorization. The adaptive full-order nonlinear TD (`solve_transient(c, …)`,
+LTE control at its default `reltol=1e-3`) takes 0.366 s on this case with far
+fewer steps, but deviates from the fixed-25-ps reference by up to 7 %, so it is not
+an equal-accuracy comparison. As for sections, these are measured training-
+domain trajectory checks, not a global bound; one-dimensional chains are the
+least favourable case for projection (the full sparse factorization is already
+`O(n)`).
+
+Tests: `test/analysis/nonlinear_mor.jl` (instance discovery and layout checks,
+identity projection equals the full-order DAE term by term, identity run vs the
+adaptive full TD, training reports, held-out 6-cell validation for POD and
+POD+ECSW at 0.5 %, interior reconstruction, mixed reduced/exact instances,
+projected initial states).

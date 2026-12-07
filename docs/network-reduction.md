@@ -1,5 +1,9 @@
 # Exact network boundary reduction
 
+(For simulating only a selection of saved outputs — influence-cone pruning,
+keep-set simplification and PRIMA port blocks — see
+[output selection](output-selection.md).)
+
 An N-port network can be compiled into an **exact sampled n-port boundary
 network**, n ≪ N, after choosing loads at every hidden port. It is not
 equivalent to dropping rows and columns except for matched wave terminations.
@@ -328,3 +332,33 @@ Apple M1 Max, Julia 1.11.1, one Julia/BLAS thread:
 The reduction itself costs about four full transient runs here (it is dominated
 by the 17 exact complex validation factorizations); it pays off for repeated
 transients, long simulations, parameter sweeps of the sources, or AC sweeps.
+
+### PRIMA blocks inside nonlinear circuits (`port_block`, W3-1)
+
+A reduced circuit whose inputs are voltage sources at its ports is a port
+admittance:
+
+```julia
+r = reduce_linear(network; probes=[("current", "vp1"), ("current", "vp2")], options)
+m = port_block_matrices(r)        # E, A, B, C, D, ports, sources, validated, passivity
+block = port_block(r)             # LinearStateSpaceBlock (contract W3-1, modeling/blocks/state_space.jl)
+inst = port_block_instance("xblk", r; ports=[("a0", "0"), ("b", "0")])  # state_space_instance(name, port_block(r); ports)
+```
+
+`port_block_matrices` is the power-conjugate realization `E ẋ = A x + B v`,
+`i = C x + D v` with `E = Cr`, `A = -Gr`, `B = Br`, `C = Brᵀ`, `D = 0`: port
+voltages in, currents *into the block* out. The congruence projection uses the
+same basis for inputs and outputs, so `Y(s) = C(sE - A)⁻¹B` matches the full
+port-admittance moments at every expansion point and is passive by
+construction for R/L/C/V/I networks; it needs no output probes. `validated` is
+`true` when every port-source current was a `reduce_linear` probe, i.e. the
+admittance entries were part of the sampled-band check. Current-source inputs
+are rejected (they are not admittance ports). `port_block(r)` (Agent L) builds
+the `LinearStateSpaceBlock` from the probe outputs (`C = -Lr` for V ports, and
+current-source ports as algebraic states); `port_block_instance` binds it with
+`state_space_instance` and raises `ArgumentError` in builds without the W3-1
+API. Test: `test/analysis/nonlinear_mor.jl` compares `Y(jω)` of a 60-section
+two-port against the exact DC/AC port currents (`rtol 1e-4`), checks sampled
+positive-realness, and (when W3-1 is present) `block_admittance` of
+`port_block(r)` and a diode-loaded nonlinear TD of the block against the full
+network.

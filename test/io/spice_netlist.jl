@@ -484,9 +484,9 @@ spice_registered(id) = any(key -> key[1] == id, keys(load_model_catalog().defini
         @test run_netlist("t\nI1 0 a 1\nR1 a 0 2\n.dc dec I1 1 100 2")["dc"].scale ≈ [1, sqrt(10), 10, sqrt(1000), 100]
         @test_throws ArgumentError run_netlist("t\nV1 a 0 1\nR1 a 0 1\n.dc R1 0 1 0.1")
         @test_throws ArgumentError run_netlist("t\nV1 a 0 1\nR1 a 0 1\n.dc V1 0 1 0")
-        # .options map to solver keywords; gear selects the adaptive BDF2 engine.
+        # .options map to solver keywords; gear selects the adaptive variable-order BDF engine.
         g = run_netlist("t\nV1 a 0 1\nR1 a b 1k\nC1 b 0 1u\n.options method=gear reltol=1e-6 plotwinsize=0\n.tran 10u 1m uic")
-        @test g.compiled isa CompiledNonlinearCircuit && g["tran"].solution.method == :bdf2
+        @test g.compiled isa CompiledNonlinearCircuit && g["tran"].solution.method == :gear
         @test g["tran"]["V(b)"] ≈ 1 .- exp.(-g["tran"].scale ./ 1e-3) atol=5e-4
         @test_throws ArgumentError run_netlist("t\nV1 a 0 1\nR1 a 0 1\n.options bogus=1\n.op")
         @test_throws ArgumentError run_netlist("t\nV1 a 0 1\nR1 a 0 1\n.options method=magic\n.op")

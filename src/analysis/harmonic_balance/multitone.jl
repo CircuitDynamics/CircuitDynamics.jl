@@ -82,8 +82,9 @@ function MultiToneHBProblem(c::CompiledNonlinearCircuit, tones::AbstractVector,
     k >= 1 || throw(ArgumentError("multi-tone HB needs at least one tone"))
     f = [_transient_real(v, "tone frequency"; minimum=0, strict=true) for v in tones]
     allunique(f) || throw(ArgumentError("multi-tone HB tones must be distinct"))
-    any(b -> b.instance.implementation.validity == :librating_phase, c.blocks) &&
-        throw(ArgumentError("phase (Josephson) blocks are unsupported in multi-tone HB"))
+    for b in c.blocks
+        _branch_multitone_check(b.instance.implementation)
+    end
     orders = _hb_tone_orders(truncation, k)
     any(>(0), orders) || throw(ArgumentError("truncation retains no mixing products"))
     retained = Dict{Vector{Int},Float64}()
@@ -112,7 +113,7 @@ function MultiToneHBProblem(c::CompiledNonlinearCircuit, tones::AbstractVector,
     source = Matrix{ComplexF64}(hcat([_circuit_rhs(c, values, j) for j in 1:columns]...))
     _hb_validate_spectrum(source, "HB source")
     frequency = [0.0; [retained[m] / 2π for m in mixing]]
-    blocks = _linear_blocks(linear_blocks)
+    blocks = _circuit_linear_blocks(c, linear_blocks)
     terms = _linear_block_terms(c, blocks, frequency)
     return MultiToneHBProblem(c, f, truncation, mixing, frequency, source, values, dims, prod(dims),
         Vector{Any}(blocks), terms)

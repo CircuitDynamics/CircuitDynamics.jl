@@ -1,5 +1,9 @@
 # CircuitDynamics.jl
 
+[![Julia tests](https://github.com/itstorque/CircuitDynamics.jl/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/itstorque/CircuitDynamics.jl/actions/workflows/ci.yml)
+[![Docs](https://github.com/itstorque/CircuitDynamics.jl/actions/workflows/docs.yml/badge.svg?branch=main)](https://github.com/itstorque/CircuitDynamics.jl/actions/workflows/docs.yml)
+[![Documentation: dev](https://img.shields.io/badge/docs-dev-blue.svg)](https://www.itstorque.com/CircuitDynamics.jl/dev/)
+
 ![CircuitDynamics.jl logo](assets/logo-wordmark.svg)
 
 !!! warning "Under active development"
@@ -33,6 +37,12 @@ analysis, a model cannot behave differently in transient, AC and harmonic balanc
 An RF network layer (S/Z/Y/T parameters, Touchstone, vector fitting) sits on the
 same core.
 
+## Citation
+
+If you use CircuitDynamics.jl in research, please cite the software and identify
+the commit used. See [How to cite](references.md) for the recommended citation
+and instructions for obtaining APA and BibTeX exports.
+
 ## Where to go next
 
 - [Architecture](architecture.md): the pipeline from model definitions through the
@@ -40,6 +50,8 @@ same core.
 - [Defining models](models.md): SPICE decks, `@device`, the model catalog and
   hierarchy.
 - [Analyses](analyses.md): what each solver does and when it fails.
+- [Speeding up simulations](optimization.md): the pipeline, the levels of
+  optimization from always-on to approximate reduction, and floating-point accuracy.
 - [Examples](examples.md): runnable, executed examples.
 - [Companion packages](companions.md): GPU execution and schematic drawing.
 - [API reference](api.md): every exported name with its docstring.
@@ -76,7 +88,6 @@ CircuitDynamics.jl is an independent implementation inspired by
 [scikit-rf](https://github.com/scikit-rf/scikit-rf),
 [JosephsonCircuits.jl](https://github.com/kpobrien/JosephsonCircuits.jl) (K. P.
 O'Brien) and the nanowire modeling work of the Berggren group, including Torque
-Dandachi's thesis on simulating superconducting nanowires. It is not affiliated
-with or endorsed by scikit-rf or JosephsonCircuits.jl. See
+Dandachi's thesis on simulating superconducting nanowires. See
 [References](references.md) for the full list (some entries are still marked
 TODO).

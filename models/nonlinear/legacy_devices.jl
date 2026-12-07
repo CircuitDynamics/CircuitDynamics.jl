@@ -71,3 +71,51 @@ device_current(d::PolynomialDevice, v::Real) = first(_hb_polynomial(d.coefficien
 device_conductance(d::PolynomialDevice, v::Real) = last(_hb_polynomial(d.coefficients, v))
 device_charge(d::PolynomialDevice, v::Real) = first(_hb_polynomial(d.charge_coefficients, v))
 device_capacitance(d::PolynomialDevice, v::Real) = last(_hb_polynomial(d.charge_coefficients, v))
+
+# ---------------------------------------------------------------------------
+# Two-terminal devices on the device framework: `TerminalDevice(device)` wraps
+# the analytic current/charge laws (hand-written Jacobian, no ForwardDiff), so
+# legacy devices run on the shared evaluator and can be placed in any circuit.
+
+@inline function _legacy_values(d::AbstractNonlinearDevice, y)
+    v = Float64(y[1])-Float64(y[2])
+    i = _hb_device_value(device_current(d, v), "device_current")
+    q = _hb_device_value(device_charge(d, v), "device_charge")
+    return v, i, q
+end
+
+function _legacy_kernel(y, d::AbstractNonlinearDevice)
+    _, i, q = _legacy_values(d, y)
+    return SVector(q, -q), SVector(i, -i)
+end
+
+function _legacy_jacobian(y, d::AbstractNonlinearDevice)
+    v, i, q = _legacy_values(d, y)
+    g = _hb_device_value(device_conductance(d, v), "device_conductance")
+    c = _hb_device_value(device_capacitance(d, v), "device_capacitance")
+    return SVector(q, -q), SVector(i, -i), SMatrix{2,2,Float64}(c, -c, -c, c),
+        SMatrix{2,2,Float64}(g, -g, -g, g)
+end
+
+_legacy_charged(d::AbstractNonlinearDevice) =
+    which(device_capacitance, Tuple{typeof(d),Float64}).sig !=
+        Tuple{typeof(device_capacitance),AbstractNonlinearDevice,Real}
+
+"""
+    TerminalDevice(device::AbstractNonlinearDevice; name) -> TerminalDevice
+
+Two-terminal (`p`, `n`) device-framework realization of a memoryless
+`AbstractNonlinearDevice`: terminal currents `±device_current(v)` and charges
+`±device_charge(v)` at `v = v(p)-v(n)`, with the analytic
+`device_conductance`/`device_capacitance` as Jacobian. Devices that extend
+`device_capacitance` store charge on `v(p,n)`. Used by the nodal `HBProblem`
+frontend; place it in a circuit with `device_instance`.
+"""
+function TerminalDevice(device::AbstractNonlinearDevice; name=string(nameof(typeof(device))))
+    charged = _legacy_charged(device)
+    T = TerminalDevice{2,0,2,typeof(device),typeof(_legacy_kernel),typeof(_legacy_jacobian),Nothing}
+    storage = charged ? [1.0 -1.0] : zeros(0, 2)
+    range = charged ? reshape([inv(sqrt(2.0)), -inv(sqrt(2.0))], 2, 1) : zeros(2, 0)
+    return T(string(name), ("p", "n"), (), device, _legacy_kernel, _legacy_jacobian, nothing,
+        storage, charged ? ["v(p,n)"] : String[], charged ? [:volt] : Symbol[], range, :unverified)
+end

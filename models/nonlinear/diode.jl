@@ -22,20 +22,24 @@ struct Diode <: AbstractNonlinearDevice
     end
 end
 
-function device_current(d::Diode, v::Real)
-    z = _hb_device_value(v, "diode voltage") / (d.ideality*d.thermal_voltage)
-    # Log scaling prevents intermediate exp(z) overflow when Is*exp(z) is finite.
-    i = abs(z) < 1 ? d.saturation_current*expm1(z) :
-        exp(log(d.saturation_current) + z) - d.saturation_current
-    return _hb_device_value(i, "diode current")
+"""
+Shockley junction current `is*(exp(v/nvt)-1)`, the one diode law shared by
+`Diode`, `DiodeModel` (`nonlinear.diode`) and `SpiceDiode` (`spice.diode`).
+`is*expm1(v/nvt)` (the SPICE form) while `exp(v/nvt)` is representable; beyond,
+log scaling keeps the current finite when `is*exp(v/nvt)` is. Generic in `v`
+(ForwardDiff duals).
+"""
+@inline function _shockley_current(is, nvt, v)
+    z = v/nvt
+    return _dvalue(z) < 709.0 ? is*expm1(z) : exp(log(is)+z)-is
 end
+"""Analytic derivative of `_shockley_current` with respect to `v`."""
+@inline _shockley_conductance(is, nvt, v) = exp(log(is)-log(nvt)+v/nvt)
 
-function device_conductance(d::Diode, v::Real)
-    scale = d.ideality*d.thermal_voltage
-    z = _hb_device_value(v, "diode voltage") / scale
-    g = exp(log(d.saturation_current) - log(scale) + z)
-    return _hb_device_value(g, "diode conductance")
-end
+device_current(d::Diode, v::Real) = _hb_device_value(_shockley_current(d.saturation_current,
+    d.ideality*d.thermal_voltage, _hb_device_value(v, "diode voltage")), "diode current")
+device_conductance(d::Diode, v::Real) = _hb_device_value(_shockley_conductance(d.saturation_current,
+    d.ideality*d.thermal_voltage, _hb_device_value(v, "diode voltage")), "diode conductance")
 
 struct _DiodeKernel <: Function
     diode::Diode
@@ -51,28 +55,8 @@ function (k::_DiodeKernel)(y)
         SMatrix{1,2,Float64}(c+tau*g,0.0),SMatrix{1,2,Float64}(g,-1.0)
 end
 
-"""
-    _pnjlim(vnew, vold, vt, vcrit) -> v
-
-SPICE3 `pnjlim` junction-voltage limiting: a forward step above the critical
-voltage `vcrit` that changes the junction voltage by more than `2vt` is replaced
-by a logarithmic step, so the exponential current cannot overflow or overshoot.
-Small steps and steps below `vcrit` are returned unchanged.
-"""
-function _pnjlim(vnew::Float64, vold::Float64, vt::Float64, vcrit::Float64)
-    if vnew > vcrit && abs(vnew-vold) > 2vt
-        if vold > 0
-            arg = 1+(vnew-vold)/vt
-            return arg > 0 ? vold+vt*log(arg) : vcrit
-        end
-        return vt*log(vnew/vt)
-    end
-    return vnew
-end
-
 """SPICE critical junction voltage `nVt*log(nVt/(√2*Is))`."""
-_diode_vcrit(d::Diode) = (d.ideality*d.thermal_voltage)*
-    log((d.ideality*d.thermal_voltage)/(sqrt(2)*d.saturation_current))
+_diode_vcrit(d::Diode) = _spice_vcrit(d.ideality*d.thermal_voltage, d.saturation_current)
 
 struct _DiodeLimiter <: Function
     vt::Float64
@@ -112,3 +96,19 @@ end
 _catalog_diode(p) = DiodeModel(Diode(saturation_current=p["saturation_current"],
     thermal_voltage=p["thermal_voltage"],ideality=p["ideality"]);
     capacitance=p["capacitance"],transit_time=p["transit_time"])
+
+# Catalog declaration (generates the TOML catalog entry; see `write_model_catalog`).
+_declare_catalog!(_catalog_diode, :main, "diode";
+    id="nonlinear.diode", version=1,
+    description="Unclipped Shockley diode with linear and diffusion charge",
+    capabilities=["dc", "ac", "td", "hb"],
+    validity="Smooth finite exponential regime; no breakdown or depletion fitting. Charge=C*v+tau*i(v).",
+    energy="passive", noise="unsupported",
+    parameters=[
+        (name="saturation_current", unit="ampere", default=1.0e-12, lower=0, strict_lower=true),
+        (name="thermal_voltage", unit="volt", default=0.02585, lower=0, strict_lower=true),
+        (name="ideality", unit="one", default=1.0, lower=0, strict_lower=true),
+        (name="capacitance", unit="farad", default=1.0e-12, lower=0),
+        (name="transit_time", unit="second", default=0.0, lower=0)],
+    ports=[
+        (name="branch", positive="p", negative="n")])

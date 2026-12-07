@@ -6,7 +6,7 @@
 # The Newton matrix is therefore always `combine_jacobian!(J, ev, a, 1.0)` and
 # shares one sparsity pattern across methods, steps and stages.
 
-const _TD_METHODS = (:trapezoidal, :backward_euler, :bdf2, :trbdf2)
+const _TD_METHODS = (:trapezoidal, :backward_euler, :bdf2, :trbdf2, :gear)
 const _TRBDF2_GAMMA = 2 - sqrt(2)
 # |LTE| of TR-BDF2 is |(-3γ²+4γ-2)/(12(2-γ))| H³ q''' (Hosea & Shampine 1996);
 # expressed as a defect in dq/dt this becomes _TRBDF2_DEFECT * H² * q'''.
@@ -104,3 +104,63 @@ function _td_lagrange_rate(τ, ts::NTuple{3,Float64})
             ((τ - t0) + (τ - t1)) / ((t2 - t0) * (t2 - t1)))
 end
 _td_polynomial_rate!(out, τ, ts, xs) = _td_combine!(out, _td_lagrange_rate(τ, ts), xs)
+
+# ---------------------------------------------------------------------------
+# Variable-order, variable-step BDF (`method=:gear`, orders 1–5) in
+# fixed-coefficient-free Lagrange form: the derivative of the polynomial
+# interpolating `q` at `t_{n+1}, t_n, …, t_{n+1-k}` is `Σ α_j q_{n+1-j}`.
+
+const _GEAR_MAXORDER = 5
+
+"""Lagrange weights `w[j] = l_j(τ)` over the nodes `ts[1:m]`."""
+function _gear_interp_weights!(w, ts, m, τ)
+    @inbounds for j in 1:m
+        v = 1.0
+        for i in 1:m
+            i == j || (v *= (τ - ts[i]) / (ts[j] - ts[i]))
+        end
+        w[j] = v
+    end
+    return w
+end
+
+"""Derivative weights `w[j] = l_j'(τ)` over the nodes `ts[1:m]`."""
+function _gear_deriv_weights!(w, ts, m, τ)
+    @inbounds for j in 1:m
+        s = 0.0
+        for i in 1:m
+            i == j && continue
+            v = 1 / (ts[j] - ts[i])
+            for l in 1:m
+                (l == i || l == j) && continue
+                v *= (τ - ts[l]) / (ts[j] - ts[l])
+            end
+            s += v
+        end
+        w[j] = s
+    end
+    return w
+end
+
+"""
+`out .= Σ_j w[j]*xs[j]` for the first `m` vectors, evaluated as
+`base + Σ_j w[j]*(xs[j] - base)` (interpolation weights sum to one) or
+`Σ_j w[j]*(xs[j] - base)` (`rate`: derivative weights sum to zero), so constant
+histories are reproduced exactly.
+"""
+function _gear_combine!(out, w, xs, m, base, rate::Bool)
+    if rate
+        fill!(out, 0.0)
+    else
+        copyto!(out, base)
+    end
+    @inbounds for j in 1:m
+        wj = w[j]
+        x = xs[j]
+        x === base && continue
+        for i in eachindex(out)
+            out[i] += wj * (x[i] - base[i])
+        end
+    end
+    return out
+end

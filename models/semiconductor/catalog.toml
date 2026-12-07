@@ -1,6 +1,8 @@
 # SPICE compact models: N-terminal devices bound with
 # instantiate_model(...; terminals=[...]). Loaded by load_model_catalog() together
 # with ../catalog.toml. Parameters use lowercase SPICE names.
+# Generated from the model declarations (`_declare_catalog!` in models/semiconductor/*);
+# regenerate with `CircuitDynamics.write_model_catalog`.
 schema_version = 1
 
 [[models]]
@@ -12,7 +14,6 @@ capabilities = ["dc", "ac", "td", "hb"]
 validity = "Smooth exponential junction at 27 C; additive exponential breakdown; gmin in parallel with the junction; no temperature or noise"
 energy = "passive"
 noise = "unsupported"
-terminals = ["a", "k"]
 parameters = [
   {name="is", unit="ampere", default=1e-14, lower=0, strict_lower=true},
   {name="n", unit="one", default=1.0, lower=0, strict_lower=true},
@@ -26,6 +27,7 @@ parameters = [
   {name="area", unit="one", default=1.0, lower=0, strict_lower=true},
   {name="gmin", unit="siemens", default=1e-12, lower=0}
 ]
+terminals = ["a", "k"]
 
 [[models]]
 id = "spice.npn"
@@ -36,8 +38,6 @@ capabilities = ["dc", "ac", "td", "hb"]
 validity = "Gummel-Poon DC/charge subset at 27 C; gmin across b-e and b-c; no substrate junction, quasi-saturation, temperature or noise"
 energy = "passive"
 noise = "unsupported"
-terminals = ["c", "b", "e", "s"]
-required_terminals = 3
 parameters = [
   {name="is", unit="ampere", default=1e-16, lower=0, strict_lower=true},
   {name="bf", unit="one", default=100.0, lower=0, strict_lower=true},
@@ -66,6 +66,8 @@ parameters = [
   {name="area", unit="one", default=1.0, lower=0, strict_lower=true},
   {name="gmin", unit="siemens", default=1e-12, lower=0}
 ]
+terminals = ["c", "b", "e", "s"]
+required_terminals = 3
 
 [[models]]
 id = "spice.pnp"
@@ -76,8 +78,6 @@ capabilities = ["dc", "ac", "td", "hb"]
 validity = "Gummel-Poon DC/charge subset at 27 C; gmin across b-e and b-c; no substrate junction, quasi-saturation, temperature or noise"
 energy = "passive"
 noise = "unsupported"
-terminals = ["c", "b", "e", "s"]
-required_terminals = 3
 parameters = [
   {name="is", unit="ampere", default=1e-16, lower=0, strict_lower=true},
   {name="bf", unit="one", default=100.0, lower=0, strict_lower=true},
@@ -106,6 +106,8 @@ parameters = [
   {name="area", unit="one", default=1.0, lower=0, strict_lower=true},
   {name="gmin", unit="siemens", default=1e-12, lower=0}
 ]
+terminals = ["c", "b", "e", "s"]
+required_terminals = 3
 
 [[models]]
 id = "spice.nmos"
@@ -116,10 +118,9 @@ capabilities = ["dc", "ac", "td", "hb"]
 validity = "Level-1 square law; charge-conserving Meyer-type gate charges; bulk junction diodes with SPICE default IS and gmin; no temperature or noise"
 energy = "passive"
 noise = "unsupported"
-terminals = ["d", "g", "s", "b"]
 parameters = [
   {name="vto", unit="volt", default=0.0},
-  {name="kp", unit="ampere_per_volt_squared", default=2e-05, lower=0, strict_lower=true},
+  {name="kp", unit="ampere_per_volt_squared", default=2e-5, lower=0, strict_lower=true},
   {name="gamma", unit="sqrt_volt", default=0.0, lower=0},
   {name="phi", unit="volt", default=0.6, lower=0, strict_lower=true},
   {name="lambda", unit="per_volt", default=0.0, lower=0},
@@ -136,6 +137,7 @@ parameters = [
   {name="m", unit="one", default=1.0, lower=0, strict_lower=true},
   {name="gmin", unit="siemens", default=1e-12, lower=0}
 ]
+terminals = ["d", "g", "s", "b"]
 
 [[models]]
 id = "spice.pmos"
@@ -146,10 +148,9 @@ capabilities = ["dc", "ac", "td", "hb"]
 validity = "Level-1 square law; charge-conserving Meyer-type gate charges; bulk junction diodes with SPICE default IS and gmin; no temperature or noise"
 energy = "passive"
 noise = "unsupported"
-terminals = ["d", "g", "s", "b"]
 parameters = [
   {name="vto", unit="volt", default=0.0},
-  {name="kp", unit="ampere_per_volt_squared", default=2e-05, lower=0, strict_lower=true},
+  {name="kp", unit="ampere_per_volt_squared", default=2e-5, lower=0, strict_lower=true},
   {name="gamma", unit="sqrt_volt", default=0.0, lower=0},
   {name="phi", unit="volt", default=0.6, lower=0, strict_lower=true},
   {name="lambda", unit="per_volt", default=0.0, lower=0},
@@ -166,6 +167,7 @@ parameters = [
   {name="m", unit="one", default=1.0, lower=0, strict_lower=true},
   {name="gmin", unit="siemens", default=1e-12, lower=0}
 ]
+terminals = ["d", "g", "s", "b"]
 
 [[models]]
 id = "spice.njf"
@@ -176,7 +178,6 @@ capabilities = ["dc", "ac", "td", "hb"]
 validity = "Shichman-Hodges JFET with gate junctions (plus gmin) and depletion charges at 27 C; no noise"
 energy = "passive"
 noise = "unsupported"
-terminals = ["d", "g", "s"]
 parameters = [
   {name="vto", unit="volt", default=-2.0},
   {name="beta", unit="ampere_per_volt_squared", default=0.0001, lower=0, strict_lower=true},
@@ -189,6 +190,7 @@ parameters = [
   {name="area", unit="one", default=1.0, lower=0, strict_lower=true},
   {name="gmin", unit="siemens", default=1e-12, lower=0}
 ]
+terminals = ["d", "g", "s"]
 
 [[models]]
 id = "spice.pjf"
@@ -199,7 +201,6 @@ capabilities = ["dc", "ac", "td", "hb"]
 validity = "Shichman-Hodges JFET with gate junctions (plus gmin) and depletion charges at 27 C; no noise"
 energy = "passive"
 noise = "unsupported"
-terminals = ["d", "g", "s"]
 parameters = [
   {name="vto", unit="volt", default=-2.0},
   {name="beta", unit="ampere_per_volt_squared", default=0.0001, lower=0, strict_lower=true},
@@ -212,6 +213,7 @@ parameters = [
   {name="area", unit="one", default=1.0, lower=0, strict_lower=true},
   {name="gmin", unit="siemens", default=1e-12, lower=0}
 ]
+terminals = ["d", "g", "s"]
 
 [[models]]
 id = "spice.vswitch"
@@ -222,10 +224,10 @@ capabilities = ["dc", "ac", "td", "hb"]
 validity = "vh >= 0: two-mode switch (1/ron, 1/roff) with located threshold events vt+-vh in TD (vh = 0 hard switch), static analyses use the smooth vt+-vh transition (vh > 0) or the hard characteristic (vh = 0); vh < 0: log-conductance C1 smoothstep over vt+-|vh| in every analysis"
 energy = "passive"
 noise = "unsupported"
-terminals = ["p", "n", "cp", "cn"]
 parameters = [
   {name="ron", unit="ohm", default=1.0, lower=0, strict_lower=true},
-  {name="roff", unit="ohm", default=1000000000000.0, lower=0, strict_lower=true},
+  {name="roff", unit="ohm", default=1e12, lower=0, strict_lower=true},
   {name="vt", unit="volt", default=0.0},
   {name="vh", unit="volt", default=0.0}
 ]
+terminals = ["p", "n", "cp", "cn"]

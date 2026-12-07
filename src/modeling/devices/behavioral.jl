@@ -4,9 +4,11 @@ export behavioral_device
 # Safe behavioral expression language (SPICE B sources).
 #
 # The expression string is tokenized and parsed by a hand-written recursive
-# descent parser into a tree of concretely typed nodes; evaluation dispatches
-# on those types (no `eval`, `Meta.parse` or `getfield` on user names), so the
-# compiled tree is ForwardDiff-compatible and allocation-free.
+# descent parser into a tree of typed nodes (no `eval`, `Meta.parse` or
+# `getfield` on user names). Device kernels evaluate the tree flattened into a
+# `_BProgram` by a small interpreter (see below), so every B source has the
+# same kernel type and new expressions do not recompile the engine; evaluation
+# stays ForwardDiff-compatible and allocation-free.
 
 struct _BConst
     value::Float64
@@ -353,19 +355,6 @@ function _bparse_atom(p)
     throw(ArgumentError("behavioral expression: unexpected '$(t.text)'"))
 end
 
-# Shift coordinate indices of the parsed tree (parser numbering → device locals).
-_bshift(n::_BConst, map) = n
-_bshift(n::_BCoord, map) = _BCoord(map[n.index])
-_bshift(n::_BDiff, map) = _BDiff(map[n.a], map[n.b])
-_bshift(n::_BNeg, map) = _BNeg(_bshift(n.a, map))
-_bshift(n::_BBin, map) = _BBin(n.op, _bshift(n.a, map), _bshift(n.b, map))
-_bshift(n::_BCall1, map) = _BCall1(n.f, _bshift(n.a, map))
-_bshift(n::_BIf, map) = _BIf(_bshift(n.c, map), _bshift(n.a, map), _bshift(n.b, map))
-_bshift(n::_BCmp, map) = _BCmp(n.op, _bshift(n.a, map), _bshift(n.b, map))
-_bshift(n::_BNot, map) = _BNot(_bshift(n.a, map))
-_bshift(n::_BAnd, map) = _BAnd(_bshift(n.a, map), _bshift(n.b, map))
-_bshift(n::_BOr, map) = _BOr(_bshift(n.a, map), _bshift(n.b, map))
-
 """
     _compile_behavioral(expression; parameters=Dict(), time_node=_TIME_NODE)
 
@@ -390,11 +379,149 @@ function _compile_behavioral(expression::AbstractString; parameters=Dict(), time
     return tree, p.nodes, p.uses_time
 end
 
-struct _BehavioralKernel{K,E}
-    expression::E
+# ---------------------------------------------------------------------------
+# Interpreted (type-erased) evaluation. The typed tree above specializes the
+# device type on the expression, so every new expression recompiled the whole
+# engine (2.6–2.9 s per new B source in a fresh deck). Device kernels instead
+# evaluate a flat program (`_BProgram`, same concrete type for every
+# expression) with a small recursive interpreter, generic in the number type
+# (Float64, ForwardDiff duals, affine tracers) and allocation free.
+
+const _BOP_CONST, _BOP_COORD, _BOP_DIFF, _BOP_NEG, _BOP_BIN, _BOP_CALL1, _BOP_IF, _BOP_CMP,
+    _BOP_NOT, _BOP_AND, _BOP_OR = 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b
+const _B_BIN_FUNCS = (+, -, *, /, _bpow, min, max, atan)
+const _B_UNARY_FUNCS = (exp, log, log10, sqrt, abs, sin, cos, tan, tanh, sinh, cosh, atan, asin, acos,
+    _bstep, _bsgn)
+const _B_CMP_FUNCS = (<, >, <=, >=, ==, !=)
+
+struct _BNode
+    op::UInt8
+    fn::UInt8
+    a::Int32
+    b::Int32
+    c::Int32
+    value::Float64
+end
+_bnode(op, fn=0x00, a=0, b=0, c=0, value=0.0) = _BNode(UInt8(op), UInt8(fn), Int32(a), Int32(b), Int32(c), Float64(value))
+
+struct _BProgram
+    nodes::Vector{_BNode}
+    root::Int
+end
+
+function _bcode(f, table, what)
+    k = findfirst(g -> g === f, table)
+    k === nothing && throw(ArgumentError("behavioral $what $f has no interpreter code"))
+    return UInt8(k)
+end
+
+_bflatten!(nodes, n::_BConst, map) = (push!(nodes, _bnode(_BOP_CONST, 0, 0, 0, 0, n.value)); length(nodes))
+_bflatten!(nodes, n::_BCoord, map) = (push!(nodes, _bnode(_BOP_COORD, 0, map[n.index])); length(nodes))
+_bflatten!(nodes, n::_BDiff, map) = (push!(nodes, _bnode(_BOP_DIFF, 0, map[n.a], map[n.b])); length(nodes))
+_bflatten!(nodes, n::_BNeg, map) = (a = _bflatten!(nodes, n.a, map); push!(nodes, _bnode(_BOP_NEG, 0, a)); length(nodes))
+function _bflatten!(nodes, n::_BBin, map)
+    a, b = _bflatten!(nodes, n.a, map), _bflatten!(nodes, n.b, map)
+    push!(nodes, _bnode(_BOP_BIN, _bcode(n.op, _B_BIN_FUNCS, "operator"), a, b))
+    return length(nodes)
+end
+function _bflatten!(nodes, n::_BCall1, map)
+    a = _bflatten!(nodes, n.a, map)
+    push!(nodes, _bnode(_BOP_CALL1, _bcode(n.f, _B_UNARY_FUNCS, "function"), a))
+    return length(nodes)
+end
+function _bflatten!(nodes, n::_BIf, map)
+    c, a, b = _bflatten!(nodes, n.c, map), _bflatten!(nodes, n.a, map), _bflatten!(nodes, n.b, map)
+    push!(nodes, _bnode(_BOP_IF, 0, c, a, b))
+    return length(nodes)
+end
+function _bflatten!(nodes, n::_BCmp, map)
+    a, b = _bflatten!(nodes, n.a, map), _bflatten!(nodes, n.b, map)
+    push!(nodes, _bnode(_BOP_CMP, _bcode(n.op, _B_CMP_FUNCS, "comparison"), a, b))
+    return length(nodes)
+end
+_bflatten!(nodes, n::_BNot, map) = (a = _bflatten!(nodes, n.a, map); push!(nodes, _bnode(_BOP_NOT, 0, a)); length(nodes))
+function _bflatten!(nodes, n::Union{_BAnd,_BOr}, map)
+    a, b = _bflatten!(nodes, n.a, map), _bflatten!(nodes, n.b, map)
+    push!(nodes, _bnode(n isa _BAnd ? _BOP_AND : _BOP_OR, 0, a, b))
+    return length(nodes)
+end
+
+"""Flatten a typed expression tree into an interpreted program, mapping parser
+coordinate `k` to device local `map[k]`."""
+function _bprogram(tree, map)
+    nodes = _BNode[]
+    root = _bflatten!(nodes, tree, map)
+    return _BProgram(nodes, root)
+end
+
+@inline function _bunary(fn::UInt8, x)
+    fn == 0x01 && return exp(x)
+    fn == 0x02 && return log(x)
+    fn == 0x03 && return log10(x)
+    fn == 0x04 && return sqrt(x)
+    fn == 0x05 && return abs(x)
+    fn == 0x06 && return sin(x)
+    fn == 0x07 && return cos(x)
+    fn == 0x08 && return tan(x)
+    fn == 0x09 && return tanh(x)
+    fn == 0x0a && return sinh(x)
+    fn == 0x0b && return cosh(x)
+    fn == 0x0c && return atan(x)
+    fn == 0x0d && return asin(x)
+    fn == 0x0e && return acos(x)
+    fn == 0x0f && return _bstep(x)
+    return _bsgn(x)
+end
+@inline function _bbinary(fn::UInt8, x, y)
+    fn == 0x01 && return x+y
+    fn == 0x02 && return x-y
+    fn == 0x03 && return x*y
+    fn == 0x04 && return x/y
+    fn == 0x05 && return _bpow(x, y)
+    fn == 0x06 && return min(x, y)
+    fn == 0x07 && return max(x, y)
+    return atan(x, y)
+end
+@inline function _bcompare(fn::UInt8, x::Float64, y::Float64)
+    fn == 0x01 && return x < y
+    fn == 0x02 && return x > y
+    fn == 0x03 && return x <= y
+    fn == 0x04 && return x >= y
+    fn == 0x05 && return x == y
+    return x != y
+end
+
+# Recursive interpreter; every node value has the coordinate number type T.
+function _beval(nodes::Vector{_BNode}, i::Int, y::SVector{L,T})::T where {L,T}
+    @inbounds n = nodes[i]
+    op = n.op
+    op == _BOP_CONST && return convert(T, n.value)
+    op == _BOP_COORD && return @inbounds y[n.a]
+    op == _BOP_DIFF && return @inbounds y[n.a]-y[n.b]
+    op == _BOP_NEG && return -_beval(nodes, Int(n.a), y)
+    if op == _BOP_BIN
+        return convert(T, _bbinary(n.fn, _beval(nodes, Int(n.a), y), _beval(nodes, Int(n.b), y)))
+    elseif op == _BOP_CALL1
+        return convert(T, _bunary(n.fn, _beval(nodes, Int(n.a), y)))
+    elseif op == _BOP_IF
+        return _btruth(_beval(nodes, Int(n.a), y)) ? _beval(nodes, Int(n.b), y) : _beval(nodes, Int(n.c), y)
+    elseif op == _BOP_CMP
+        return _bcompare(n.fn, _dvalue(_beval(nodes, Int(n.a), y)), _dvalue(_beval(nodes, Int(n.b), y))) ?
+            one(T) : zero(T)
+    elseif op == _BOP_NOT
+        return _btruth(_beval(nodes, Int(n.a), y)) ? zero(T) : one(T)
+    elseif op == _BOP_AND
+        return _btruth(_beval(nodes, Int(n.a), y)) && _btruth(_beval(nodes, Int(n.b), y)) ? one(T) : zero(T)
+    end
+    return _btruth(_beval(nodes, Int(n.a), y)) || _btruth(_beval(nodes, Int(n.b), y)) ? one(T) : zero(T)
+end
+@inline (p::_BProgram)(y::SVector) = _beval(p.nodes, p.root, y)
+
+struct _BehavioralKernel{K}
+    expression::_BProgram
     time::Int     # local coordinate reading the exact simulation time (0: none)
 end
-_BehavioralKernel{K,E}(expression) where {K,E} = _BehavioralKernel{K,E}(expression, 0)
+_BehavioralKernel{K}(expression) where {K} = _BehavioralKernel{K}(expression, 0)
 
 function _kernel_default_bindings(k::_BehavioralKernel, names)
     k.time == 0 && return names
@@ -480,7 +607,7 @@ function behavioral_device(kind::Symbol, expression::AbstractString; terminals=(
     end
     map = [findfirst(==(node), names) for node in nodes]
     # Ground output terminals stay as terminals bound to "0" (they read 0 V).
-    expr = _bshift(tree, map)
+    expr = _bprogram(tree, map)
     time = exact ? something(findfirst(==(_TIME_NODE), names), 0) : 0
     if time != 0
         # The exact-time coordinate is the terminal `time` (bound to `#time`).
@@ -492,6 +619,6 @@ function behavioral_device(kind::Symbol, expression::AbstractString; terminals=(
     states = kind == :V ? ((("i", :current)),) : ()
     any(==("i"), names) && kind == :V &&
         throw(ArgumentError("node name 'i' clashes with the behavioral branch-current state"))
-    return TerminalDevice(label, Tuple(names), _BehavioralKernel{kind,typeof(expr)}(expr, time);
+    return TerminalDevice(label, Tuple(names), _BehavioralKernel{kind}(expr, time);
         states, energy=:external)
 end

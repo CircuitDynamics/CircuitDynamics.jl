@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="550" viewBox="0 0 1200 550" role="img" aria-label="Solver-backed forward AD: tune an LC resonator to 600 MHz">
+<title>Solver-backed forward AD: tune an LC resonator to 600 MHz</title><desc>A 1 V AC source drives series R = 1 ohm, L = 10 nH, and a positive tunable capacitor.</desc>
+<style>
+text {font-family:system-ui,Arial,sans-serif;fill:#0f172a}
+.title {font-size:26px;font-weight:700}.panel-title {font-size:18px;font-weight:650}
+.subtitle,.legend {font-size:13px;fill:#475569}.tick {font-size:12px;fill:#475569}
+.axis {font-size:14px}.grid {stroke:#e2e8f0;stroke-width:1;stroke-dasharray:3 4}
+</style><rect width="1200" height="550" fill="#f8fafc"/>
+<text class="title" x="35" y="46">Solver-backed forward AD: tune an LC resonator to 600 MHz</text>
+<text class="subtitle" x="35" y="76">A 1 V AC source drives series R = 1 ohm, L = 10 nH, and a positive tunable capacitor.</text>
+<g role="group" aria-label="Tune C; L stays exactly 10 nH">
+<text class="panel-title" x="90" y="120">Tune C; L stays exactly 10 nH</text>
+<text class="subtitle" x="90" y="143">Start 3.000 pF; finish 7.036193 pF</text>
+<rect x="90" y="165" width="450" height="225" fill="white" stroke="#cbd5e1"/>
+<defs><clipPath id="panel-capacitance"><rect x="90" y="165" width="450" height="225"/></clipPath></defs>
+<path class="grid" d="M 90.0 165 V 390"/>
+<text class="tick" text-anchor="middle" x="90.0" y="414">0</text>
+<path class="grid" d="M 180.0 165 V 390"/>
+<text class="tick" text-anchor="middle" x="180.0" y="414">1</text>
+<path class="grid" d="M 270.0 165 V 390"/>
+<text class="tick" text-anchor="middle" x="270.0" y="414">2</text>
+<path class="grid" d="M 360.0 165 V 390"/>
+<text class="tick" text-anchor="middle" x="360.0" y="414">3</text>
+<path class="grid" d="M 450.0 165 V 390"/>
+<text class="tick" text-anchor="middle" x="450.0" y="414">4</text>
+<path class="grid" d="M 540.0 165 V 390"/>
+<text class="tick" text-anchor="middle" x="540.0" y="414">5</text>
+<path class="grid" d="M 90 390.0 H 540"/>
+<text class="tick" text-anchor="end" x="78" y="394.0">0</text>
+<path class="grid" d="M 90 333.75 H 540"/>
+<text class="tick" text-anchor="end" x="78" y="337.75">2.023</text>
+<path class="grid" d="M 90 277.5 H 540"/>
+<text class="tick" text-anchor="end" x="78" y="281.5">4.046</text>
+<path class="grid" d="M 90 221.25 H 540"/>
+<text class="tick" text-anchor="end" x="78" y="225.25">6.069</text>
+<path class="grid" d="M 90 165.0 H 540"/>
+<text class="tick" text-anchor="end" x="78" y="169.0">8.092</text>
+<text class="axis" text-anchor="middle" x="315.0" y="443">Newton iteration</text>
+<text class="axis" text-anchor="middle" transform="translate(25,277.5) rotate(-90)">Capacitance (pF)</text>
+<g clip-path="url(#panel-capacitance)">
+<polyline fill="none" stroke="#2563eb" stroke-width="2"  points="90.000,306.580 180.000,241.955 270.000,201.171 360.000,194.470 450.000,194.348 540.000,194.348"/>
+<circle cx="90.0" cy="306.58038714905183" r="3.5" fill="white" stroke="#2563eb" stroke-width="1.8"/>
+<circle cx="180.0" cy="241.95496209072718" r="3.5" fill="white" stroke="#2563eb" stroke-width="1.8"/>
+<circle cx="270.0" cy="201.17098945291264" r="3.5" fill="white" stroke="#2563eb" stroke-width="1.8"/>
+<circle cx="360.0" cy="194.46960400823235" r="3.5" fill="white" stroke="#2563eb" stroke-width="1.8"/>
+<circle cx="450.0" cy="194.34786400121885" r="3.5" fill="white" stroke="#2563eb" stroke-width="1.8"/>
+<circle cx="540.0" cy="194.3478260869565" r="3.5" fill="white" stroke="#2563eb" stroke-width="1.8"/>
+</g>
+<path d="M 90 475 h 20" stroke="#2563eb" stroke-width="3" />
+<text class="legend" x="118" y="479">Circuit Newton iterates</text>
+<circle cx="308.5" cy="475" r="3.5" fill="white" stroke="#2563eb" stroke-width="1.8"/>
+<text class="legend" x="326.5" y="479">Accepted iterates</text>
+</g>
+
+<g role="group" aria-label="ForwardDiff through compile_netlist + solve_ac">
+<text class="panel-title" x="690" y="120">ForwardDiff through compile_netlist + solve_ac</text>
+<text class="subtitle" x="690" y="143">Objective = Im[V(in) / -I(Vdrive)] at 600 MHz</text>
+<rect x="690" y="165" width="450" height="225" fill="white" stroke="#cbd5e1"/>
+<defs><clipPath id="panel-residual"><rect x="690" y="165" width="450" height="225"/></clipPath></defs>
+<path class="grid" d="M 690.0 165 V 390"/>
+<text class="tick" text-anchor="middle" x="690.0" y="414">0</text>
+<path class="grid" d="M 780.0 165 V 390"/>
+<text class="tick" text-anchor="middle" x="780.0" y="414">1</text>
+<path class="grid" d="M 870.0 165 V 390"/>
+<text class="tick" text-anchor="middle" x="870.0" y="414">2</text>
+<path class="grid" d="M 960.0 165 V 390"/>
+<text class="tick" text-anchor="middle" x="960.0" y="414">3</text>
+<path class="grid" d="M 1050.0 165 V 390"/>
+<text class="tick" text-anchor="middle" x="1050.0" y="414">4</text>
+<path class="grid" d="M 1140.0 165 V 390"/>
+<text class="tick" text-anchor="middle" x="1140.0" y="414">5</text>
+<path class="grid" d="M 690 390.0 H 1140"/>
+<text class="tick" text-anchor="end" x="678" y="394.0">1e-14</text>
+<path class="grid" d="M 690 332.9815447024825 H 1140"/>
+<text class="tick" text-anchor="end" x="678" y="336.9815447024825">1e-10</text>
+<path class="grid" d="M 690 275.963089404965 H 1140"/>
+<text class="tick" text-anchor="end" x="678" y="279.963089404965">1e-06</text>
+<path class="grid" d="M 690 218.9446341074475 H 1140"/>
+<text class="tick" text-anchor="end" x="678" y="222.9446341074475">0.01</text>
+<text class="axis" text-anchor="middle" x="915.0" y="443">Newton iteration</text>
+<text class="axis" text-anchor="middle" transform="translate(625,277.5) rotate(-90)">Absolute reactance (ohm)</text>
+<g clip-path="url(#panel-residual)">
+<polyline fill="none" stroke="#15803d" stroke-width="2"  points="690.000,166.129 780.000,174.989 870.000,188.522 960.000,213.661 1050.000,263.652 1140.000,363.611"/>
+<polyline fill="none" stroke="#d97706" stroke-width="2" stroke-dasharray="8 5" points="690.000,332.982 1140.000,332.982"/>
+</g>
+<path d="M 690 475 h 20" stroke="#15803d" stroke-width="3" />
+<text class="legend" x="718" y="479">|Input reactance|</text>
+<path d="M 853.5 475 h 20" stroke="#d97706" stroke-width="3" stroke-dasharray="8 5"/>
+<text class="legend" x="881.5" y="479">Stopping tolerance</text>
+</g>
+
+<text class="subtitle" x="35" y="520">The gradient differentiates the compiled MNA solve. Residuals below 1e-14 ohm are floored only for logarithmic display.</text></svg>

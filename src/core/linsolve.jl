@@ -24,6 +24,8 @@ end
 _LSState{T}() where {T} = _LSState{T}(0, false, -1, Int[], Int[], spzeros(T, 0, 0), nothing,
     Matrix{T}(undef, 0, 0), LinearAlgebra.BlasInt[], Float64[])
 
+include("partition.jl")
+
 """
     LinearSolveCache(; context="circuit Jacobian", diagnostic=false)
 
@@ -56,6 +58,40 @@ condition number of the scaled matrix is stored in `cache.condest` (KLU
 
 `solve!(x, cache, b)` solves `A*x=b` without allocating for real systems.
 Public counters: `factorizations`, `symbolic_factorizations`, `refactor_fallbacks`.
+
+# Partitioned (latency-aware) factorization (opt-in)
+
+`LinearSolveCache(; partition=:auto, domain_size=256, latency_tol=0.0)` factors
+sparse input by blocks (TODO/15 §1); `partition=false` (default) is the
+monolithic path above, unchanged bit for bit. The partition is computed on the
+*value pattern* (stored entries that were nonzero in some factorization since
+the pattern was set), after a maximum transversal, so stored zeros of fixed
+superset patterns no longer create spurious singular blocks; a stored zero that
+later becomes nonzero across blocks triggers a new partition
+(`partition_updates`).
+
+- `:btf`: block-triangular form (Tarjan SCCs of the matched value graph);
+  forward block substitution, 1×1 blocks are scalar.
+- `:domains`: bordered block-diagonal form from nested BFS-level bisection of
+  the matched, symmetrized value graph into domains of at most `domain_size`
+  unknowns plus a separator border, solved through the Schur complement on the
+  border (KLU), with one residual check (and iterative refinement) per solve.
+- `:auto` (`partition=true`): BTF when it splits the matrix into several
+  blocks none larger than `n/2`, otherwise domains when `n >= 2*domain_size`,
+  otherwise monolithic.
+
+Only blocks whose equilibrated values changed are refactored (partial
+refactorization); with `latency_tol > 0` blocks whose equilibrated entries
+moved by at most `latency_tol` keep their factors (latent blocks) and solves
+are corrected by iterative refinement against the current matrix (stale blocks
+are refactored exactly if refinement stalls). Blocks with an exactly zero
+right-hand side are not solved. Singularity: each diagonal block / Schur
+complement is checked with the same thresholds; if any is singular or
+deficient, that factorization falls back to the monolithic path, which then
+decides (so singular input still raises `CircuitSolveError`). Warm
+partitioned `factorize!`/`solve!` allocate nothing. `partition_statistics(cache)`
+reports blocks and counters. `with_linear_solve_options(f; partition=...)`
+sets these defaults for caches created inside `f` (task-local dynamic scope).
 """
 mutable struct LinearSolveCache
     context::String
@@ -73,15 +109,50 @@ mutable struct LinearSolveCache
     factorizations::Int
     symbolic_factorizations::Int
     refactor_fallbacks::Int
+    partition::Symbol
+    domain_size::Int
+    latency_tol::Float64
+    part_real::Union{Nothing,_LSPartition{Float64,LinearSolveCache}}
+    part_complex::Union{Nothing,_LSPartition{ComplexF64,LinearSolveCache}}
 end
-LinearSolveCache(; context="circuit Jacobian", diagnostic::Bool=false) =
-    LinearSolveCache(String(context), -1, false, Float64, false, _LSState{Float64}(),
-        _LSState{ComplexF64}(), Float64[], Float64[], NaN, NaN, diagnostic, 0, 0, 0)
+function LinearSolveCache(; context="circuit Jacobian", diagnostic::Bool=false,
+                          partition=_ls_default(:partition, false),
+                          domain_size::Integer=_ls_default(:domain_size, 256),
+                          latency_tol::Real=_ls_default(:latency_tol, 0.0))
+    method = _part_method(partition)
+    domain_size >= 2 || throw(ArgumentError("domain_size must be at least 2"))
+    tol = Float64(latency_tol)
+    isfinite(tol) && 0 <= tol < 1 || throw(ArgumentError("latency_tol must be finite in [0, 1)"))
+    return LinearSolveCache(String(context), -1, false, Float64, false, _LSState{Float64}(),
+        _LSState{ComplexF64}(), Float64[], Float64[], NaN, NaN, diagnostic, 0, 0, 0,
+        method, Int(domain_size), tol, nothing, nothing)
+end
+
+function _ls_partition(cache::LinearSolveCache, ::_LSState{Float64})
+    p = cache.part_real
+    p === nothing || return p
+    p = _LSPartition{Float64,LinearSolveCache}(cache.partition, cache.domain_size, cache.latency_tol,
+        LinearSolveCache(; partition=false))
+    cache.part_real = p
+    return p
+end
+function _ls_partition(cache::LinearSolveCache, ::_LSState{ComplexF64})
+    p = cache.part_complex
+    p === nothing || return p
+    p = _LSPartition{ComplexF64,LinearSolveCache}(cache.partition, cache.domain_size, cache.latency_tol,
+        LinearSolveCache(; partition=false))
+    cache.part_complex = p
+    return p
+end
+_ls_part(cache, ::_LSState{Float64}) = cache.part_real::_LSPartition{Float64,LinearSolveCache}
+_ls_part(cache, ::_LSState{ComplexF64}) = cache.part_complex::_LSPartition{ComplexF64,LinearSolveCache}
 
 function Base.show(io::IO, cache::LinearSolveCache)
     print(io, "LinearSolveCache(\"", cache.context, "\", n=", cache.n, ", ",
         cache.valid ? (cache.sparse ? "sparse " : "dense ") * string(cache.eltype) : "unfactored",
-        ", factorizations=", cache.factorizations, ", symbolic=", cache.symbolic_factorizations, ")")
+        ", factorizations=", cache.factorizations, ", symbolic=", cache.symbolic_factorizations)
+    cache.partition === :none || print(io, ", partition=", cache.partition)
+    print(io, ")")
 end
 
 # Singularity policy. The pivot ratio min|U_kk|/max|U_kk| is a cheap screen but a
@@ -239,6 +310,23 @@ for (T, refactor, solve, rcond, rgrowth) in (
     end
 end
 
+# Dense LU into the preallocated `ipiv` without allocating, on every supported
+# Julia version: `LAPACK.getrf!(A, ipiv; check=false)` exists only from 1.11, so
+# LAPACK `?getrf` is called directly through libblastrampoline (the routine the
+# 1.11 method calls; results are identical). Returns LAPACK `info`.
+for (T, getrf) in ((Float64, :dgetrf_), (ComplexF64, :zgetrf_))
+    @eval function _ls_getrf!(A::Matrix{$T}, ipiv::Vector{LinearAlgebra.BlasInt})
+        m, n = size(A)
+        length(ipiv) >= min(m, n) || throw(DimensionMismatch("pivot vector too short"))
+        info = Ref{LinearAlgebra.BlasInt}(0)
+        ccall((LinearAlgebra.BLAS.@blasfunc($getrf), LinearAlgebra.libblastrampoline), Cvoid,
+            (Ref{LinearAlgebra.BlasInt}, Ref{LinearAlgebra.BlasInt}, Ptr{$T}, Ref{LinearAlgebra.BlasInt},
+             Ptr{LinearAlgebra.BlasInt}, Ptr{LinearAlgebra.BlasInt}),
+            m, n, A, max(1, stride(A, 2)), ipiv, info)
+        return info[]
+    end
+end
+
 # Fresh symbolic + numeric KLU factorization of the (already scaled) `st.scaled`.
 function _ls_klu_fresh!(cache, st::_LSState{T}, n, context) where {T}
     st.klu = nothing
@@ -300,6 +388,17 @@ function _ls_set_pattern!(st::_LSState{T}, A::SparseMatrixCSC, n) where {T}
 end
 
 function _ls_factor!(cache, st::_LSState{T}, A::SparseMatrixCSC{T,Int}, n, context) where {T}
+    if cache.partition !== :none && n >= _PART_MIN_N
+        _part_factor!(cache, _ls_partition(cache, st), st, A, n) && return nothing
+        # Monolithic fallback on the already scaled values (pattern set above).
+        if st.klu !== nothing && st.mode in (2, 3) && st.n == n
+            _ls_klu_refactor!(cache, st, n, context)
+            st.mode = 2
+        else
+            _ls_klu_fresh!(cache, st, n, context)
+        end
+        return nothing
+    end
     if st.mode == 2 && !st.from_dense && st.n == n &&
             st.colptr == SparseArrays.getcolptr(A) && st.rowval == rowvals(A)
         _ls_scale!(st.scaled, A, cache.rows, cache.columns)
@@ -335,7 +434,8 @@ function _ls_factor!(cache, st::_LSState{T}, A::Matrix{T}, n, context) where {T}
     st.mode = 0
     _ls_scale!(st.dense, A, cache.rows, cache.columns)
     anorm = opnorm(st.dense, 1)
-    _, _, info = LinearAlgebra.LAPACK.getrf!(st.dense, st.ipiv; check=false)
+    info = _ls_getrf!(st.dense, st.ipiv)
+    info >= 0 || throw(ArgumentError("LAPACK getrf: invalid argument $(-info)"))
     info == 0 || throw(_ls_singular(context))
     ratio = _ls_dense_pivot_ratio(st.dense)
     ratio > _LS_SCREEN || (ratio > 0 && _ls_cond_ok(1 / LinearAlgebra.LAPACK.gecon!('1', st.dense, anorm))) ||
@@ -387,8 +487,10 @@ function factorize!(cache::LinearSolveCache, A::AbstractMatrix; context::Abstrac
     return cache
 end
 
-function _ls_backsolve!(st::_LSState{T}, x::StridedVector{T}) where {T}
-    if st.mode == 1
+function _ls_backsolve!(cache, st::_LSState{T}, x::StridedVector{T}) where {T}
+    if st.mode == 3
+        _part_backsolve!(cache, st, _ls_part(cache, st), x)
+    elseif st.mode == 1
         LinearAlgebra.LAPACK.getrs!('N', st.dense, st.ipiv, x)
     else
         _ls_klu_solve_call!(st.klu::KLU.KLUFactorization{T,Int}, x)
@@ -401,7 +503,7 @@ function _ls_solve!(x::StridedVector{T}, cache, st::_LSState{T}, b) where {T}
     @inbounds for i in eachindex(x, b)
         x[i] = b[i] / rows[i]
     end
-    _ls_backsolve!(st, x)
+    _ls_backsolve!(cache, st, x)
     @inbounds for i in eachindex(x)
         x[i] /= columns[i]
     end
@@ -416,12 +518,12 @@ function _ls_solve!(x::StridedVector{ComplexF64}, cache, st::_LSState{Float64}, 
     @inbounds for i in 1:n
         w[i] = real(b[i]) / rows[i]
     end
-    _ls_backsolve!(st, w)
+    _ls_backsolve!(cache, st, w)
     @inbounds for i in 1:n
         x[i] = complex(w[i] / columns[i], imag(b[i]))
         w[i] = imag(x[i]) / rows[i]
     end
-    _ls_backsolve!(st, w)
+    _ls_backsolve!(cache, st, w)
     @inbounds for i in 1:n
         x[i] = complex(real(x[i]), w[i] / columns[i])
     end
@@ -457,3 +559,5 @@ function solve!(x::AbstractVector, cache::LinearSolveCache, b::AbstractVector)
 end
 solve!(cache::LinearSolveCache, b::AbstractVector) =
     solve!(similar(b, promote_type(eltype(b), cache.eltype)), cache, b)
+
+include("linsolve_generic.jl")

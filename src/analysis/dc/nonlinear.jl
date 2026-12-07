@@ -282,6 +282,9 @@ function solve_dc(c::CompiledNonlinearCircuit; sources=Dict(),initial=nothing,ho
         gmin_start=1e-2,gmin_min=1e-12,ptc_tau=1e-9,ptc_capacitance=1e-11,ptc_steps=200,
         stage_maxiter=nothing,evaluator=nothing)
     _nl_capability(c,:dc)
+    # Circuit-owned frequency-domain blocks: DC through their real Y(0).
+    isempty(c.linear_blocks) || return solve_dc(c, LinearBlock[]; sources, initial, atol, rtol,
+        maxiter, max_backtracks)
     evaluator === nothing || (evaluator isa NonlinearEvaluator && evaluator.circuit === c) ||
         throw(ArgumentError("evaluator must be a NonlinearEvaluator of this circuit"))
     maxiter = _hb_integer(maxiter,"maxiter")

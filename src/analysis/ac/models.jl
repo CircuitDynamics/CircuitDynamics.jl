@@ -18,7 +18,7 @@ struct ModelFrequencyResult
 end
 
 function solve_ac(circuit::CompiledModelCircuit, frequency::Frequency)
-    circuit.stationarity == :unstable && throw(ArgumentError("unstable assembled circuit has no stationary AC response"))
+    _model_unstable(circuit) && throw(ArgumentError("unstable assembled circuit has no stationary AC response"))
     all(m -> :ac in m.definition.capabilities, circuit.instances) ||
         throw(ArgumentError("an assembled model does not support AC"))
     sources = Dict(e.name => fill(e.ac, length(frequency)) for e in circuit.netlist.elements if e.kind in (:V, :I))

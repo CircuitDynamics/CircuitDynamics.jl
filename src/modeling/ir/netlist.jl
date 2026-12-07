@@ -28,6 +28,10 @@ const _NETLIST_KINDS = (:R, :L, :C, :V, :I, :E, :G, :F, :H, :K, :T)
 """
 One linear netlist element; terminals use SPICE polarity.
 
+Real parameters and real/imaginary AC components are promoted to one floating
+scalar type `T`, preserving ForwardDiff duals. `Netlist` promotes mixed element
+types to homogeneous `NetlistElement{T}` storage.
+
 - `:R`, `:L`, `:C` (`value` > 0) and independent `:V`/`:I` sources (`dc`, `ac`, `waveform`).
 - `:E` VCVS (`value` = voltage gain) and `:G` VCCS (`value` = transconductance in S):
   controlled by `V(control_positive) - V(control_negative)`.
@@ -45,21 +49,21 @@ One linear netlist element; terminals use SPICE polarity.
   two branch-current unknowns (port currents into the line at the positive
   terminals: `branches` entries `name` and `name#2`).
 """
-struct NetlistElement
+struct NetlistElement{T<:Real}
     name::String
     kind::Symbol
     positive::String
     negative::String
-    value::Float64
-    dc::Float64
-    ac::ComplexF64
+    value::T
+    dc::T
+    ac::Complex{T}
     waveform::Union{Nothing,_NETLIST_WAVEFORMS}
     reducible::Bool
     control_positive::String
     control_negative::String
     control_source::String
     coupled::Tuple{String,String}
-    delay::Float64
+    delay::T
     function NetlistElement(name, kind::Symbol, positive, negative;
                             value::Real=0, dc::Real=0, ac::Number=0, waveform=nothing,
                             reducible::Union{Nothing,Bool}=nothing,
@@ -72,8 +76,10 @@ struct NetlistElement
             throw(ArgumentError("element name must begin with $kind"))
         p = _node_name(_netlist_name(positive, "positive node"))
         n = _node_name(_netlist_name(negative, "negative node"))
-        v, d, a = Float64(value), Float64(dc), ComplexF64(ac)
-        all(isfinite, (v, d, a)) || throw(ArgumentError("element values must be finite"))
+        T = float(promote_type(typeof(value), typeof(dc), typeof(real(ac)),
+            typeof(imag(ac)), typeof(delay === nothing ? 0 : delay)))
+        v, d, a = T(value), T(dc), Complex{T}(ac)
+        all(_circuit_finite, (v, d, a)) || throw(ArgumentError("element values and tangents must be finite"))
         waveform === nothing || waveform isa _NETLIST_WAVEFORMS ||
             throw(ArgumentError("waveform must be a supported source law (PulseSource, SinusoidalSource, PWLSource, ExpSource, SFFMSource) or nothing"))
         cp = cn = cs = ""
@@ -85,11 +91,11 @@ struct NetlistElement
             p != n || throw(ArgumentError("element $label must connect distinct nodes"))
         end
         if kind in (:R, :L, :C)
-            v > 0 || throw(ArgumentError("$kind value must be positive; use a 0 V source for an ideal short"))
+            _circuit_primal(v) > 0 || throw(ArgumentError("$kind value must be positive; use a 0 V source for an ideal short"))
         elseif kind == :T
-            v > 0 || throw(ArgumentError("transmission line $label needs a positive characteristic impedance (value = Z0)"))
+            _circuit_primal(v) > 0 || throw(ArgumentError("transmission line $label needs a positive characteristic impedance (value = Z0)"))
         elseif kind == :K
-            abs(v) <= 1 || throw(ArgumentError("coupling coefficient of $label must satisfy |k| <= 1, got $v"))
+            abs(_circuit_primal(v)) <= 1 || throw(ArgumentError("coupling coefficient of $label must satisfy |k| <= 1, got $v"))
         elseif kind in (:V, :I)
             v == 0 || throw(ArgumentError("sources must use dc/ac, not value"))
         end
@@ -97,11 +103,11 @@ struct NetlistElement
             d == 0 && a == 0 || throw(ArgumentError("$kind elements cannot specify source values"))
             waveform === nothing || throw(ArgumentError("$kind elements cannot have a waveform"))
         end
-        td = 0.0
+        td = zero(T)
         if kind == :T
             delay === nothing && throw(ArgumentError("transmission line $label requires delay (TD in seconds)"))
-            td = Float64(delay)
-            isfinite(td) && td > 0 || throw(ArgumentError("transmission line $label needs a finite positive delay"))
+            td = T(delay)
+            _circuit_finite(td) && _circuit_primal(td) > 0 || throw(ArgumentError("transmission line $label needs a finite positive delay"))
             (control_positive === nothing || control_negative === nothing) && throw(ArgumentError(
                 "transmission line $label requires port-2 nodes control_positive and control_negative"))
             cp = _node_name(_netlist_name(control_positive, "port-2 positive node"))
@@ -137,9 +143,25 @@ struct NetlistElement
             coupled === nothing || throw(ArgumentError("only K elements have coupled inductors"))
         end
         permitted = _reduction_override(reducible,reduction;default=true)
-        new(label, kind, p, n, v, d, a, waveform, permitted, cp, cn, cs, pair, td)
+        new{T}(label, kind, p, n, v, d, a, waveform, permitted, cp, cn, cs, pair, td)
+    end
+    # R/L/C element from already validated names and normalized nodes (fast
+    # lowering of catalog meta instances); values are still checked.
+    function NetlistElement(::Val{:lumped}, name::String, kind::Symbol, p::String, n::String,
+                            value::T, reducible::Bool) where {T<:AbstractFloat}
+        kind in (:R, :L, :C) && isfinite(value) && value > 0 && p != n ||
+            throw(ArgumentError("invalid lumped element $name"))
+        new{T}(name, kind, p, n, value, zero(T), zero(Complex{T}), nothing,
+            reducible, "", "", "", ("", ""), zero(T))
+    end
+    function NetlistElement{T}(e::NetlistElement) where {T<:Real}
+        new{T}(e.name, e.kind, e.positive, e.negative, T(e.value), T(e.dc),
+            Complex{T}(e.ac), e.waveform, e.reducible, e.control_positive,
+            e.control_negative, e.control_source, e.coupled, T(e.delay))
     end
 end
+Base.convert(::Type{NetlistElement{T}}, e::NetlistElement{T}) where T = e
+Base.convert(::Type{NetlistElement{T}}, e::NetlistElement) where T = NetlistElement{T}(e)
 
 source_value(element::NetlistElement, time::Real) =
     element.waveform === nothing ? element.dc : element.waveform(time)
@@ -207,14 +229,15 @@ end
 Validated flat netlist: unique element names (case-insensitive), unique port
 names, ports on existing nodes, and F/H control sources and K coupled inductors
 that name existing elements. Compile with `compile_netlist` (linear) or a
-`ModelAssembly` (nonlinear).
+`ModelAssembly` (nonlinear). Mixed element scalar types are promoted to one
+concrete type; dual-valued parameters support fixed-topology linear DC/AC AD.
 """
-struct Netlist
-    elements::Vector{NetlistElement}
+struct Netlist{T<:Real}
+    elements::Vector{NetlistElement{T}}
     ports::Vector{NetlistPort}
     title::String
-    function Netlist(elements::AbstractVector{NetlistElement};
-                     ports::AbstractVector{NetlistPort}=NetlistPort[], title="")
+    function Netlist{T}(elements::AbstractVector{NetlistElement{T}};
+                     ports::AbstractVector{NetlistPort}=NetlistPort[], title="") where {T<:Real}
         isempty(elements) && throw(ArgumentError("netlist must contain at least one element"))
         names = [element.name for element in elements]
         allunique(names) || throw(ArgumentError("element names must be unique, ignoring case"))
@@ -227,26 +250,35 @@ struct Netlist
             node == "0" || node in nodes || throw(ArgumentError("port $(port.name) refers to unknown node $node"))
         end
         _check_element_references(elements)
-        new(copy(elements), copy(ports), String(title))
+        new{T}(copy(elements), copy(ports), String(title))
     end
+end
+Netlist(elements::AbstractVector{NetlistElement{T}}; kwargs...) where {T<:Real} =
+    Netlist{T}(elements; kwargs...)
+function Netlist(elements::AbstractVector{<:NetlistElement}; kwargs...)
+    isempty(elements) && throw(ArgumentError("netlist must contain at least one element"))
+    T = foldl(promote_type, (typeof(e.value) for e in elements))
+    return Netlist{T}(NetlistElement{T}[convert(NetlistElement{T}, e) for e in elements]; kwargs...)
 end
 
 """
 Compiled linear descriptor `E*dx/dt + K*x = source`. Unknowns are node voltages,
 then L/V branch currents. `solve_transient` integrates supported index-1 circuits.
-`K` and `E` are `SparseMatrixCSC{Float64,Int}` (dense inputs are converted);
-consumers must use generic matrix operations.
+`K` and `E` are `SparseMatrixCSC{T,Int}` (dense inputs are converted), where
+`T` is the promoted real scalar type of the element parameters. Ordinary
+floating-point circuits and ForwardDiff dual-valued circuits share the same
+compilation and DC/AC algorithms.
 """
-struct LinearCircuit
-    netlist::Netlist
+struct LinearCircuit{T<:Real}
+    netlist::Netlist{T}
     nodes::Vector{String}
     branches::Vector{String}
-    K::SparseMatrixCSC{Float64,Int}
-    E::SparseMatrixCSC{Float64,Int}
+    K::SparseMatrixCSC{T,Int}
+    E::SparseMatrixCSC{T,Int}
     source_stamps::Dict{String,Vector{Float64}}
-    LinearCircuit(netlist, nodes, branches, K::AbstractMatrix, E::AbstractMatrix, source_stamps) =
-        new(netlist, nodes, branches, convert(SparseMatrixCSC{Float64,Int}, K),
-            convert(SparseMatrixCSC{Float64,Int}, E), source_stamps)
+    LinearCircuit(netlist::Netlist{T}, nodes, branches, K::AbstractMatrix, E::AbstractMatrix, source_stamps) where T =
+        new{T}(netlist, nodes, branches, convert(SparseMatrixCSC{T,Int}, K),
+            convert(SparseMatrixCSC{T,Int}, E), source_stamps)
 end
 
 """

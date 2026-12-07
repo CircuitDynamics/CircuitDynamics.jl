@@ -448,14 +448,28 @@ for arbitrary overcritical or finite-resistance initial conditions.
 
 The models are `TerminalDevice`s (wire currents, work integrals) in a small
 netlist (bias sources, loads, a deposited-energy source per thermal node),
-integrated by the package's adaptive nonlinear TD engine (`solve_transient`,
-trapezoidal with local-error control, see `docs/transient-events.md`). Thermal
-nodes carry the temperature rise above the bath. The tolerances keep the
-accuracy they had with the former fourth-order integrator: the second-order
-engine uses `reltol = max(3e-7*rtol, 1e-12)`, `vntol = 3e-7*atol_temperature`,
-`abstol = atol_current` and `trtol = 1`. The source, load and bath energy
-counters are device states integrated with the same formula as the physical
-states.
+integrated by the package's adaptive nonlinear TD engine with the
+variable-order BDF method (`method=:gear`, orders 1–5, see
+`docs/transient-events.md`). Thermal nodes carry the temperature rise above
+the bath. The tolerances keep the accuracy they had with the former
+fourth-order RK4 integrator: the engine uses `reltol = max(5e-6*rtol, 1e-12)`,
+`vntol = 5e-6*atol_temperature`, `abstol = 1e-4*atol_current` and `trtol = 1`
+(calibrated on the existing accuracy and energy-balance tests). The source,
+load and bath energy counters are device states integrated with the same
+formula as the physical states.
+
+Timing and accuracy of the example pulses (`rtol=1e-6, atol_current=1e-12,
+atol_temperature=1e-7`; errors against the former RK4 integrator at
+`rtol=1e-10`; Apple M1 Max, 1 thread):
+
+| Case | Former RK4 | Trapezoidal, tolerances ×3e-7 (wave 3) | Variable-order BDF |
+|---|---|---|---|
+| SNSPD optical pulse | 15.7 ms, 1 865 steps, 5.0e-11 A, 2.1e-5 K | 429 ms, 49 882 steps, 5.8e-14 A, 2.5e-8 K | 11.7 ms, 1 201 steps, 5.6e-14 A, 2.5e-8 K |
+| NTron gate pulse | 366 ms, 27 668 steps, 2.9e-12 A, 2.4e-6 K | 1 108 ms, 74 718 steps, 1.7e-12 A, 1.4e-6 K | 32.6 ms, 1 984 steps, 1.8e-12 A, 1.5e-6 K |
+| Galvanic n-tron gate pulse | 139 ms, 8 872 steps, 1.2e-12 A, 6.6e-8 K | 1 490 ms, 72 130 steps, 8.5e-13 A, 4.0e-7 K | 41.7 ms, 1 845 steps, 8.7e-13 A, 4.2e-7 K |
+
+(The NTron/galvanic temperature differences of ~1e-6 K are common to both new
+runs: the reference's own error or input sampling at the pulse edges.)
 
 Options and defaults:
 

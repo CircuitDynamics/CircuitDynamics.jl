@@ -1,5 +1,9 @@
 # Correctness and performance evidence
 
+How to use these results (engines, methods, tolerances, simplification,
+reduction, threads, floating-point accuracy) is explained in the user guide
+page `docs/src/optimization.md` ("Speeding up simulations").
+
 ## Transient against LTspice
 
 The ladder is driven by a 0 to 1 V pulse with 5 ns edges. Both tools run the

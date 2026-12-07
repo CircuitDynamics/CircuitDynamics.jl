@@ -15,9 +15,15 @@ function _nw_initial(d, initial)
 end
 
 # The tolerances keep their former meaning (the accuracy of the fourth-order
-# step-doubling integrator they controlled): the second-order adaptive engine
-# integrates with `reltol`, `abstol`, `vntol` scaled by `_NW_TOL_SCALE`.
-const _NW_TOL_SCALE = 3e-7
+# step-doubling RK4 integrator they controlled): the variable-order BDF engine
+# (`method=:gear`, orders 1–5) integrates with `reltol`, `abstol` and `vntol`
+# scaled by `_NW_TOL_SCALE` (calibrated so every existing accuracy and
+# energy-balance test holds; at the default and tight tolerances it is
+# faster than the former integrator, see docs/nanowires.md).
+const _NW_TOL_SCALE = 5e-6
+# Absolute current tolerance: tighter values reach the round-off of the
+# thermal rows during sub-picosecond pulses.
+const _NW_CURRENT_SCALE = 1e-4
 
 function _nw_simulate(d, times, photons, gate_pulses; initial=nothing,
                       rtol=1e-5, atol_current=1e-11, atol_temperature=1e-6,
@@ -56,8 +62,8 @@ function _nw_simulate(d, times, photons, gate_pulses; initial=nothing,
         [x for pulses in photons for p in pulses for x in (p.start, p.start+p.duration) if first(t) < x < last(t)],
         [x for p in gate_pulses for x in (p.start, p.start+p.duration) if first(t) < x < last(t)])))
     r = try
-        solve_transient(circuit.c, t; waveforms=circuit.waveforms, initial=x0, reltol=max(_NW_TOL_SCALE*rtol, 1e-12),
-            trtol=1, abstol=ai, vntol=_NW_TOL_SCALE*at, maxstep=cap, minstep=lo > 0 ? lo : nothing, maxsteps,
+        solve_transient(circuit.c, t; waveforms=circuit.waveforms, initial=x0, method=:gear, reltol=max(_NW_TOL_SCALE*rtol, 1e-12),
+            trtol=1, abstol=_NW_CURRENT_SCALE*ai, vntol=_NW_TOL_SCALE*at, maxstep=cap, minstep=lo > 0 ? lo : nothing, maxsteps,
             breakpoints=breaks, save_steps=true)
     catch e
         e isa Union{NonlinearConvergenceError,CircuitSolveError,DomainError} || rethrow()
@@ -128,10 +134,11 @@ estimate; supply `initial=[I,T]` for a known operating point.
 
 The wire is a `TerminalDevice` (internal current, magnetic energy and work
 integrals) in a netlist with the bias source, load and thermal capacitance,
-integrated by the adaptive TD engine (`solve_transient`) with local-error
-tolerances `1e-3*rtol`, `1e-3*atol_current`, `1e-3*atol_temperature`
+integrated by the adaptive TD engine (`solve_transient`, variable-order BDF
+`method=:gear`, orders 1–5) with local-error tolerances `reltol =
+max(5e-6*rtol, 1e-12)`, `1e-4*atol_current`, `5e-6*atol_temperature`
 (`trtol = 1`; the tolerances keep the accuracy they had with the former
-fourth-order integrator; temperatures as rises above the bath), `maxstep`
+fourth-order RK4 integrator; temperatures as rises above the bath), `maxstep`
 (default span/50), `minstep` (`0`: engine default), `maxsteps`. Photon
 energy is deposited exactly (the thermal storage includes the deposited
 energy), also for pulses shorter than a step. The work integrals are

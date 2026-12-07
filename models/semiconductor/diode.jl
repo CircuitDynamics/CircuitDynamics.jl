@@ -46,7 +46,7 @@ struct _SpiceDiodeKernel{R} end
 @inline function (::_SpiceDiodeKernel{R})(y::SVector{L}, p) where {R,L}
     a = R ? 3 : 1
     v = y[a]-y[2]
-    id = p.is*expm1(v/p.vte)+p.gmin*v
+    id = _shockley_current(p.is, p.vte, v)+p.gmin*v
     p.bv > 0 && (id -= p.ibv*exp(-(v+p.bv)/p.vte))
     qd = p.tt*id+_spice_depletion(v, p.cjo, p.vj, p.m)
     z = zero(id)+zero(qd)
@@ -102,3 +102,24 @@ function SpiceDiode(; is=1e-14, n=1.0, rs=0.0, cjo=0.0, vj=1.0, m=0.5, tt=0.0, b
         limit_pairs=(R ? (3, 2) : (1, 2),), energy=:passive)
 end
 _catalog_spice_diode(p) = SpiceDiode(; (Symbol(k) => v for (k, v) in p)...)
+
+# Catalog declaration (generates the TOML catalog entry; see `write_model_catalog`).
+_declare_catalog!(_catalog_spice_diode, :semiconductor, "spice_diode";
+    id="spice.diode", version=1,
+    description="SPICE level-1 junction diode with series resistance, junction capacitance and breakdown",
+    capabilities=["dc", "ac", "td", "hb"],
+    validity="Smooth exponential junction at 27 C; additive exponential breakdown; gmin in parallel with the junction; no temperature or noise",
+    energy="passive", noise="unsupported",
+    parameters=[
+        (name="is", unit="ampere", default=1.0e-14, lower=0, strict_lower=true),
+        (name="n", unit="one", default=1.0, lower=0, strict_lower=true),
+        (name="rs", unit="ohm", default=0.0, lower=0),
+        (name="cjo", unit="farad", default=0.0, lower=0),
+        (name="vj", unit="volt", default=1.0, lower=0, strict_lower=true),
+        (name="m", unit="one", default=0.5, lower=0, upper=1, strict_upper=true),
+        (name="tt", unit="second", default=0.0, lower=0),
+        (name="bv", unit="volt", default=0.0, lower=0),
+        (name="ibv", unit="ampere", default=0.001, lower=0, strict_lower=true),
+        (name="area", unit="one", default=1.0, lower=0, strict_lower=true),
+        (name="gmin", unit="siemens", default=1.0e-12, lower=0)],
+    terminals=["a", "k"])

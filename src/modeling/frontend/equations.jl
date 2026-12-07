@@ -64,6 +64,16 @@ end
 
 _zero_constitutive_callback(y) = 0.0
 
+# Domain hooks of branch models (TODO/17 E5): analyses call these for every
+# branch instead of testing for particular models; the defaults accept
+# everything. Restricted domains (the librating Josephson phase) implement them
+# next to the model (`models/nonlinear/josephson.jl`).
+_branch_stationary_check(m, b, x) = _branch_domain_check(Val(m.validity), :stationary, m, b, x)
+_branch_hb_problem_check(m, c, b, values) = _branch_domain_check(Val(m.validity), :hb_problem, m, c, b, values)
+_branch_hb_solution_check(m, b, state, samples) = _branch_domain_check(Val(m.validity), :hb_solution, m, b, state, samples)
+_branch_multitone_check(m) = _branch_domain_check(Val(m.validity), :multitone, m)
+_branch_domain_check(::Val{:smooth}, kind, args...) = nothing
+
 _copy_constitutive(m::BranchConstitutive) = BranchConstitutive(m.coordinates,m.rows,
     m.storage_rows,m.storage_indices,m.kernel; energy_kernel=m.energy_kernel,
     loss_kernel=m.loss_kernel,energy=m.energy,validity=m.validity,

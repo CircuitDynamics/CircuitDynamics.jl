@@ -88,11 +88,21 @@
     @test_throws ArgumentError solve_harmonics(loop,1e6,3)
     @test all(isfinite,solve_transient(loop,[0,1e-9];initial=Dict()).state)
 
-    for laws in (Dict("v1"=>t->1), Dict("v1"=>NaN), Dict("v1"=>true),
+    for laws in (Dict("v1"=>NaN), Dict("v1"=>true),
                  Dict("unknown"=>1), Dict("V1"=>1,"v1"=>2))
         @test_throws ArgumentError solve_transient(circuit,[0,1e-6];waveforms=laws)
     end
-    @test_throws ArgumentError solve_transient(circuit,[0,1e-6];breakpoints=[5e-7])
+    # Model-circuit TD runs on the unified engine: callable waveforms,
+    # breakpoints and PULSE sources are supported (formerly rejected).
+    tgrid = collect(range(0,1e-6;length=201))
+    constant_td = solve_transient(circuit,tgrid)
+    callable_td = solve_transient(circuit,tgrid;waveforms=Dict("v1"=>t->1.0))
+    @test isapprox(node_voltage(callable_td,"out"),node_voltage(constant_td,"out");rtol=1e-12)
+    @test isapprox(node_voltage(constant_td,"out")[end],node_voltage(solve_dc(circuit),"out")[1];rtol=1e-3)
+    split_td = solve_transient(circuit,[0,5e-7,1e-6])
+    break_td = solve_transient(circuit,[0,1e-6];breakpoints=[5e-7])
+    @test break_td.time == [0,1e-6]
+    @test isapprox(node_voltage(break_td,"out")[end],node_voltage(split_td,"out")[end];rtol=1e-12)
     @test_throws ArgumentError solve_transient(circuit,[0,1e-6];nanowires=Dict())
     @test_throws ArgumentError solve_transient(circuit,[0,1e-6];initial=Dict("unknown"=>0))
     @test_throws ArgumentError solve_transient(circuit,[0,1e-6];maxstep=0)
@@ -102,8 +112,16 @@
     @test_throws ArgumentError SinusoidalSource(1,1;phase=Inf)
     pulse = parse_netlist("V1 drive 0 PULSE(0 1 0 1n 1n 1n 4n)\nRsrc drive in 50\nRload out 0 50")
     pulse_circuit = compile_models(ModelAssembly(registry,pulse;instances=[amp]))
-    @test_throws ArgumentError solve_transient(pulse_circuit,[0,1e-6])
-    @test_throws ArgumentError solve_transient(pulse_circuit,[0,1e-6];waveforms=Dict("v1"=>1))
+    # Independent PULSE(0 1 0 1n 1n 1n 4n) reference as a callable law.
+    pulse_law(t) = (τ = t-4e-9*floor(t/4e-9); τ < 1e-9 ? τ/1e-9 : τ < 2e-9 ? 1.0 :
+                    τ < 3e-9 ? 1-(τ-2e-9)/1e-9 : 0.0)
+    pgrid = collect(range(0,40e-9;length=401))
+    pulse_td = solve_transient(pulse_circuit,pgrid)
+    pulse_ref = solve_transient(circuit,pgrid;waveforms=Dict("v1"=>pulse_law))
+    @test isapprox(node_voltage(pulse_td,"out"),node_voltage(pulse_ref,"out");atol=1e-9)
+    @test maximum(abs,node_voltage(pulse_td,"out")) > 1e-3
+    override_td = solve_transient(pulse_circuit,tgrid;waveforms=Dict("v1"=>1))
+    @test isapprox(node_voltage(override_td,"out"),node_voltage(constant_td,"out");rtol=1e-12)
 
     # A positive current source removes current from its positive node.
     current_base = parse_netlist("I1 in 0 DC 20m AC 20m\nRload out 0 50")

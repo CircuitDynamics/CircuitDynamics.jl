@@ -83,12 +83,23 @@ Thermal, shot and flicker network noise with covariance propagation:
 source. Harmonic balance supports covariance mixing. Device noise from SPICE
 models is not modeled.
 
+[`CallenWeltonNoise`](@ref) adds opt-in symmetrized, zero-point-inclusive
+thermal noise. [`thermal_noise_psd`](@ref) evaluates its matched source density;
+use `source_model` and `reference_model` to select the same convention in
+output and noise-figure calculations. Classical defaults are unchanged.
+See the [cryogenic example](examples.md#Cryogenic-thermal-noise) and
+`examples/cryogenic_noise.jl`.
+
 ## Reduction
 
 [`simplify_netlist`](@ref) removes topology exactly (with [`reconstruct`](@ref) to
 recover eliminated unknowns); [`reduce_linear`](@ref) applies PRIMA/SPRIM with
 passivity checks, with projected transient and POD-based reduction for nonlinear
 LC sections.
+[`optimize_for_selection`](@ref) shrinks a circuit to what a selection of saved
+quantities depends on: exact influence-cone pruning and simplification
+(`:exact`), optionally PRIMA port blocks for unobserved linear subnetworks
+(`:reduced`).
 
 ## RF networks
 

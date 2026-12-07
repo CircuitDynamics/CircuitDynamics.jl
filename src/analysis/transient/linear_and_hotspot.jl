@@ -5,8 +5,8 @@ Owned transient samples, with `state[unknown, time]` in the compiled MNA
 order. Currents are positive-to-negative; energies are in joules. `energy_balance`
 is stored-energy change minus integrated source power less resistive loss.
 """
-struct TransientResult
-    circuit::LinearCircuit
+struct TransientResult{C<:LinearCircuit}
+    circuit::C
     time::Vector{Float64}
     state::Matrix{Float64}
     currents::Dict{String,Vector{Float64}}
@@ -779,7 +779,9 @@ function _solve_linear_transient(circuit, times; waveforms=Dict(), initial=nothi
         buffers.stored_energy, buffers.energy_balance, method, steps)
 end
 
-function solve_transient(circuit::LinearCircuit, times; engine::Symbol=:legacy, kwargs...)
+function solve_transient(circuit::LinearCircuit{T}, times; engine::Symbol=:legacy, kwargs...) where T
+    _forward_scalar(T) && throw(ArgumentError(
+        "ForwardDiff circuit-parameter AD currently supports linear DC/AC, not transient analysis"))
     engine in (:legacy, :unified) || throw(ArgumentError("engine must be :legacy or :unified"))
     engine === :unified && return solve_transient_unified(circuit, times; kwargs...)
     _has_tlines(circuit) && isempty(get(kwargs, :nanowires, Dict())) &&
@@ -846,4 +848,3 @@ function hotspot_resistance(result::TransientResult, name)
     haskey(result.hotspot_resistances, key) || throw(ArgumentError("unknown hotspot '$name'"))
     return copy(result.hotspot_resistances[key])
 end
-

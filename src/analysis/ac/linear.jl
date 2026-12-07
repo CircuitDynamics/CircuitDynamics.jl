@@ -11,7 +11,7 @@ function _circuit_matrix(circuit, frequency::Real)
     matrix = circuit.K .+ (2pi * im * f) .* circuit.E
     lines = _tlines(circuit)
     isempty(lines) || _tl_ac_apply!(matrix, lines, f)
-    _all_finite(matrix) || throw(ArgumentError("circuit matrix exceeds Float64 range"))
+    _all_finite(matrix) || throw(ArgumentError("circuit matrix contains nonfinite coefficients or tangents"))
     return matrix
 end
 
@@ -116,18 +116,19 @@ messages. Each solution is written into a column view of `state`.
 `lines` (ideal `T` elements of the circuit) add their exact per-frequency
 characteristic rows.
 """
-function _sparse_frequency_solve!(state, K, E, hz, rhs!, context, singular, nonfinite; lines=_TLine[])
-    pattern = _frequency_pattern(K, E)
+function _sparse_frequency_solve!(state::AbstractMatrix{T}, K, E, hz, rhs!, context, singular, nonfinite;
+                                  lines=_TLine{Float64}[]) where T
+    pattern = _frequency_pattern(K, E, T)
     tl = isempty(lines) ? nothing : _tl_ac_correction(lines, pattern.matrix)
     _foreach_chunk(_frequency_chunks(length(hz))) do range
         A = copy(pattern.matrix)
-        b = Vector{ComplexF64}(undef, size(A, 1))
-        cache = LinearSolveCache(; context)
+        b = Vector{T}(undef, size(A, 1))
+        cache = LinearSolveCache(T; context)
         for k in range
             f = hz[k]
             _frequency_matrix!(A, pattern, K, E, 2pi * im * f)
             tl === nothing || _tl_ac_apply!(A, tl, f)
-            _all_finite(A) || throw(ArgumentError("$context matrix exceeds Float64 range"))
+            _all_finite(A) || throw(ArgumentError("$context matrix contains nonfinite coefficients or tangents"))
             rhs!(b, k)
             try
                 factorize!(cache, A)
@@ -156,11 +157,11 @@ MNA `state[unknown, frequency]` (node voltages, then branch currents in
 `circuit.branches` order) and the complex source values per frequency. Use
 `node_voltage` and `branch_current` for observables.
 """
-struct CircuitResult
-    circuit::LinearCircuit
+struct CircuitResult{T,C<:LinearCircuit,S}
+    circuit::C
     frequency::Frequency
-    state::Matrix{ComplexF64}
-    sources::Dict{String,Vector{ComplexF64}}
+    state::Matrix{T}
+    sources::S
 end
 
 """Nonzero entries of each dense source stamp, in `source_stamps` iteration order."""
@@ -176,7 +177,7 @@ function _source_rhs!(b, terms, k)
             b[indices[j]] += values[j] * v
         end
     end
-    all(isfinite, b) || throw(ArgumentError("circuit source vector exceeds Float64 range"))
+    _circuit_allfinite(b) || throw(ArgumentError("circuit source vector contains nonfinite values or tangents"))
     return b
 end
 
@@ -196,7 +197,8 @@ end
 
 function _linear_frequency_states(circuit, frequency, sources)
     _check_circuit_references(circuit, frequency)
-    state = Matrix{ComplexF64}(undef, size(circuit.K, 1), length(frequency))
+    T = promote_type(Complex{eltype(circuit.K)}, eltype(valtype(typeof(sources))))
+    state = Matrix{T}(undef, size(circuit.K, 1), length(frequency))
     if _CHAIN_AC[]
         plan = _chain_plan(circuit)
         plan !== nothing && _chain_frequency_solve!(state, plan, circuit, frequency.hz, sources) && return state

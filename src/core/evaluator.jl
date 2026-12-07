@@ -9,28 +9,31 @@ HB, AC) must use this instead of `nonlinear_values`, which remains the
 validating public API. Fields `q`, `f`, `dq`, `df` are owned by the evaluator and
 overwritten by every `evaluate!`.
 
-`dq` and `df` are `SparseMatrixCSC{Float64,Int}` sharing one fixed structure,
+`dq` and `df` are `SparseMatrixCSC{T,Int}` (`T=Float64` by default) sharing one fixed structure,
 the compile-time union pattern of `E`, `K`, every device footprint and the full
 diagonal (`jacobian_prototype`). Stored entries may be numerically zero.
 Constant `E`/`K` values are copied into `nonzeros` and device contributions are
 added through precomputed stamp indices, so `evaluate!` allocates nothing for
-kernels that return `StaticArrays`. Devices are grouped by concrete model type
-(a `Tuple` of typed groups), so every kernel call is specialized.
+kernels that return `StaticArrays`. Devices are grouped by concrete model type;
+each group is evaluated behind a function barrier, so every kernel call is
+specialized while the evaluator type (and every solver using it) does not
+depend on the circuit's device types: the engine compiles once, not per
+device combination (TODO/17, LTspice parity recommendation 4).
 """
-mutable struct NonlinearEvaluator{C,M<:AbstractMatrix{Float64},G<:Tuple,B<:Tuple}
+mutable struct NonlinearEvaluator{T<:Real,C,M<:AbstractMatrix{T}}
     circuit::C
-    q::Vector{Float64}
-    f::Vector{Float64}
+    q::Vector{T}
+    f::Vector{T}
     dq::M
     df::M
     evaluations::Int
-    E::SparseMatrixCSC{Float64,Int}
-    K::SparseMatrixCSC{Float64,Int}
-    dq0::Vector{Float64}
-    df0::Vector{Float64}
-    groups::G
+    E::SparseMatrixCSC{T,Int}
+    K::SparseMatrixCSC{T,Int}
+    dq0::Vector{T}
+    df0::Vector{T}
+    groups::Vector{Any}
     limiting::Bool
-    bypass::B
+    bypass::Vector{Any}
     bypass_reltol::Float64
     device_evaluations::Int
     bypassed::Int
@@ -54,7 +57,6 @@ struct _TerminalBypass{L,LL}
     qtol::SVector{L,Float64}
 end
 
-_nl_bypass_cache(::_DeviceGroup, tolerances) = nothing
 function _nl_bypass_cache(g::_TerminalGroup{M,L}, tolerances) where {M,L}
     m = first(g.models)
     N = length(m.terminals)
@@ -67,6 +69,10 @@ function _nl_bypass_cache(g::_TerminalGroup{M,L}, tolerances) where {M,L}
     return _TerminalBypass{L,L*L}(fill(zero(SVector{L,Float64}), D), fill(zero(SVector{L,Float64}), D),
         fill(zero(SVector{L,Float64}), D), fill(zero(SMatrix{L,L,Float64,L*L}), D),
         fill(zero(SMatrix{L,L,Float64,L*L}), D), falses(D) |> Vector{Bool}, ytol, ftol, qtol)
+end
+
+function _nl_evaluator_scalar(c::CompiledNonlinearCircuit, ::Type{T}=Float64) where T
+    return promote_type(T, c.assembly.scalar_type)
 end
 
 """
@@ -83,41 +89,74 @@ at the new coordinates (SPICE's Norton-equivalent update). Results then agree wi
 unbypassed evaluator to these tolerances only (opt-in). `ev.device_evaluations`
 and `ev.bypassed` count kernel evaluations and bypassed devices.
 """
-NonlinearEvaluator(c::CompiledNonlinearCircuit; bypass::Bool=false, bypass_reltol::Real=1e-3,
-                   bypass_vntol::Real=1e-6, bypass_abstol::Real=1e-12, bypass_chgtol::Real=1e-14) =
-    _nonlinear_evaluator(c, c.assembly, bypass,
+NonlinearEvaluator(c::CompiledNonlinearCircuit; kwargs...) =
+    NonlinearEvaluator(c, Float64; kwargs...)
+NonlinearEvaluator(c::CompiledNonlinearCircuit, x::AbstractVector; kwargs...) =
+    NonlinearEvaluator(c, _nl_evaluator_scalar(c, _nl_scalar_type(x)); kwargs...)
+NonlinearEvaluator{T}(c::CompiledNonlinearCircuit; kwargs...) where {T<:Real} =
+    NonlinearEvaluator(c, T; kwargs...)
+
+"""
+    NonlinearEvaluator(c, state)
+    NonlinearEvaluator(c, ::Type{T})
+    NonlinearEvaluator{T}(c)
+
+Create scalar-typed storage for a fixed compiled topology. The state constructor
+promotes state and device-parameter scalars (including nested ForwardDiff duals).
+The explicit type must accommodate both. Float64 remains the default for
+ordinary circuits; differentiable device parameters require a state/type
+constructor and disable constant folding. Keeping the default constructor
+concretely Float64 also keeps existing analysis-engine inference unchanged.
+Dual evaluators do not support approximate device bypass or Newton limiting.
+
+The explicit-type constructors have an inferable return type determined by
+their type input; e.g. `NonlinearEvaluator(c, eltype(state))` inside an AD
+callback when that scalar also represents the device parameters. Automatic
+state/parameter promotion uses compile-time metadata from the type-erased
+device groups and is construction-time dynamic, never part of `evaluate!`.
+Only constitutive evaluation is generic: nonlinear DC, transient, HB and AC
+solvers, primitive compilation and storage decompositions remain Float64.
+"""
+NonlinearEvaluator(c::CompiledNonlinearCircuit, ::Type{T}; bypass::Bool=false, bypass_reltol::Real=1e-3,
+                   bypass_vntol::Real=1e-6, bypass_abstol::Real=1e-12, bypass_chgtol::Real=1e-14) where {T<:Real} =
+    _nonlinear_evaluator(c, c.assembly, T, bypass,
         _transient_real(bypass_reltol, "bypass_reltol"; minimum=0),
         (_transient_real(bypass_vntol, "bypass_vntol"; minimum=0),
          _transient_real(bypass_abstol, "bypass_abstol"; minimum=0),
          _transient_real(bypass_chgtol, "bypass_chgtol"; minimum=0)))
 
-function _nonlinear_evaluator(c::CompiledNonlinearCircuit, a::_NonlinearAssembly{G},
+_nonlinear_evaluator(c::CompiledNonlinearCircuit, a::_NonlinearAssembly,
+                     ::Type{T}=Float64, bypass::Bool=false, reltol::Float64=1e-3,
+                     tolerances=(1e-6, 1e-12, 1e-14)) where {T<:Real} =
+    _nonlinear_evaluator(c, c.E, c.K, a, T, bypass, reltol, tolerances)
+
+# Nodal HB also uses the shared evaluator, with its linear part in frequency space.
+function _nonlinear_evaluator(c::C, E::SparseMatrixCSC, K::SparseMatrixCSC,
+                              a::_NonlinearAssembly, ::Type{T}=Float64,
                               bypass::Bool=false, reltol::Float64=1e-3,
-                              tolerances=(1e-6, 1e-12, 1e-14)) where G
-    n = length(c.unknown_names)
+                              tolerances=(1e-6, 1e-12, 1e-14)) where {C,T<:Real}
+    isconcretetype(T) || throw(ArgumentError("evaluator scalar type must be concrete"))
+    promote_type(T, a.scalar_type) == T ||
+        throw(ArgumentError("evaluator scalar type cannot represent device parameters; " *
+            "use NonlinearEvaluator(circuit, state)"))
+    bypass && T != Float64 &&
+        throw(ArgumentError("device bypass is supported only by Float64 evaluators"))
+    n = size(E, 1)
     p = a.pattern
-    dq = SparseMatrixCSC(n, n, copy(p.colptr), copy(rowvals(p)), copy(a.dq0))
-    df = SparseMatrixCSC(n, n, copy(p.colptr), copy(rowvals(p)), copy(a.df0))
-    caches = bypass ? map(g -> _nl_bypass_cache(g, tolerances), a.groups) :
-        map(_ -> nothing, a.groups)
-    return NonlinearEvaluator{CompiledNonlinearCircuit,SparseMatrixCSC{Float64,Int},G,typeof(caches)}(
-        c, zeros(n), zeros(n), dq, df, 0, c.E, c.K, a.dq0, a.df0, a.groups, a.limiting,
+    dq0 = T == Float64 ? a.dq0 : Vector{T}(a.dq0)
+    df0 = T == Float64 ? a.df0 : Vector{T}(a.df0)
+    E = eltype(E) == T ? E : SparseMatrixCSC{T,Int}(E)
+    K = eltype(K) == T ? K : SparseMatrixCSC{T,Int}(K)
+    dq = SparseMatrixCSC(n, n, copy(p.colptr), copy(rowvals(p)), copy(dq0))
+    df = SparseMatrixCSC(n, n, copy(p.colptr), copy(rowvals(p)), copy(df0))
+    caches = Any[bypass ? _nl_bypass_cache(g, tolerances) : nothing for g in a.groups]
+    return NonlinearEvaluator{T,C,SparseMatrixCSC{T,Int}}(
+        c, zeros(T, n), zeros(T, n), dq, df, 0, E, K, dq0, df0, a.groups, a.limiting,
         caches, reltol, 0, 0)
 end
 
-@inline _nl_allfinite(a) = all(isfinite, a)
+@inline _nl_allfinite(a) = _circuit_allfinite(a)
 
-# Local coordinates y_j = sum(mapval[e]*x[mapcol[e]]) of device d as an SVector.
-@inline function _nl_local(g::_DeviceGroup{M,N}, d::Int, x::AbstractVector) where {M,N}
-    base = (d-1)*N
-    return SVector{N,Float64}(ntuple(Val(N)) do j
-        s = 0.0
-        @inbounds for e in g.mapptr[base+j]:g.mapptr[base+j+1]-1
-            s += g.mapval[e]*x[g.mapcol[e]]
-        end
-        s
-    end)
-end
 
 @inline function _nl_kernel_outputs(out, ::Val{N}, ::Val{R}, y) where {N,R}
     q, f, dq, df = out
@@ -130,63 +169,24 @@ end
     return q, f, dq, df
 end
 
-function _nl_evaluate_group!(ev::NonlinearEvaluator, g::_DeviceGroup{M,N,R},
-                             x::AbstractVector, jacobian::Bool) where {M,N,R}
-    q, f = ev.q, ev.f
-    dqv, dfv = nonzeros(ev.dq), nonzeros(ev.df)
-    @inbounds for d in eachindex(g.models)
-        y = _nl_local(g, d, x)
-        lq, lf, ldq, ldf = _nl_kernel_outputs(g.models[d].kernel(y), Val(N), Val(R), y)
-        rb = (d-1)*R
-        for i in 1:R
-            row = g.rows[rb+i]
-            q[row] += lq[i]
-            f[row] += lf[i]
-        end
-        base = (d-1)*N
-        e0 = g.mapptr[base+1]
-        ne = g.mapptr[base+N+1]-e0
-        sb = g.stampptr[d]
-        for j in 1:N
-            stored = g.storage[base+j]
-            if !stored
-                for i in 1:R
-                    iszero(ldq[i, j]) ||
-                        throw(ArgumentError("q depends on an undeclared storage coordinate"))
-                end
-            end
-            jacobian || continue
-            for e in g.mapptr[base+j]:g.mapptr[base+j+1]-1
-                val = g.mapval[e]
-                off = sb+(e-e0)
-                for i in 1:R
-                    k = g.stamp[off+(i-1)*ne]
-                    dfv[k] += ldf[i, j]*val
-                    stored && (dqv[k] += ldq[i, j]*val)
-                end
-            end
-        end
-    end
-    return nothing
-end
 
-@inline _nl_evaluate_group!(ev, g::_DeviceGroup, ::Nothing, x, jacobian) =
-    _nl_evaluate_group!(ev, g, x, jacobian)
 
 # Local coordinates of terminal device d: bound node voltages / internal states.
-@inline function _nl_terminal_local(g::_TerminalGroup{M,L}, d::Int, x::AbstractVector) where {M,L}
+@inline _nl_terminal_local(g::_TerminalGroup, d::Int, x::AbstractVector{T}) where T =
+    _nl_terminal_local(g, d, x, T)
+@inline function _nl_terminal_local(g::_TerminalGroup{M,L}, d::Int, x::AbstractVector,
+                                    ::Type{T}) where {M,L,T}
     base = (d-1)*L
-    return SVector{L,Float64}(ntuple(Val(L)) do j
+    return SVector{L,T}(ntuple(Val(L)) do j
         @inbounds c = g.cols[base+j]
-        c == 0 ? 0.0 : Float64(@inbounds x[c])
+        c == 0 ? zero(T) : T(@inbounds x[c])
     end)
 end
 
 @inline function _nl_terminal_outputs(ev, ::Nothing, m::TerminalDevice{N,S,L}, d, y, jacobian) where {N,S,L}
-    ev.device_evaluations += 1
     jacobian && return _terminal_jacobian(m, y)
     q, f = _terminal_values(m, y)
-    return q, f, zero(SMatrix{L,L,Float64}), zero(SMatrix{L,L,Float64})
+    return q, f, zero(SMatrix{L,L,eltype(y)}), zero(SMatrix{L,L,eltype(y)})
 end
 
 @inline function _nl_bypass_ok(ev, c::_TerminalBypass{L}, d::Int, y::SVector{L,Float64}) where L
@@ -217,7 +217,7 @@ end
     ev.device_evaluations += 1
     if jacobian
         q, f, dq, df = _terminal_jacobian(m, y)
-        if all(isfinite, q) && all(isfinite, f) && all(isfinite, dq) && all(isfinite, df)
+        if _nl_allfinite(q) && _nl_allfinite(f) && _nl_allfinite(dq) && _nl_allfinite(df)
             @inbounds c.y[d], c.q[d], c.f[d], c.dq[d], c.df[d] = y, q, f, dq, df
             @inbounds c.valid[d] = true
         end
@@ -231,40 +231,40 @@ function _nl_evaluate_group!(ev::NonlinearEvaluator, g::_TerminalGroup{M,L}, cac
                              x::AbstractVector, jacobian::Bool) where {M,L}
     q, f = ev.q, ev.f
     dqv, dfv = nonzeros(ev.dq), nonzeros(ev.df)
+    cache === nothing && (ev.device_evaluations += length(g.models))
     @inbounds for d in eachindex(g.models)
-        y = _nl_terminal_local(g, d, x)
+        y = _nl_terminal_local(g, d, x, eltype(ev.q))
         lq, lf, ldq, ldf = _nl_terminal_outputs(ev, cache, g.models[d], d, y, jacobian)
-        base = (d-1)*L
-        for i in 1:L
-            row = g.rows[base+i]
-            row == 0 && continue
-            q[row] += lq[i]
+        # Uncharged devices (no storage, or charges folded into E) add no q.
+        charged = g.charged[d]
+        for p in g.rptr[d]:g.rptr[d+1]-1
+            i, row = g.rk[p], g.rr[p]
+            charged && (q[row] += lq[i])
             f[row] += lf[i]
         end
         jacobian || continue
-        sb = (d-1)*L*L
-        if g.charged[d]
-            for k in 1:L*L
-                s = g.stamp[sb+k]
-                s == 0 && continue
+        if charged
+            for p in g.sptr[d]:g.sptr[d+1]-1
+                k, s = g.sk[p], g.ss[p]
                 dfv[s] += ldf[k]
                 dqv[s] += ldq[k]
             end
         else
-            for k in 1:L*L
-                s = g.stamp[sb+k]
-                s == 0 && continue
-                dfv[s] += ldf[k]
+            for p in g.sptr[d]:g.sptr[d+1]-1
+                dfv[g.ss[p]] += ldf[g.sk[p]]
             end
         end
     end
     return nothing
 end
 
-@inline _nl_evaluate_groups!(ev, ::Tuple{}, ::Tuple{}, x, jacobian) = nothing
-@inline function _nl_evaluate_groups!(ev, groups::Tuple, caches::Tuple, x, jacobian)
-    _nl_evaluate_group!(ev, first(groups), first(caches), x, jacobian)
-    _nl_evaluate_groups!(ev, Base.tail(groups), Base.tail(caches), x, jacobian)
+# One dynamic dispatch per group (function barrier): the kernels are
+# specialized per device type without specializing the callers.
+function _nl_evaluate_groups!(ev, groups::Vector{Any}, caches::Vector{Any}, x, jacobian::Bool)
+    for k in eachindex(groups)
+        _nl_evaluate_group!(ev, groups[k], caches[k], x, jacobian)
+    end
+    return nothing
 end
 
 """
@@ -276,6 +276,8 @@ Newton line searches can reject the trial. `jacobian=false` skips all Jacobian
 stamping (residual-only trials). Allocation-free for static-array kernels.
 """
 function evaluate!(ev::NonlinearEvaluator, x::AbstractVector; jacobian::Bool=true)
+    promote_type(eltype(ev.q), eltype(x)) == eltype(ev.q) ||
+        throw(ArgumentError("state scalar type requires NonlinearEvaluator(circuit, state)"))
     mul!(ev.q, ev.E, x)
     mul!(ev.f, ev.K, x)
     if jacobian
@@ -299,7 +301,7 @@ and `df` patterns, including the full diagonal), for `combine_jacobian!` and
 """
 function jacobian_prototype(ev::NonlinearEvaluator)
     p = ev.dq
-    return SparseMatrixCSC(size(p)..., copy(p.colptr), copy(rowvals(p)), zeros(nnz(p)))
+    return SparseMatrixCSC(size(p)..., copy(p.colptr), copy(rowvals(p)), zeros(eltype(p), nnz(p)))
 end
 
 """
@@ -309,7 +311,9 @@ end
 (`J` must come from `jacobian_prototype(ev)`; a dense `J` is also accepted).
 """
 function combine_jacobian!(J::SparseMatrixCSC, ev::NonlinearEvaluator, alpha::Real, beta::Real)
-    a, b = Float64(alpha), Float64(beta)
+    promote_type(eltype(J), eltype(ev.q), typeof(alpha), typeof(beta)) == eltype(J) ||
+        throw(ArgumentError("Jacobian storage cannot represent evaluator/coefficient scalars"))
+    a, b = alpha, beta
     Jv, dqv, dfv = nonzeros(J), nonzeros(ev.dq), nonzeros(ev.df)
     size(J) == size(ev.dq) && length(Jv) == length(dqv) ||
         throw(DimensionMismatch("J must come from jacobian_prototype(ev)"))
@@ -320,6 +324,8 @@ function combine_jacobian!(J::SparseMatrixCSC, ev::NonlinearEvaluator, alpha::Re
 end
 
 function combine_jacobian!(J::AbstractMatrix, ev::NonlinearEvaluator, alpha::Real, beta::Real)
+    promote_type(eltype(J), eltype(ev.q), typeof(alpha), typeof(beta)) == eltype(J) ||
+        throw(ArgumentError("Jacobian storage cannot represent evaluator/coefficient scalars"))
     size(J) == size(ev.dq) || throw(DimensionMismatch("Jacobian size mismatch"))
     fill!(J, 0)
     dq, dqv, dfv = ev.dq, nonzeros(ev.dq), nonzeros(ev.df)
@@ -330,6 +336,13 @@ function combine_jacobian!(J::AbstractMatrix, ev::NonlinearEvaluator, alpha::Rea
     return J
 end
 
+function _nl_limit_groups!(groups::Vector{Any}, xt, xo)
+    changed = false
+    for g in groups
+        changed |= _nl_limit_group!(g, xt, xo)::Bool
+    end
+    return changed
+end
 @inline _nl_limit_groups!(::Tuple{}, xt, xo) = false
 @inline function _nl_limit_groups!(groups::Tuple, xt, xo)
     a = _nl_limit_group!(first(groups), xt, xo)
@@ -337,8 +350,6 @@ end
     return a | b
 end
 
-_nl_limit_group!(::_DeviceGroup{<:BranchConstitutive{<:Any,<:Any,<:Any,Nothing}},
-                 ::AbstractVector, ::AbstractVector) = false
 _nl_limit_group!(::_TerminalGroup{<:TerminalDevice{<:Any,<:Any,<:Any,<:Any,<:Any,<:Any,Nothing}},
                  ::AbstractVector, ::AbstractVector) = false
 
@@ -377,7 +388,7 @@ function _nl_apply_limits!(xt, g::_TerminalGroup, base, pairs::NTuple{K,Tuple{In
         cols[k] == (0, 0) ? 0.0 : Float64(target[k])-cur
     end
     any(!iszero, delta) || return false
-    all(isfinite, delta) || throw(DomainError(target, "device limiter returned a nonfinite voltage"))
+    all(_circuit_finite, delta) || throw(DomainError(target, "device limiter returned a nonfinite voltage"))
     G = SMatrix{K,K,Float64}(ntuple(Val(K*K)) do idx
         i, j = (idx-1)%K+1, (idx-1)÷K+1
         if cols[i] == (0, 0) || cols[j] == (0, 0)
@@ -410,34 +421,6 @@ function _nl_apply_limits!(xt, g::_TerminalGroup, base, pairs::NTuple{K,Tuple{In
     return true
 end
 
-function _nl_limit_group!(g::_DeviceGroup{M,N}, xt::AbstractVector, xo::AbstractVector) where {M,N}
-    changed = false
-    @inbounds for d in eachindex(g.models)
-        limiter = g.models[d].limit_kernel
-        limiter === nothing && continue
-        ynew, yold = _nl_local(g, d, xt), _nl_local(g, d, xo)
-        ylim = limiter(ynew, yold)
-        length(ylim) == N ||
-            throw(DimensionMismatch("limit kernel returned $(length(ylim)) coordinates, expected $N"))
-        base = (d-1)*N
-        for j in 1:N
-            delta = Float64(ylim[j])-ynew[j]
-            iszero(delta) && continue
-            isfinite(delta) || throw(DomainError(ylim, "limit kernel returned a nonfinite coordinate"))
-            entries = g.mapptr[base+j]:g.mapptr[base+j+1]-1
-            norm2 = 0.0
-            for e in entries
-                norm2 += g.mapval[e]^2
-            end
-            norm2 > 0 || continue
-            for e in entries
-                xt[g.mapcol[e]] += delta*g.mapval[e]/norm2
-            end
-            changed = true
-        end
-    end
-    return changed
-end
 
 """
     limit_step!(ev, x_trial, x_old) -> Bool
@@ -465,6 +448,8 @@ skipped.
 """
 function limit_step!(ev::NonlinearEvaluator, x_trial::AbstractVector, x_old::AbstractVector)
     ev.limiting || return false
+    eltype(ev.q) == eltype(x_trial) == eltype(x_old) == Float64 ||
+        throw(ArgumentError("Newton device limiting is supported only for Float64 states"))
     length(x_trial) == length(x_old) == length(ev.q) ||
         throw(DimensionMismatch("limit_step! state length mismatch"))
     return _nl_limit_groups!(ev.groups, x_trial, x_old)

@@ -1,4 +1,5 @@
-export TerminalDevice, device_terminals, device_states, device_storage, device_values
+export TerminalDevice, device_terminals, device_states, device_storage, device_values,
+    device_linearity
 
 const _TERMINAL_ENERGY = (:passive, :lossless, :unverified, :external)
 
@@ -16,7 +17,7 @@ end
 """
     TerminalDevice(name, terminals, kernel; states=(), parameters=(;),
                    jacobian=nothing, limiter=nothing, limit_pairs=(),
-                   energy=:unverified)
+                   energy=:unverified, linear=nothing)
 
 N-terminal device with `S` internal states. Local coordinates
 are `y = [v_1, …, v_N, z_1, …, z_S]`: the absolute node voltages of the bound
@@ -40,6 +41,21 @@ space and range must have equal dimension (index-1 storage). See
 `fetlim`, `limvds`; see `limit_step!`). `energy` is metadata (`:passive`,
 `:lossless`, `:unverified` or `:external`); terminal devices do not take part in
 the nonlinear TD stored-energy bookkeeping.
+
+Linear folding: the kernel is traced once with exact affine tracer numbers.
+When every charge (and every current) is an affine function of the local
+coordinates without offset, the device's constant Jacobians are stamped into
+the circuit's constant `E` (and `K`) at compile time and the device is not
+evaluated per Newton iteration (charge-only folding keeps the currents in the
+device group). The proof covers the kernel as written: a comparison on, or a
+conversion of, a state-dependent value classifies the device as nonlinear.
+`linear=true` demands full folding (`ArgumentError` with the reason
+otherwise), `linear=false` disables folding, `nothing` (default) folds
+automatically. Devices with limiters or reading the simulation time are not
+folded. Differentiable parameters are also evaluated at runtime, not folded
+into Float64 constants. Storage topology is inferred from primal Jacobians;
+differentiable charge coefficients with zero primal value are unsupported.
+`device_linearity(device)` reports the classification.
 """
 struct TerminalDevice{N,S,L,P,F,J,LM} <: AbstractConstitutiveModel
     name::String
@@ -54,7 +70,14 @@ struct TerminalDevice{N,S,L,P,F,J,LM} <: AbstractConstitutiveModel
     storage_units::Vector{Symbol}
     charge_range::Matrix{Float64}
     energy::Symbol
+    linear::Any
 end
+
+# Positional construction without a linearity classification (not folded).
+(::Type{T})(name, terminals, states, parameters, kernel, jacobian, limiter, storage, labels,
+    units, range, energy) where {T<:TerminalDevice} =
+    T(name, terminals, states, parameters, kernel, jacobian, limiter, storage, labels, units,
+      range, energy, nothing)
 
 """
     device_terminals(device::TerminalDevice) -> Vector{String}
@@ -105,9 +128,11 @@ end
 
 function TerminalDevice(name, terminals, kernel; states=(), parameters=NamedTuple(),
                         jacobian=nothing, limiter=nothing, limit_pairs=(),
-                        energy::Symbol=:unverified)
+                        energy::Symbol=:unverified, linear::Union{Nothing,Bool}=nothing)
     label = string(name)
     isempty(strip(label)) && throw(ArgumentError("device name must be nonempty"))
+    _terminal_parameters_finite(parameters) ||
+        throw(DomainError(parameters, "nonfinite device parameter values or tangents"))
     terms = Tuple(_netlist_name(t, "device terminal") for t in terminals)
     N = length(terms)
     N >= 1 || throw(ArgumentError("a terminal device needs at least one terminal"))
@@ -136,17 +161,20 @@ function TerminalDevice(name, terminals, kernel; states=(), parameters=NamedTupl
     key = (T, kernel, jacobian, lim, parameters, terms, st)
     cached = lock(() -> get(_TERMINAL_STORAGE_CACHE, key, nothing), _TERMINAL_STORAGE_LOCK)
     if cached !== nothing
-        rows, labels, units, range = cached
+        rows, labels, units, range, affine = cached
         return T(label, terms, st, parameters, kernel, jacobian, lim, copy(rows), copy(labels),
-            copy(units), copy(range), energy)
+            copy(units), copy(range), energy, _terminal_linear(label, affine, linear))
     end
     # Validate the kernel protocol (shapes; values may be singular at some states,
     # e.g. sqrt at 0, which the evaluator reports as DomainError when reached).
     y0 = zero(SVector{L,Float64})
+    scalar = _terminal_scalar_type(proto, Float64)
     probed = false
     for y in _terminal_samples(proto; count=8)
         try
-            _terminal_jacobian(proto, y); _terminal_values(proto, y)
+            ys = SVector{L,scalar}(y)
+            _terminal_check(_terminal_jacobian(proto, ys), ys, label)
+            _terminal_check(_terminal_values(proto, ys), ys, label)
         catch e
             e isa DomainError || rethrow()
             continue
@@ -161,19 +189,47 @@ function TerminalDevice(name, terminals, kernel; states=(), parameters=NamedTupl
             throw(DimensionMismatch("device limiter returned $(length(r)) values, expected $(length(pairs))"))
     end
     rows, labels, units, range = _terminal_storage(proto)
+    # Constant folding stores Float64 stamps. Keep differentiable parameters
+    # in the evaluated device instead of erasing their tangents in those stamps.
+    affine = _forward_scalar(scalar) ?
+        "differentiable parameters require runtime evaluation" : _terminal_affine(proto)
     lock(_TERMINAL_STORAGE_LOCK) do
         length(_TERMINAL_STORAGE_CACHE) >= 10_000 && empty!(_TERMINAL_STORAGE_CACHE)
-        _TERMINAL_STORAGE_CACHE[key] = (copy(rows), copy(labels), copy(units), copy(range))
+        _TERMINAL_STORAGE_CACHE[key] = (copy(rows), copy(labels), copy(units), copy(range), affine)
     end
-    return T(label, terms, st, parameters, kernel, jacobian, lim, rows, labels, units, range, energy)
+    return T(label, terms, st, parameters, kernel, jacobian, lim, rows, labels, units, range, energy,
+        _terminal_linear(label, affine, linear))
 end
+
+# Folding decision from the affine classification (stamps or a reason string)
+# and the declared `linear` keyword.
+function _terminal_linear(label, affine, linear)
+    linear === false && return nothing
+    if linear === true
+        affine isa AbstractString &&
+            throw(ArgumentError("device $label is declared linear=true but cannot be folded: $affine"))
+        affine.fold_f || throw(ArgumentError("device $label is declared linear=true but its " *
+            "currents are not an affine function (without offset) of the local coordinates"))
+    end
+    return affine isa AbstractString ? nothing : affine
+end
+
+"""
+    device_linearity(device::TerminalDevice) -> Symbol
+
+Compile-time folding class of a device: `:linear` (charges and currents are
+stamped into the constant `E`/`K`; no per-iteration evaluation), `:charge`
+(charges folded into `E`, currents evaluated) or `:nonlinear`.
+"""
+device_linearity(m::TerminalDevice) = m.linear === nothing ? :nonlinear :
+    m.linear.fold_f ? :linear : :charge
 
 const _TERMINAL_STORAGE_CACHE = Dict{Any,Any}()
 const _TERMINAL_STORAGE_LOCK = ReentrantLock()
 
 function _terminal_check(out, y, label)
-    all(a -> all(isfinite, a), out) ||
-        throw(DomainError(y, "device $label returned nonfinite charges/currents or derivatives"))
+    all(a -> all(_circuit_finite, a), out) ||
+        throw(DomainError(y, "device $label returned nonfinite charges/currents, derivatives or tangents"))
     return nothing
 end
 
@@ -183,52 +239,110 @@ end
 struct _TerminalTagF end
 const _TerminalTag = typeof(ForwardDiff.Tag(_TerminalTagF(), Float64))
 
-@inline _dvalue(x::ForwardDiff.Dual) = Float64(ForwardDiff.value(x))
-@inline _dvalue(x::Real) = Float64(x)
-@inline _dpartial(x::ForwardDiff.Dual, j::Int) = Float64(ForwardDiff.partials(x, j))
-@inline _dpartial(x::Real, j::Int) = 0.0
+@inline _dvalue(x::ForwardDiff.Dual) = _dvalue(ForwardDiff.value(x))
+@inline _dvalue(x::Real) = x
 
-@inline function _terminal_duals(y::SVector{L,Float64}) where L
+# Scalar inference is construction-time only, never part of assembled stamping.
+_nl_scalar_type(x::Real) = x isa Bool ? Float64 : promote_type(Float64, typeof(x))
+@inline _nl_scalar_type(::Tuple{}) = Float64
+@inline _nl_scalar_type(x::Tuple) =
+    promote_type(_nl_scalar_type(first(x)), _nl_scalar_type(Base.tail(x)))
+@inline _nl_scalar_type(x::NamedTuple) = _nl_scalar_type(values(x))
+@inline function _nl_scalar_type(x::AbstractArray{T}) where {T<:Real}
+    isconcretetype(T) && return promote_type(Float64, T)
+    return _nl_container_scalar_type(x)
+end
+_nl_scalar_type(x::Union{AbstractArray,AbstractDict}) = _nl_container_scalar_type(x)
+function _nl_container_scalar_type(x)
+    T = Float64
+    for v in (x isa AbstractDict ? values(x) : x)
+        T = promote_type(T, _nl_scalar_type(v))
+    end
+    return T
+end
+function _nl_scalar_type(x)
+    # Immutable parameter records and captured kernel constants are supported;
+    # mutable containers must be passed as arrays/dictionaries, not opaque state.
+    if isstructtype(typeof(x)) && !ismutabletype(typeof(x))
+        return _nl_scalar_type_fields(x, Val(fieldcount(typeof(x))))
+    end
+    return Float64
+end
+@inline _nl_scalar_type_fields(x, ::Val{0}) = Float64
+@inline _nl_scalar_type_fields(x, ::Val{N}) where N =
+    promote_type(_nl_scalar_type(getfield(x, N)), _nl_scalar_type_fields(x, Val(N-1)))
+_nl_scalar_type(::Union{AbstractString,Symbol,Type,Nothing}) = Float64
+_terminal_scalar_type(m::TerminalDevice, ::Type{T}) where T =
+    promote_type(T, _nl_scalar_type(m.parameters), _nl_scalar_type(m.kernel), _nl_scalar_type(m.jacobian))
+
+_terminal_parameters_finite(x::Number) = _circuit_finite(x)
+_terminal_parameters_finite(x::Union{Tuple,AbstractArray}) = all(_terminal_parameters_finite, x)
+_terminal_parameters_finite(x::Union{NamedTuple,AbstractDict}) =
+    all(_terminal_parameters_finite, values(x))
+_terminal_parameters_finite(::Union{AbstractString,Symbol,Type,Nothing}) = true
+function _terminal_parameters_finite(x)
+    return !isstructtype(typeof(x)) || ismutabletype(typeof(x)) ||
+        all(i -> _terminal_parameters_finite(getfield(x, i)), 1:fieldcount(typeof(x)))
+end
+
+@inline function _terminal_duals(y::SVector{L,T}) where {L,T}
+    return _terminal_duals(y, typeof(ForwardDiff.Tag(_TerminalTagF(), T)))
+end
+@inline function _terminal_duals(y::SVector{L,T}, ::Type{Tag}) where {L,T,Tag}
     return SVector{L}(ntuple(Val(L)) do j
-        ForwardDiff.Dual{_TerminalTag}(y[j], ForwardDiff.Partials(ntuple(k -> k == j ? 1.0 : 0.0, Val(L))))
+        ForwardDiff.Dual{Tag}(y[j], ForwardDiff.Partials(ntuple(k -> k == j ? one(T) : zero(T), Val(L))))
     end)
 end
 
-@inline function _terminal_static(v, ::Val{L}) where L
+@inline _terminal_ad_value(x::ForwardDiff.Dual{Tag}, ::Type{Tag}) where Tag = ForwardDiff.value(x)
+@inline _terminal_ad_value(x::Real, ::Type) = x
+@inline _terminal_ad_partial(x::ForwardDiff.Dual{Tag}, ::Type{Tag}, j) where Tag =
+    ForwardDiff.partials(x, j)
+@inline _terminal_ad_partial(x::Real, ::Type, j) = zero(x)
+
+@inline function _terminal_static(v, ::Val{L}, ::Type{T}) where {L,T}
     length(v) == L || throw(DimensionMismatch("device kernel returned $(length(v)) entries, expected $L"))
-    return SVector{L,Float64}(ntuple(i -> _dvalue(v[i]), Val(L)))
+    return SVector{L,T}(ntuple(i -> v[i], Val(L)))
 end
 
-@inline function _terminal_static_matrix(v, ::Val{L}) where L
+@inline function _terminal_static_matrix(v, ::Val{L}, ::Type{T}) where {L,T}
     size(v) == (L, L) || throw(DimensionMismatch("device Jacobian must be $L×$L"))
-    return SMatrix{L,L,Float64}(ntuple(k -> Float64(v[k]), Val(L*L)))
+    return SMatrix{L,L,T}(ntuple(k -> v[k], Val(L*L)))
 end
 
 """Values `(q, f)` of a terminal device at local coordinates `y` (no Jacobian)."""
-@inline function _terminal_values(m::TerminalDevice{N,S,L}, y::SVector{L,Float64}) where {N,S,L}
+@inline function _terminal_values(m::TerminalDevice{N,S,L}, y::SVector{L,T}) where {N,S,L,T}
     q, f = m.kernel(y, m.parameters)
-    return _terminal_static(q, Val(L)), _terminal_static(f, Val(L))
+    U = promote_type(T, eltype(q), eltype(f))
+    return _terminal_static(q, Val(L), U), _terminal_static(f, Val(L), U)
 end
 
 """`(q, f, dq, df)` with static `L×L` Jacobians (ForwardDiff duals unless a
 hand-written Jacobian was supplied)."""
 @inline function _terminal_jacobian(m::TerminalDevice{N,S,L,P,F,Nothing},
-                                    y::SVector{L,Float64}) where {N,S,L,P,F}
-    yd = _terminal_duals(y)
+                                    y::SVector{L,T}) where {N,S,L,P,F,T}
+    return _terminal_jacobian_ad(m, y, typeof(ForwardDiff.Tag(_TerminalTagF(), T)))
+end
+
+@inline function _terminal_jacobian_ad(m::TerminalDevice{N,S,L,P,F,Nothing},
+                                      y::SVector{L,T}, ::Type{Tag}) where {N,S,L,P,F,T,Tag}
+    U = T
+    yd = _terminal_duals(y, Tag)
     qd, fd = m.kernel(yd, m.parameters)
     length(qd) == L && length(fd) == L ||
         throw(DimensionMismatch("device kernel must return $L charges and $L currents"))
-    q = SVector{L,Float64}(ntuple(i -> _dvalue(qd[i]), Val(L)))
-    f = SVector{L,Float64}(ntuple(i -> _dvalue(fd[i]), Val(L)))
-    dq = SMatrix{L,L,Float64}(ntuple(k -> _dpartial(qd[(k-1)%L+1], (k-1)÷L+1), Val(L*L)))
-    df = SMatrix{L,L,Float64}(ntuple(k -> _dpartial(fd[(k-1)%L+1], (k-1)÷L+1), Val(L*L)))
+    q = SVector{L,U}(ntuple(i -> _terminal_ad_value(qd[i], Tag), Val(L)))
+    f = SVector{L,U}(ntuple(i -> _terminal_ad_value(fd[i], Tag), Val(L)))
+    dq = SMatrix{L,L,U}(ntuple(k -> _terminal_ad_partial(qd[(k-1)%L+1], Tag, (k-1)÷L+1), Val(L*L)))
+    df = SMatrix{L,L,U}(ntuple(k -> _terminal_ad_partial(fd[(k-1)%L+1], Tag, (k-1)÷L+1), Val(L*L)))
     return q, f, dq, df
 end
 
-@inline function _terminal_jacobian(m::TerminalDevice{N,S,L}, y::SVector{L,Float64}) where {N,S,L}
+@inline function _terminal_jacobian(m::TerminalDevice{N,S,L}, y::SVector{L,T}) where {N,S,L,T}
     q, f, dq, df = m.jacobian(y, m.parameters)
-    return _terminal_static(q, Val(L)), _terminal_static(f, Val(L)),
-        _terminal_static_matrix(dq, Val(L)), _terminal_static_matrix(df, Val(L))
+    U = promote_type(T, eltype(q), eltype(f), eltype(dq), eltype(df))
+    return _terminal_static(q, Val(L), U), _terminal_static(f, Val(L), U),
+        _terminal_static_matrix(dq, Val(L), U), _terminal_static_matrix(df, Val(L), U)
 end
 
 """
@@ -236,11 +350,25 @@ end
 
 Validated evaluation of one device at local coordinates `y` (terminal node
 voltages followed by internal states) with its ForwardDiff (or hand-written)
-Jacobians. Intended for tests and model development.
+Jacobians. State and parameter scalars are promoted together; ForwardDiff
+duals and nested derivatives are retained in both values and Jacobians.
+Concrete coordinate vectors and concrete parameter tuples/immutable records
+keep the output scalar inferable from their types.
+Finiteness validation includes every nested Dual tangent, not only primal values.
+For fallback Jacobians with Dual parameters, use ForwardDiff's differentiation
+APIs to seed parameters with ordered tags; untagged parameter Duals cannot be
+ordered against the local Jacobian tag.
+Intended for tests and model development.
 """
 function device_values(m::TerminalDevice{N,S,L}, y) where {N,S,L}
     length(y) == L || throw(DimensionMismatch("device $(m.name) has $L local coordinates"))
-    ys = SVector{L,Float64}(ntuple(i -> _transient_real(y[i], "device coordinate"), Val(L)))
+    all(v -> v isa Real && !(v isa Bool), y) ||
+        throw(ArgumentError("device coordinates must be non-Boolean real SI values"))
+    all(_circuit_finite, y) || throw(DomainError(y, "nonfinite device coordinates"))
+    _terminal_parameters_finite(m.parameters) ||
+        throw(DomainError(m.parameters, "nonfinite device parameter values or tangents"))
+    T = _terminal_scalar_type(m, _nl_scalar_type(y))
+    ys = SVector{L,T}(y)
     out = _terminal_jacobian(m, ys)
     _terminal_check(out, ys, m.name)
     q, f, dq, df = out
@@ -304,13 +432,17 @@ function _terminal_storage(m::TerminalDevice{N,S,L}) where {N,S,L}
     cols = Vector{Float64}[]
     for y in _terminal_samples(m)
         out = try
-            _terminal_jacobian(m, y)
+            _terminal_jacobian(m, SVector{L,_terminal_scalar_type(m, Float64)}(y))
         catch e
             e isa DomainError || rethrow()
             continue
         end
         dq = out[3]
-        all(isfinite, dq) || continue
+        all(_circuit_finite, dq) || continue
+        any(v -> iszero(_dvalue(v)) && !iszero(v), dq) &&
+            throw(ArgumentError("device $(m.name): differentiable charge coefficients at zero primal " *
+                "are unsupported by the fixed storage topology"))
+        dq = Float64.(_dvalue.(dq))
         for i in 1:L
             r = Vector(dq[i, :]); nr = norm(r)
             nr > 0 && push!(rows, r./nr)
@@ -354,6 +486,25 @@ end
 
 # ---------------------------------------------------------------------------
 # SPICE limiting functions (scalar, Float64)
+
+"""
+    _pnjlim(vnew, vold, vt, vcrit) -> v
+
+SPICE3 `pnjlim` junction-voltage limiting: a forward step above the critical
+voltage `vcrit` that changes the junction voltage by more than `2vt` is replaced
+by a logarithmic step, so the exponential current cannot overflow or overshoot.
+Small steps and steps below `vcrit` are returned unchanged.
+"""
+function _pnjlim(vnew::Float64, vold::Float64, vt::Float64, vcrit::Float64)
+    if vnew > vcrit && abs(vnew-vold) > 2vt
+        if vold > 0
+            arg = 1+(vnew-vold)/vt
+            return arg > 0 ? vold+vt*log(arg) : vcrit
+        end
+        return vt*log(vnew/vt)
+    end
+    return vnew
+end
 
 """
     _fetlim(vnew, vold, vto) -> v
@@ -438,11 +589,19 @@ is a read-only coordinate: its KCL contribution is dropped.
 const _BRANCH_SENSE = "#i:"
 _is_branch_sense(node::AbstractString) = startswith(node, _BRANCH_SENSE)
 
-# Hooks specialized by linear state-space blocks (`src/modeling/blocks`):
-# linear devices are stamped into the constant `K`/`E` of the assembled MNA
-# instead of being evaluated as kernels.
+# Linear folding hooks: `_linear_device_stamps(m)` returns constant local
+# `(; dq, df[, fold_q, fold_f])` stamped into the constant `E`/`K` of the
+# assembled MNA (`fold_*` default to true; state-space blocks specialize it in
+# `src/modeling/blocks`); fully folded devices (`_is_linear_device`) get no
+# evaluator group.
 _is_linear_device(m) = false
 _linear_device_stamps(m) = nothing
+_linear_device_stamps(m::TerminalDevice) = m.linear
+_is_linear_device(m::TerminalDevice) = m.linear !== nothing && m.linear.fold_f
+_fold_charges(stamps) = stamps !== nothing && get(stamps, :fold_q, true)
+_fold_currents(stamps) = stamps !== nothing && get(stamps, :fold_f, true)
+# Row quantity of an internal state's equation (blocks override: volt-scaled rows).
+_device_state_row(m, st) = st.quantity == :voltage ? :current : :voltage
 
 # Default terminal bindings and capabilities of a concrete device (behavioral
 # `time` binds the reserved time node and is not periodic, so no HB).

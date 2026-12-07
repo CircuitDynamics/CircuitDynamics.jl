@@ -188,85 +188,36 @@ function HBWorkspace(problem::HBProblem; samples=8problem.harmonics+1)
 end
 
 """
-Device side of the nodal frontend: `HBBranch` devices evaluated per sample with
-the `NonlinearEvaluator` contract (`q`, `f`, fixed-pattern sparse `dq`, `df`).
+Device side of the nodal frontend: the `HBBranch` devices as two-terminal
+`TerminalDevice`s (`TerminalDevice(::AbstractNonlinearDevice)`) on the shared
+`NonlinearEvaluator`; the linear part is the frequency-domain `Y`, so the
+evaluator's constant `E`/`K` are empty.
 """
-mutable struct _HBBranchEvaluator
-    branches::Vector{HBBranch}
-    q::Vector{Float64}
-    f::Vector{Float64}
-    dq::SparseMatrixCSC{Float64,Int}
-    df::SparseMatrixCSC{Float64,Int}
-    stamps::Vector{NTuple{4,Int}}
-    evaluations::Int
-end
-
-function _HBBranchEvaluator(branches::Vector{HBBranch}, n::Int)
-    rows, columns = collect(1:n), collect(1:n)
-    for b in branches
-        p, q = b.positive, b.negative
-        p != 0 && q != 0 || continue
-        push!(rows, p, q); push!(columns, q, p)
+function _hb_branch_assembly(branches::Vector{HBBranch}, n::Int)
+    blocks = _TerminalBlock[]
+    for (k, b) in enumerate(branches)
+        instance = device_instance(TerminalDevice(b.device), "xhb$k"; terminals=["p", "n"],
+            reservoir="nodal")
+        push!(blocks, _TerminalBlock(instance, [b.positive, b.negative], [b.positive, b.negative], Int[]))
     end
-    P = sparse(rows, columns, zeros(length(rows)), n, n)
-    fill!(nonzeros(P), 0.0)
-    position(i, j) = i == 0 || j == 0 ? 0 : _hb_pattern_position(P.colptr, P.rowval, i, j)
-    stamps = [(position(b.positive, b.positive), position(b.positive, b.negative),
-               position(b.negative, b.positive), position(b.negative, b.negative)) for b in branches]
-    return _HBBranchEvaluator(branches, zeros(n), zeros(n), copy(P), copy(P), stamps, 0)
+    Z = spzeros(n, n)
+    return _nl_assembly(Z, Z, n, spzeros(0, n), blocks), Z
 end
 
-function evaluate!(ev::_HBBranchEvaluator, x::AbstractVector; jacobian::Bool=true)
-    q, f = ev.q, ev.f
-    fill!(q, 0.0); fill!(f, 0.0)
-    dqv, dfv = nonzeros(ev.dq), nonzeros(ev.df)
-    jacobian && (fill!(dqv, 0.0); fill!(dfv, 0.0))
-    for (b, stamp) in zip(ev.branches, ev.stamps)
-        p, n, device = b.positive, b.negative, b.device
-        v = (p == 0 ? 0.0 : x[p]) - (n == 0 ? 0.0 : x[n])
-        current = _hb_device_value(device_current(device, v), "device_current")
-        charge = _hb_device_value(device_charge(device, v), "device_charge")
-        p == 0 || (f[p] += current; q[p] += charge)
-        n == 0 || (f[n] -= current; q[n] -= charge)
-        jacobian || continue
-        g = _hb_device_value(device_conductance(device, v), "device_conductance")
-        c = _hb_device_value(device_capacitance(device, v), "device_capacitance")
-        for (k, sign) in zip(stamp, (1.0, -1.0, -1.0, 1.0))
-            k == 0 && continue
-            dfv[k] += sign*g
-            dqv[k] += sign*c
-        end
-    end
-    all(isfinite, f) && all(isfinite, q) ||
-        throw(DomainError(x, "harmonic-balance branch evaluation overflow"))
-    ev.evaluations += 1
-    return ev
-end
-
-jacobian_prototype(ev::_HBBranchEvaluator) =
-    SparseMatrixCSC(size(ev.dq)..., copy(ev.dq.colptr), copy(rowvals(ev.dq)), zeros(nnz(ev.dq)))
-
-function combine_jacobian!(J::SparseMatrixCSC, ev::_HBBranchEvaluator, alpha::Real, beta::Real)
-    Jv, dqv, dfv = nonzeros(J), nonzeros(ev.dq), nonzeros(ev.df)
-    length(Jv) == length(dqv) || throw(DimensionMismatch("J must come from jacobian_prototype(ev)"))
-    a, b = Float64(alpha), Float64(beta)
-    @inbounds @simd for k in eachindex(Jv)
-        Jv[k] = a*dqv[k] + b*dfv[k]
-    end
-    return J
-end
+_hb_branch_evaluator(assembly, Z) = _nonlinear_evaluator(nothing, Z, Z, assembly)
 
 # Nodal HB on the shared FFT engine: devices as the sample-domain side and the
 # full nodal admittance `Y(kf₀)` as one exact frequency-domain linear term.
 function _hb_nodal_engine(problem::HBProblem, ws::HBWorkspace; threads=:auto)
     n, h = ws.nodes, ws.harmonics
     branches = problem.devices
-    ev = _HBBranchEvaluator(branches, n)
+    assembly, Z = _hb_branch_assembly(branches, n)
+    ev = _hb_branch_evaluator(assembly, Z)
     entries = Tuple{Int,Int}[]
     for b in branches, i in (b.positive, b.negative), j in (b.positive, b.negative)
         i != 0 && j != 0 && push!(entries, (i, j))
     end
-    side = _HBDeviceSide(nothing, n, ev, () -> _HBBranchEvaluator(branches, n),
+    side = _HBDeviceSide(nothing, n, ev, () -> _hb_branch_evaluator(assembly, Z),
         jacobian_prototype(ev), true, entries, ones(n), ones(n))
     admittance = [Matrix{ComplexF64}(problem.Y[:, :, k+1]) for k in 0:h]
     term = _HBLinearTerm(sparse(1.0I, n, n), admittance)

@@ -46,3 +46,17 @@ function KineticInductor(; geometric_inductance=1e-9, kinetic_inductance=1e-9,
 end
 _catalog_kinetic_inductor(p) = KineticInductor(geometric_inductance=p["geometric_inductance"],
     kinetic_inductance=p["kinetic_inductance"],current_scale=p["current_scale"])
+
+# Catalog declaration (generates the TOML catalog entry; see `write_model_catalog`).
+_declare_catalog!(_catalog_kinetic_inductor, :main, "kinetic_inductor";
+    id="nonlinear.kinetic_inductor", version=1,
+    description="Positive differential kinetic flux law with distinct geometric and kinetic inductance",
+    capabilities=["dc", "ac", "td", "hb"],
+    validity="Smooth cubic flux approximation, finite coordinates; not a distributed KTWPA or a heating model.",
+    energy="lossless", noise="unsupported",
+    parameters=[
+        (name="geometric_inductance", unit="henry", default=1.0e-9, lower=0),
+        (name="kinetic_inductance", unit="henry", default=1.0e-9, lower=0),
+        (name="current_scale", unit="ampere", default=0.001, lower=0, strict_lower=true)],
+    ports=[
+        (name="branch", positive="p", negative="n")])

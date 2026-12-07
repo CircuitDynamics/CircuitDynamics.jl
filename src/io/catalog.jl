@@ -1,39 +1,30 @@
-export load_model_catalog, load_nonlinear_catalog
+export load_model_catalog, load_nonlinear_catalog, write_model_catalog
 
-const BUILTIN_NONLINEAR_FACTORIES = Dict{String,Function}(
-    "diode"=>_catalog_diode, "rcsj"=>_catalog_rcsj,
-    "kinetic_inductor"=>_catalog_kinetic_inductor, "nonlinear_capacitor"=>_catalog_nonlinear_capacitor)
-const BUILTIN_MODEL_FACTORIES = merge(Dict{String,Function}(
-    "resistor"=>_catalog_resistor, "inductor"=>_catalog_inductor,
-    "capacitor"=>_catalog_capacitor, "lossy_capacitor"=>_catalog_lossy_capacitor,
-    "series_rlc"=>_catalog_series_rlc,
-    "attenuator"=>_catalog_attenuator, "amplifier_lowpass"=>_catalog_amplifier,
-    "circulator"=>_catalog_circulator, "circulator_lowpass"=>_catalog_circulator_lowpass),
-    BUILTIN_NONLINEAR_FACTORIES)
-# N-terminal SPICE device factories (`models/semiconductor`, defined after this
-# file is loaded, hence the forwarding closures).
-const BUILTIN_DEVICE_FACTORIES = Dict{String,Function}(
-    "spice_diode"=>p -> _catalog_spice_diode(p), "spice_npn"=>p -> _catalog_spice_npn(p),
-    "spice_pnp"=>p -> _catalog_spice_pnp(p), "spice_nmos"=>p -> _catalog_spice_nmos(p),
-    "spice_pmos"=>p -> _catalog_spice_pmos(p), "spice_njf"=>p -> _catalog_spice_njf(p),
-    "spice_pjf"=>p -> _catalog_spice_pjf(p), "spice_vswitch"=>p -> _catalog_spice_vswitch(p))
-merge!(BUILTIN_MODEL_FACTORIES, BUILTIN_DEVICE_FACTORIES)
+# Trusted factories of the shipped models, declared next to their physics
+# (`_declare_catalog!`): the `definition` keys a TOML catalog may reference.
+# Filled as the model files are loaded (semiconductor devices after this file).
+const BUILTIN_MODEL_FACTORIES = _BUILTIN_FACTORIES
+const BUILTIN_NONLINEAR_FACTORIES = _BUILTIN_NONLINEAR_FACTORIES
+const BUILTIN_DEVICE_FACTORIES = _BUILTIN_DEVICE_FACTORIES
 
 const _MAIN_CATALOG = joinpath(@__DIR__, "..", "..", "models", "catalog.toml")
 const _SEMICONDUCTOR_CATALOG = joinpath(@__DIR__, "..", "..", "models", "semiconductor", "catalog.toml")
 
 """Load the shipped definitions: the thirteen catalog models and, by default,
-the SPICE N-terminal devices of `models/semiconductor/catalog.toml`
-(`spice.diode`, `spice.npn`, `spice.pnp`, `spice.nmos`, `spice.pmos`,
-`spice.njf`, `spice.pjf`, `spice.vswitch`). An explicit `path` loads only that
-catalog unless `semiconductor=true`. Custom paths still require factories
-whitelisted in `definitions`; no model data or source directories are scanned
-or evaluated dynamically."""
+the SPICE N-terminal devices (`spice.diode`, `spice.npn`, `spice.pnp`,
+`spice.nmos`, `spice.pmos`, `spice.njf`, `spice.pjf`, `spice.vswitch`). Without
+`path` the registry is built from the models' Julia declarations (the
+checked-in `models/catalog.toml` and `models/semiconductor/catalog.toml` are
+generated from them, see `write_model_catalog`). An explicit `path` loads only
+that TOML catalog unless `semiconductor=true`. Custom paths still require
+factories whitelisted in `definitions`; no model data or source directories are
+scanned or evaluated dynamically."""
 function load_model_catalog(path=nothing; definitions=BUILTIN_MODEL_FACTORIES,
                             semiconductor::Bool=path === nothing)
-    registry = _load_model_catalog(TOML.parsefile(path === nothing ? _MAIN_CATALOG : path); definitions)
+    registry = _load_model_catalog(path === nothing ? _declared_catalog(:main) : TOML.parsefile(path);
+        definitions)
     if semiconductor
-        devices = _load_model_catalog(TOML.parsefile(_SEMICONDUCTOR_CATALOG); definitions)
+        devices = _load_model_catalog(_declared_catalog(:semiconductor); definitions)
         for (key, definition) in devices.definitions
             haskey(registry.definitions, key) && throw(ArgumentError("duplicate model ID/version $key"))
             registry.definitions[key] = definition
@@ -42,9 +33,64 @@ function load_model_catalog(path=nothing; definitions=BUILTIN_MODEL_FACTORIES,
     return registry
 end
 
+# The declared catalog as the dictionary `TOML.parse` returns for its file.
+_declared_catalog(catalog::Symbol) = Dict{String,Any}("schema_version" => 1,
+    "models" => Any[Dict{String,Any}(d.fields) for d in _CATALOG_DECLARATIONS if d.catalog == catalog])
+
+const _CATALOG_HEADERS = Dict(
+    :main => "# Generated from the model declarations (`_declare_catalog!` in models/*);\n" *
+             "# regenerate with `CircuitDynamics.write_model_catalog`.\n",
+    :semiconductor => "# SPICE compact models: N-terminal devices bound with\n" *
+             "# instantiate_model(...; terminals=[...]). Loaded by load_model_catalog() together\n" *
+             "# with ../catalog.toml. Parameters use lowercase SPICE names.\n" *
+             "# Generated from the model declarations (`_declare_catalog!` in models/semiconductor/*);\n" *
+             "# regenerate with `CircuitDynamics.write_model_catalog`.\n")
+
+_toml_value(x::AbstractString) = repr(String(x))
+_toml_value(x::Bool) = string(x)
+_toml_value(x::Integer) = string(x)
+_toml_value(x::AbstractFloat) = replace(repr(Float64(x)), r"\.0e" => "e")
+_toml_value(x::AbstractVector) = "[" * join(_toml_value.(x), ", ") * "]"
+_toml_value(x::AbstractDict) = error("nested tables are written by _toml_table")
+_toml_table(fields) = "{" * join(["$k=$(_toml_value(v))" for (k, v) in fields], ", ") * "}"
+
+"""
+    write_model_catalog(io::IO, catalog=:main)
+    write_model_catalog(path, catalog=:main)
+
+Write the TOML catalog (`:main` → `models/catalog.toml`, `:semiconductor` →
+`models/semiconductor/catalog.toml`) generated from the shipped model
+declarations. The checked-in files are this output; a test keeps them in sync.
+"""
+function write_model_catalog(io::IO, catalog::Symbol=:main)
+    haskey(_CATALOG_HEADERS, catalog) || throw(ArgumentError("unknown built-in catalog $catalog"))
+    print(io, _CATALOG_HEADERS[catalog], "schema_version = 1\n")
+    for d in _CATALOG_DECLARATIONS
+        d.catalog == catalog || continue
+        print(io, "\n[[models]]\n")
+        for (key, value) in d.fields
+            if value isa AbstractVector && !isempty(value) && first(value) isa AbstractDict
+                print(io, key, " = [\n")
+                tables = [_toml_table(_catalog_table_fields(key, t)) for t in value]
+                print(io, join(("  " * t for t in tables), ",\n"), "\n]\n")
+            else
+                print(io, key, " = ", _toml_value(value), "\n")
+            end
+        end
+    end
+    return nothing
+end
+write_model_catalog(path::AbstractString, catalog::Symbol=:main) =
+    open(io -> write_model_catalog(io, catalog), path, "w")
+
+const _CATALOG_TABLE_ORDER = Dict(
+    "parameters" => ("name", "unit", "default", "lower", "upper", "strict_lower", "strict_upper"),
+    "ports" => ("name", "positive", "negative", "reference"))
+_catalog_table_fields(key, t) = [k => t[k] for k in _CATALOG_TABLE_ORDER[key] if haskey(t, k)]
+
 """Backward-compatible four-entry nonlinear view of the consolidated catalog."""
-function load_nonlinear_catalog(path=joinpath(@__DIR__, "..", "..", "models", "catalog.toml"))
-    data = TOML.parsefile(path)
+function load_nonlinear_catalog(path=nothing)
+    data = path === nothing ? _declared_catalog(:main) : TOML.parsefile(path)
     # Preserve strict schema validation before selecting the legacy view.
     registry = _load_model_catalog(data; definitions=BUILTIN_MODEL_FACTORIES)
     nonlinear = ModelRegistry()

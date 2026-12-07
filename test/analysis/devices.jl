@@ -120,14 +120,18 @@ end
         for b in c.devices
             y = [j == 0 ? 0.0 : x[j] for j in b.cols]
             v = device_values(b.instance.implementation, y)
+            # Affine charges/currents are folded into the constant E/K (TODO/17).
+            stamps = CircuitDynamics._linear_device_stamps(b.instance.implementation)
+            foldq, foldf = CircuitDynamics._fold_charges(stamps), CircuitDynamics._fold_currents(stamps)
             for i in eachindex(b.rows), j in eachindex(b.cols)
                 b.rows[i] == 0 && continue
-                j == 1 && (q[b.rows[i]] += v.q[i]; f[b.rows[i]] += v.f[i])
+                j == 1 && (foldq || (q[b.rows[i]] += v.q[i]); foldf || (f[b.rows[i]] += v.f[i]))
                 b.cols[j] == 0 && continue
-                dq[b.rows[i], b.cols[j]] += v.dq[i, j]
-                df[b.rows[i], b.cols[j]] += v.df[i, j]
+                foldq || (dq[b.rows[i], b.cols[j]] += v.dq[i, j])
+                foldf || (df[b.rows[i], b.cols[j]] += v.df[i, j])
             end
         end
+        @test device_linearity(tri.implementation) == :charge   # linear charges folded, currents evaluated
         @test ev.q ≈ q rtol=1e-14 atol=1e-30
         @test ev.f ≈ f rtol=1e-14 atol=1e-20
         @test Matrix(ev.dq) ≈ dq rtol=1e-14 atol=1e-30

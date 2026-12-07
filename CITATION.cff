@@ -1,0 +1,12 @@
+cff-version: 1.2.0
+message: "If you use CircuitDynamics.jl in your research, please cite this software and identify the commit used."
+type: software
+title: "CircuitDynamics.jl: A native Julia circuit and RF simulator"
+authors:
+  - family-names: "El Dandachi"
+    given-names: "Torque"
+    orcid: "https://orcid.org/0000-0002-6490-8670"
+    email: "torquedandachi@gmail.com"
+repository-code: "https://github.com/itstorque/CircuitDynamics.jl"
+url: "https://www.itstorque.com/CircuitDynamics.jl/dev/"
+license: BSD-3-Clause

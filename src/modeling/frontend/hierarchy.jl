@@ -65,6 +65,9 @@ struct MetaComponent
         new(label, terminals, String(body), _meta_parameters(parameters),
             symbol === nothing ? nothing : String(symbol), permitted)
     end
+    # Owned copy of an already validated component.
+    MetaComponent(::Val{:snapshot}, m::MetaComponent) = new(m.name, copy(m.pins), m.body,
+        copy(m.parameters), m.symbol, m.reducible)
 end
 
 """Mutable explicit component registry; duplicate registrations require replace=true."""

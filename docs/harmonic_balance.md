@@ -372,6 +372,9 @@ explicit:
 (Newton with device limiting, source stepping fallback). `solve_ac(...;
 linear_blocks)` checks stationarity including `Re Y(0)` and refactors
 `df + iωdq + Σ A Y(f) Aᵀ` per frequency (`operating_point=:auto` also works).
+Blocks can instead be owned by the circuit: list them among the `instances`
+of the `ModelAssembly` (`instances=[diode, blk]`); `solve_dc(c)`, `solve_ac`
+and `NonlinearHBProblem` then embed them without the keyword.
 
 Validated (tests in `test/analysis/hb_rf_blocks.jl`): a callable block equal to
 an R–L–C subnetwork reproduces the netlist-element results in DC, AC (≤1e-12)

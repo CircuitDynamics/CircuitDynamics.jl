@@ -21,3 +21,17 @@ function _catalog_series_rlc(p)
     XC c n catalog_capacitor c={c}
     """; parameters=Dict("r" => p["r"], "l" => p["l"], "c" => p["c"]))
 end
+
+# Catalog declaration (generates the TOML catalog entry; see `write_model_catalog`).
+_declare_catalog!(_catalog_series_rlc, :main, "series_rlc";
+    id="electrical.series_rlc", version=1,
+    description="Series RLC composite assembled from catalog meta primitives",
+    capabilities=["td", "ac", "linear_hb"],
+    validity="Positive finite SI R/L/C; no distributed or nonlinear effects",
+    energy="lumped_passive", noise="unsupported",
+    parameters=[
+        (name="r", unit="ohm", default=20.0, lower=0.0, strict_lower=true),
+        (name="l", unit="henry", default=0.001, lower=0.0, strict_lower=true),
+        (name="c", unit="farad", default=1.0e-6, lower=0.0, strict_lower=true)],
+    ports=[
+        (name="branch", positive="p", negative="n")])

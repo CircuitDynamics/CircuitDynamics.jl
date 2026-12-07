@@ -1084,9 +1084,9 @@ comparing first-call compilation. Substitute the explicit Julia executable from
 - **Nonlinear TD sources.** Nonlinear TD accepts constants,
   `SinusoidalSource`, `PulseSource` (including netlist PULSE), `PWLSource`,
   `ExpSource`, `SFFMSource` and callables `t -> value` (rate by `ForwardDiff`),
-  honouring their breakpoints; events are not supported on this path. The
-  dense `CompiledModelCircuit` TD path still accepts only constants and
-  `SinusoidalSource`. Primitive linear TD has its own explicit source laws/breakpoints,
+  honouring their breakpoints; events are not supported on this path.
+  `CompiledModelCircuit` TD is a thin wrapper of the same engine (same source
+  laws). Primitive linear TD has its own explicit source laws/breakpoints,
   including supported PULSE handling. The optional SciML linear adapter is
   narrower again: constant overrides, no PULSE/callbacks. A waveform supported
   by one path is not automatically supported by another.

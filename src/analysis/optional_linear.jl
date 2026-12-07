@@ -9,8 +9,8 @@ and `s` is the Laplace variable. `pivot_conditions` records nonzero assumptions
 used during elimination. Numerical evaluation validates the complete descriptor
 and positive parameters; it never falls back to a numerical response solve.
 """
-struct SymbolicResponse{T,F}
-    descriptor::SymbolicCircuit{T}
+struct SymbolicResponse{T,F,D<:SymbolicCircuit{T}}
+    descriptor::D
     expressions::Matrix{T}
     s::T
     outputs::Vector{Tuple}
@@ -21,9 +21,9 @@ struct SymbolicResponse{T,F}
 end
 
 """Original physical MNA states, derivatives, element currents and stored energy."""
-struct SciMLCircuitResult
-    model::SciMLCircuit
-    circuit::LinearCircuit
+struct SciMLCircuitResult{M<:SciMLCircuit,C<:LinearCircuit}
+    model::M
+    circuit::C
     time::Vector{Float64}
     state::Matrix{Float64}
     derivative::Matrix{Float64}

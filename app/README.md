@@ -17,9 +17,14 @@ status: 0 success, 1 usage error, 2 simulation error.
 ## Cold start
 
 `CircuitDynamics` ships a PrecompileTools workload (`src/core/precompile.jl`), so a fresh
-process loads in about 1 s and the first DC/AC/TD/HB solve of a small circuit
+process loads in about 1.5 s (`app/latency_using.jl` breaks it down) and the first DC/AC/TD/HB solve of a small circuit
 takes milliseconds (`julia --project=. app/latency.jl` measures both; numbers
-in `docs/performance.md`). For LTspice-like start-up of a command-line tool,
+in `docs/performance.md`). SPICE decks are covered by a second workload of
+representative decks (`src/core/precompile_decks.jl`, one deck per common
+device-model variant); `julia --project=. app/latency_decks.jl` times the first
+and second `run_netlist` of the LTspice-parity decks in a fresh process
+(numbers and the remaining per-device-combination compile cost in
+`docs/ltspice-parity.md`). For LTspice-like start-up of a command-line tool,
 bake the package and the CLI into a custom sysimage with
 [PackageCompiler.jl](https://github.com/JuliaLang/PackageCompiler.jl).
 PackageCompiler is **not** a dependency of CircuitDynamics; install it in a separate

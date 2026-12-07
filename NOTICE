@@ -1,14 +1,9 @@
-CircuitDynamics.jl is an independent Julia implementation, not an official scikit-rf
-release or a complete API-compatible port.
+scikit-rf (https://github.com/scikit-rf/scikit-rf, BSD-3-Clause) inspired the
+RF network conventions and is used as a numerical validation oracle and timing
+baseline in benchmark/ (revision 6905f71971bddc4a28978b273cbdae44ebc6fbdb).
+The reference checkout in upstream/ is excluded from package source.
 
-Reference project: https://github.com/scikit-rf/scikit-rf
-Reference revision: 6905f71971bddc4a28978b273cbdae44ebc6fbdb
-The reference checkout is in upstream/scikit-rf (excluded from package source).
-
-The scattering conversion equations and two-port Redheffer cascade formulas
-follow scikit-rf's BSD-licensed network.py and the references cited there:
-Kurokawa (1965), Marks and Williams (1992), and Redheffer (1959).
-Copyright notices and redistribution conditions are retained in LICENSE.
+scikit-rf's copyright notice and licence conditions are retained in LICENSE.
 
 Superconducting nanowire reference reviewed:
 https://github.com/qnngroup/snspd-spice

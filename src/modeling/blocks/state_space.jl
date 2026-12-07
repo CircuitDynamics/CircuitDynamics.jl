@@ -368,6 +368,7 @@ end
 const _StateSpaceDevice = TerminalDevice{N,S,L,P,<:_StateSpaceKernel} where {N,S,L,P}
 
 _is_linear_device(::_StateSpaceDevice) = true
+_device_state_row(::_StateSpaceDevice, st) = :voltage   # volt-scaled realization states
 _linear_device_stamps(m::_StateSpaceDevice) = (; dq=m.kernel.dq, df=m.kernel.df)
 
 @inline function _terminal_values(m::TerminalDevice{N,S,L,P,<:_StateSpaceKernel},

@@ -17,3 +17,16 @@ function NonlinearCapacitor(; capacitance=1e-12, cubic=0.0, conductance=0.0)
     return compile_current_charge(_capacitor_current_charge(; capacitance, cubic, conductance))
 end
 _catalog_nonlinear_capacitor(p) = NonlinearCapacitor(capacitance=p["capacitance"],cubic=p["cubic"])
+
+# Catalog declaration (generates the TOML catalog entry; see `write_model_catalog`).
+_declare_catalog!(_catalog_nonlinear_capacitor, :main, "nonlinear_capacitor";
+    id="nonlinear.capacitor", version=1,
+    description="Positive differential nonlinear charge branch",
+    capabilities=["dc", "ac", "td", "hb"],
+    validity="q=C*v+alpha*v^3/3 with C>0 and alpha>=0; no hysteresis or events.",
+    energy="lossless", noise="unsupported",
+    parameters=[
+        (name="capacitance", unit="farad", default=1.0e-12, lower=0, strict_lower=true),
+        (name="cubic", unit="farad_per_volt_squared", default=0.0, lower=0)],
+    ports=[
+        (name="branch", positive="p", negative="n")])

@@ -103,6 +103,10 @@ struct ModelDefinition
         new(label, v, String(description), copy(params), copy(pairs), caps,
             String(validity), energy, noise, permitted, factory, terms, required)
     end
+    # Owned copy of an already validated definition (snapshots, assembly copies).
+    ModelDefinition(::Val{:snapshot}, d::ModelDefinition) = new(d.id, d.version, d.description,
+        copy(d.parameters), copy(d.ports), copy(d.capabilities), d.validity, d.energy, d.noise,
+        d.reducible, d.factory, copy(d.terminals), d.required_terminals)
 end
 
 """Explicit definitions keyed by `(id, version)` and the shared meta-component library."""
@@ -118,3 +122,48 @@ ModelRegistry() = ModelRegistry(1, Dict{Tuple{String,Int},ModelDefinition}(), Co
 Sorted `(id, version)` keys of every model definition in a `ModelRegistry`.
 """
 model_ids(registry::ModelRegistry) = sort!(collect(keys(registry.definitions)))
+
+# ---------------------------------------------------------------------------
+# Built-in catalog declarations. Every shipped model declares its catalog entry
+# next to its physics (`_declare_catalog!` in models/*); `load_model_catalog()`
+# builds the registry from these declarations and `write_model_catalog`
+# generates the checked-in `models/catalog.toml` and
+# `models/semiconductor/catalog.toml` from them (a test keeps them in sync).
+
+struct _CatalogDeclaration
+    catalog::Symbol                      # :main or :semiconductor
+    definition::String                   # trusted factory key (TOML `definition`)
+    factory::Function
+    fields::Vector{Pair{String,Any}}     # TOML entry fields in written order
+end
+
+const _CATALOG_DECLARATIONS = _CatalogDeclaration[]
+const _BUILTIN_FACTORIES = Dict{String,Function}()
+const _BUILTIN_NONLINEAR_FACTORIES = Dict{String,Function}()
+const _BUILTIN_DEVICE_FACTORIES = Dict{String,Function}()
+
+_catalog_value(x::NamedTuple) = Dict{String,Any}(string(k) => _catalog_value(v) for (k, v) in pairs(x))
+_catalog_value(x::AbstractVector) = Any[_catalog_value(v) for v in x]
+_catalog_value(x) = x
+
+"""
+    _declare_catalog!(factory, catalog, definition; id, version, description, ...)
+
+Declare one shipped catalog model: `factory(parameters::Dict)` realizes it and
+the keywords are its catalog entry (TOML schema field names and values, in
+written order; parameter/port/terminal tables as named tuples).
+"""
+function _declare_catalog!(factory::Function, catalog::Symbol, definition::AbstractString; fields...)
+    catalog in (:main, :semiconductor) || throw(ArgumentError("unknown built-in catalog $catalog"))
+    key = String(definition)
+    haskey(_BUILTIN_FACTORIES, key) && throw(ArgumentError("duplicate built-in definition $key"))
+    entry = Pair{String,Any}[string(k) => _catalog_value(v) for (k, v) in pairs(fields)]
+    insert!(entry, 4, "definition" => key)
+    d = _CatalogDeclaration(catalog, key, factory, entry)
+    push!(_CATALOG_DECLARATIONS, d)
+    _BUILTIN_FACTORIES[key] = factory
+    id = String(Dict(entry)["id"])
+    startswith(id, "nonlinear.") && (_BUILTIN_NONLINEAR_FACTORIES[key] = factory)
+    catalog == :semiconductor && (_BUILTIN_DEVICE_FACTORIES[key] = factory)
+    return d
+end

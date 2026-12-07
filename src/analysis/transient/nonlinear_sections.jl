@@ -1,6 +1,16 @@
 export SectionReductionOptions, SectionReductionError, SectionTransientResult
 export train_reduced_section, validate_section_reduction
 
+"""
+    SectionReductionError(reason, error, tolerance, message)
+
+A section reduction or its validation did not meet the requested tolerance:
+`reason` is `:pod` (POD truncation above `pod_rtol` at `max_order`),
+`:sampling` (empirical cubature could not reach `sampling_rtol` within
+`max_samples`) or `:waveform` (`validate_section_reduction(...;
+throw_on_failure=true)` exceeded its tolerance); `error` and `tolerance` are
+the measured value and the limit. Nothing unvalidated is returned.
+"""
 struct SectionReductionError <: Exception
     reason::Symbol
     error::Float64
@@ -28,6 +38,17 @@ struct SectionReductionOptions
     end
 end
 
+"""
+Result of `solve_transient` on an `LCSection`, `ReducedLCSection` or section
+chain: `outputs` are the junction (port) voltages, one row per junction
+(two for a single section, `section_count + 1` for a chain), by sample `time`;
+`flux` and `voltage` hold the model's internal flux/voltage coordinates when
+`save_state=true` (empty otherwise); `stored_energy` and `energy_balance` use
+the model's own Hamiltonian (driven/damped balance, not a proof of reduced
+energy accuracy); `steps`, `refinements` (Newton-failure halvings) and
+`nonlinear_evaluations` (kinetic branch evaluations) are solver counters.
+`model` is the assembled chain that was integrated.
+"""
 struct SectionTransientResult
     model::LCSectionChain
     time::Vector{Float64}

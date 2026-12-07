@@ -11,9 +11,9 @@ export ThreadedEvaluator
 # must be thread-safe (pure functions of their local coordinates), which the
 # device contract (allocation-free, ForwardDiff-compatible) implies.
 #
-# Hook: phase 1/2 mirror `_nl_evaluate_group!` for `_DeviceGroup` (fields
-# `models[d].kernel`, `rows`, `mapptr`, `mapcol`, `mapval`, `stampptr`,
-# `stamp`, `storage`, helpers `_nl_local`, `_nl_kernel_outputs`). The first
+# Hook: phase 1/2 mirror `_nl_evaluate_group!` for `_TerminalGroup` (fields
+# `models`, `rows`, `cols`, `stamp`, `charged`, helpers `_nl_terminal_local`,
+# `_terminal_jacobian`, `_terminal_values`). The first
 # Jacobian evaluation runs both paths and compares them bitwise; any mismatch,
 # unknown group type or error in the threaded path permanently selects the
 # serial `evaluate!` (public contract only), so evaluator changes can cost
@@ -22,24 +22,24 @@ export ThreadedEvaluator
 # Devices per evaluator above which `:auto` threading is enabled.
 const _THREADED_MIN_DEVICES = 1024
 
-struct _ThreadedGroupBuffer{N,R,L}
-    q::Vector{SVector{R,Float64}}
-    f::Vector{SVector{R,Float64}}
-    dq::Vector{SMatrix{R,N,Float64,L}}
-    df::Vector{SMatrix{R,N,Float64,L}}
+struct _ThreadedGroupBuffer{L,LL}
+    q::Vector{SVector{L,Float64}}
+    f::Vector{SVector{L,Float64}}
+    dq::Vector{SMatrix{L,L,Float64,LL}}
+    df::Vector{SMatrix{L,L,Float64,LL}}
     failed::Vector{Int}          # first failing device per chunk (0 = none)
     errors::Vector{Any}          # its exception
     chunks::Vector{UnitRange{Int}}
 end
 
-function _ThreadedGroupBuffer(g::_DeviceGroup{M,N,R}, tasks::Int) where {M,N,R}
+function _ThreadedGroupBuffer(g::_TerminalGroup{M,L}, tasks::Int) where {M,L}
     nd = length(g.models)
     k = max(1, min(tasks, nd))
     bounds = round.(Int, range(0, nd; length=k+1))
     chunks = [bounds[i]+1:bounds[i+1] for i in 1:k]
-    return _ThreadedGroupBuffer{N,R,N*R}(Vector{SVector{R,Float64}}(undef, nd),
-        Vector{SVector{R,Float64}}(undef, nd), Vector{SMatrix{R,N,Float64,N*R}}(undef, nd),
-        Vector{SMatrix{R,N,Float64,N*R}}(undef, nd), zeros(Int, k), Vector{Any}(nothing, k), chunks)
+    return _ThreadedGroupBuffer{L,L*L}(Vector{SVector{L,Float64}}(undef, nd),
+        Vector{SVector{L,Float64}}(undef, nd), Vector{SMatrix{L,L,Float64,L*L}}(undef, nd),
+        Vector{SMatrix{L,L,Float64,L*L}}(undef, nd), zeros(Int, k), Vector{Any}(nothing, k), chunks)
 end
 
 """
@@ -54,25 +54,27 @@ serial evaluator would raise first). Falls back to the serial `evaluate!` when
 the device groups are not supported or the one-time bitwise self-check fails
 (`threaded_active(tev)` reports the state). Worth it from about
 $(_THREADED_MIN_DEVICES) devices; `solve_transient` enables it automatically
-above that size when Julia runs with several threads.
+above that size when Julia runs with several threads. Dual-scalar evaluators
+are unsupported and raise `ArgumentError`; use `NonlinearEvaluator(circuit, state)`
+for scalar-generic serial evaluation.
 """
-mutable struct ThreadedEvaluator{E<:NonlinearEvaluator,B<:Tuple}
+mutable struct ThreadedEvaluator{T,E<:NonlinearEvaluator}
     inner::E
-    q::Vector{Float64}
-    f::Vector{Float64}
-    dq::SparseMatrixCSC{Float64,Int}
-    df::SparseMatrixCSC{Float64,Int}
-    buffers::B
+    q::Vector{T}
+    f::Vector{T}
+    dq::SparseMatrixCSC{T,Int}
+    df::SparseMatrixCSC{T,Int}
+    buffers::Vector{Any}
     tasks::Int
     status::Int                  # 0 unverified, 1 threaded, -1 serial
 end
 
-# Only `_DeviceGroup`s of kernel-based models are threaded; any other group
-# type (e.g. N-terminal device groups) or an evaluator with active device
-# bypass (`ev.bypass`, whose per-call decisions the threaded path does not
-# replicate) selects the serial `evaluate!` for the whole evaluator.
+# Terminal-device groups (all devices, incl. branch models) are threaded; an
+# evaluator with active device bypass (`ev.bypass`, whose per-call decisions
+# the threaded path does not replicate) or event devices (mutable mode state)
+# selects the serial `evaluate!` for the whole evaluator.
 _threaded_group_supported(g) = false
-_threaded_group_supported(g::_DeviceGroup{M}) where {M} = hasfield(M, :kernel)
+_threaded_group_supported(g::_TerminalGroup) = !any(event_device, g.models)
 _threaded_group_devices(g) = hasproperty(g, :models) ? length(g.models) : 0
 _threaded_inactive(b) = b === nothing || b === false ||
     ((b isa Tuple || b isa AbstractArray) && all(_threaded_inactive, b))
@@ -80,9 +82,11 @@ _threaded_bypass_free(ev) = !hasfield(typeof(ev), :bypass) || _threaded_inactive
 
 function ThreadedEvaluator(ev::NonlinearEvaluator; tasks::Integer=Threads.nthreads())
     tasks >= 1 || throw(ArgumentError("tasks must be positive"))
-    supported = ev.dq isa SparseMatrixCSC && ev.df isa SparseMatrixCSC &&
+    _forward_scalar(eltype(ev.q)) &&
+        throw(ArgumentError("ThreadedEvaluator does not support Dual scalars; use NonlinearEvaluator(circuit, state)"))
+    supported = eltype(ev.q) == Float64 && ev.dq isa SparseMatrixCSC && ev.df isa SparseMatrixCSC &&
         all(_threaded_group_supported, ev.groups) && _threaded_bypass_free(ev)
-    buffers = supported ? map(g -> _ThreadedGroupBuffer(g, Int(tasks)), ev.groups) : ()
+    buffers = supported ? Any[_ThreadedGroupBuffer(g, Int(tasks)) for g in ev.groups] : Any[]
     return ThreadedEvaluator(ev, ev.q, ev.f, ev.dq, ev.df, buffers, Int(tasks), supported ? 0 : -1)
 end
 ThreadedEvaluator(c::CompiledNonlinearCircuit; kwargs...) = ThreadedEvaluator(NonlinearEvaluator(c); kwargs...)
@@ -99,19 +103,19 @@ combine_jacobian!(J::AbstractMatrix, tev::ThreadedEvaluator, alpha::Real, beta::
 limit_step!(tev::ThreadedEvaluator, x_trial::AbstractVector, x_old::AbstractVector) =
     limit_step!(tev.inner, x_trial, x_old)
 
-# Phase 1: kernels of devices `range` of group `g` into the buffers.
-function _threaded_kernels!(b::_ThreadedGroupBuffer{N,R}, g::_DeviceGroup{M,N,R},
-                            x::AbstractVector, chunk::Int) where {M,N,R}
+# Phase 1: kernels of the devices of one chunk of group `g` into the buffers.
+function _threaded_kernels!(b::_ThreadedGroupBuffer{L}, g::_TerminalGroup{M,L},
+                            x::AbstractVector, chunk::Int, jacobian::Bool) where {M,L}
     b.failed[chunk] = 0
     b.errors[chunk] = nothing
     @inbounds for d in b.chunks[chunk]
-        y = _nl_local(g, d, x)
+        y = _nl_terminal_local(g, d, x)
         try
-            lq, lf, ldq, ldf = _nl_kernel_outputs(g.models[d].kernel(y), Val(N), Val(R), y)
-            b.q[d] = SVector{R,Float64}(lq)
-            b.f[d] = SVector{R,Float64}(lf)
-            b.dq[d] = SMatrix{R,N,Float64}(ldq)
-            b.df[d] = SMatrix{R,N,Float64}(ldf)
+            if jacobian
+                b.q[d], b.f[d], b.dq[d], b.df[d] = _terminal_jacobian(g.models[d], y)
+            else
+                b.q[d], b.f[d] = _terminal_values(g.models[d], y)
+            end
         catch e
             b.failed[chunk] = d
             b.errors[chunk] = e
@@ -121,68 +125,52 @@ function _threaded_kernels!(b::_ThreadedGroupBuffer{N,R}, g::_DeviceGroup{M,N,R}
     return nothing
 end
 
-@inline _threaded_phase1!(::Tuple{}, ::Tuple{}, x, chunk) = nothing
-@inline function _threaded_phase1!(bufs::Tuple, groups::Tuple, x, chunk)
-    b = first(bufs)
-    chunk <= length(b.chunks) && _threaded_kernels!(b, first(groups), x, chunk)
-    _threaded_phase1!(Base.tail(bufs), Base.tail(groups), x, chunk)
+# Per-group function barriers (groups are type-erased, see NonlinearEvaluator).
+function _threaded_phase1!(bufs::Vector{Any}, groups::Vector{Any}, x, chunk, jacobian)
+    for k in eachindex(bufs)
+        _threaded_phase1_group!(bufs[k], groups[k], x, chunk, jacobian)
+    end
 end
+_threaded_phase1_group!(b, g, x, chunk, jacobian) =
+    chunk <= length(b.chunks) && _threaded_kernels!(b, g, x, chunk, jacobian)
 
 # Phase 2: serial stamping in device order (same arithmetic as
-# `_nl_evaluate_group!`), split by target array: `q`/`f` (with the storage
-# check and the first recorded kernel error, i.e. the serial evaluator's first
-# error) and the Jacobian nonzeros. The two touch disjoint arrays in the
-# serial order, so they may run concurrently without changing any sum.
-function _threaded_stamp_qf!(ev::NonlinearEvaluator, b::_ThreadedGroupBuffer{N,R},
-                             g::_DeviceGroup{M,N,R}) where {M,N,R}
+# `_nl_evaluate_group!`), split by target array: `q`/`f` (raising the first
+# recorded kernel error, i.e. the serial evaluator's first error) and the
+# Jacobian nonzeros. The two touch disjoint arrays in the serial order, so they
+# may run concurrently without changing any sum.
+function _threaded_stamp_qf!(ev::NonlinearEvaluator, b::_ThreadedGroupBuffer{L},
+                             g::_TerminalGroup{M,L}) where {M,L}
     q, f = ev.q, ev.f
     for c in eachindex(b.chunks)
         last_ok = b.failed[c] == 0 ? last(b.chunks[c]) : b.failed[c] - 1
         @inbounds for d in first(b.chunks[c]):last_ok
-            lq, lf, ldq = b.q[d], b.f[d], b.dq[d]
-            rb = (d-1)*R
-            for i in 1:R
-                row = g.rows[rb+i]
-                q[row] += lq[i]
+            lq, lf = b.q[d], b.f[d]
+            charged = g.charged[d]
+            for p in g.rptr[d]:g.rptr[d+1]-1
+                i, row = g.rk[p], g.rr[p]
+                charged && (q[row] += lq[i])
                 f[row] += lf[i]
             end
-            base = (d-1)*N
-            for j in 1:N
-                if !g.storage[base+j]
-                    for i in 1:R
-                        iszero(ldq[i, j]) ||
-                            throw(ArgumentError("q depends on an undeclared storage coordinate"))
-                    end
-                end
-            end
         end
+        ev.device_evaluations += last_ok-first(b.chunks[c])+1
         b.failed[c] == 0 || throw(b.errors[c])
     end
     return nothing
 end
 
-function _threaded_stamp_jacobian!(ev::NonlinearEvaluator, b::_ThreadedGroupBuffer{N,R},
-                                   g::_DeviceGroup{M,N,R}) where {M,N,R}
+function _threaded_stamp_jacobian!(ev::NonlinearEvaluator, b::_ThreadedGroupBuffer{L},
+                                   g::_TerminalGroup{M,L}) where {M,L}
     dqv, dfv = nonzeros(ev.dq), nonzeros(ev.df)
     for c in eachindex(b.chunks)
         last_ok = b.failed[c] == 0 ? last(b.chunks[c]) : b.failed[c] - 1
         @inbounds for d in first(b.chunks[c]):last_ok
             ldq, ldf = b.dq[d], b.df[d]
-            base = (d-1)*N
-            e0 = g.mapptr[base+1]
-            ne = g.mapptr[base+N+1]-e0
-            sb = g.stampptr[d]
-            for j in 1:N
-                stored = g.storage[base+j]
-                for e in g.mapptr[base+j]:g.mapptr[base+j+1]-1
-                    val = g.mapval[e]
-                    off = sb+(e-e0)
-                    for i in 1:R
-                        k = g.stamp[off+(i-1)*ne]
-                        dfv[k] += ldf[i, j]*val
-                        stored && (dqv[k] += ldq[i, j]*val)
-                    end
-                end
+            charged = g.charged[d]
+            for p in g.sptr[d]:g.sptr[d+1]-1
+                k, s = g.sk[p], g.ss[p]
+                dfv[s] += ldf[k]
+                charged && (dqv[s] += ldq[k])
             end
         end
         b.failed[c] == 0 || return nothing
@@ -190,16 +178,16 @@ function _threaded_stamp_jacobian!(ev::NonlinearEvaluator, b::_ThreadedGroupBuff
     return nothing
 end
 
-@inline _threaded_phase2_qf!(ev, ::Tuple{}, ::Tuple{}) = nothing
-@inline function _threaded_phase2_qf!(ev, bufs::Tuple, groups::Tuple)
-    _threaded_stamp_qf!(ev, first(bufs), first(groups))
-    _threaded_phase2_qf!(ev, Base.tail(bufs), Base.tail(groups))
+function _threaded_phase2_qf!(ev, bufs::Vector{Any}, groups::Vector{Any})
+    for k in eachindex(bufs)
+        _threaded_stamp_qf!(ev, bufs[k], groups[k])
+    end
 end
-@inline _threaded_phase2_jacobian!(ev, ::Tuple{}, ::Tuple{}) = nothing
-@inline function _threaded_phase2_jacobian!(ev, bufs::Tuple, groups::Tuple)
-    _threaded_stamp_jacobian!(ev, first(bufs), first(groups))
-    any(!iszero, first(bufs).failed) && return nothing
-    _threaded_phase2_jacobian!(ev, Base.tail(bufs), Base.tail(groups))
+function _threaded_phase2_jacobian!(ev, bufs::Vector{Any}, groups::Vector{Any})
+    for k in eachindex(bufs)
+        _threaded_stamp_jacobian!(ev, bufs[k], groups[k])
+        any(!iszero, bufs[k].failed) && return nothing
+    end
 end
 
 function _threaded_values!(ev, bufs, groups, x)
@@ -218,10 +206,10 @@ function _threaded_evaluate!(tev::ThreadedEvaluator, x::AbstractVector, jacobian
     bufs, groups = tev.buffers, ev.groups
     nchunks = maximum(b -> length(b.chunks), bufs; init=0)
     if nchunks <= 1
-        _threaded_phase1!(bufs, groups, x, 1)
+        _threaded_phase1!(bufs, groups, x, 1, jacobian)
     else
         @sync for chunk in 1:nchunks
-            Threads.@spawn _threaded_phase1!(bufs, groups, x, chunk)
+            Threads.@spawn _threaded_phase1!(bufs, groups, x, chunk, jacobian)
         end
     end
     if jacobian && tev.tasks > 1
@@ -255,8 +243,10 @@ function _threaded_verify!(tev::ThreadedEvaluator, x::AbstractVector)
         nothing
     end
     count = ev.evaluations
+    devices = ev.device_evaluations
     evaluate!(ev, x; jacobian=true)      # serial result stands (or its error propagates)
     ev.evaluations = count
+    ev.device_evaluations = devices
     tev.status = threaded !== nothing && threaded[1] == ev.q && threaded[2] == ev.f &&
         threaded[3] == nonzeros(ev.dq) && threaded[4] == nonzeros(ev.df) ? 1 : -1
     return tev
@@ -268,6 +258,8 @@ end
 Threaded `evaluate!` (bitwise identical to the serial evaluator).
 """
 function evaluate!(tev::ThreadedEvaluator, x::AbstractVector; jacobian::Bool=true)
+    promote_type(eltype(tev.q), eltype(x)) == eltype(tev.q) ||
+        throw(ArgumentError("state scalar type requires NonlinearEvaluator(circuit, state)"))
     if tev.status == 1
         _threaded_evaluate!(tev, x, jacobian)
     elseif tev.status == 0 && jacobian

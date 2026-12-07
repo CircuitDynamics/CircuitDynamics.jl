@@ -34,6 +34,9 @@ stamps of `compile_netlist`. Netlists with other element kinds fall back to
 """
 function _nl_primitive(netlist::Netlist)
     elements = netlist.elements
+    any(e -> e.value isa ForwardDiff.Dual || e.dc isa ForwardDiff.Dual, elements) &&
+        throw(ArgumentError("nonlinear compilation of differentiable primitive parameters is unsupported; " *
+            "use TerminalDevice parameters or evaluate dual states on a fixed compiled circuit"))
     if !all(e -> e.kind in (:R, :L, :C, :V, :I), elements)
         primitive = compile_netlist(netlist)
         return (; nodes=copy(primitive.nodes), branches=copy(primitive.branches),
@@ -118,31 +121,6 @@ function _nl_scatter(pattern::SparseMatrixCSC, A::SparseMatrixCSC)
     return values
 end
 
-function _nl_device_group(models::Vector{M}, ::Val{N}, ::Val{R}, ids, blocks,
-                          pattern) where {M,N,R}
-    rows, mapptr, mapcol, mapval = Int[], Int[1], Int[], Float64[]
-    stampptr, stamp, storage = Int[], Int[], Bool[]
-    for id in ids
-        b = blocks[id]
-        model = b.instance.implementation
-        append!(rows, b.rows)
-        first_entry = length(mapcol)+1
-        mt = parent(b.map)
-        for j in 1:N
-            for k in nzrange(mt, j)
-                push!(mapcol, rowvals(mt)[k]); push!(mapval, nonzeros(mt)[k])
-            end
-            push!(mapptr, length(mapcol)+1)
-            push!(storage, j in model.storage_indices)
-        end
-        push!(stampptr, length(stamp)+1)
-        for row in b.rows, e in first_entry:length(mapcol)
-            push!(stamp, _nl_nzindex(pattern, row, mapcol[e]))
-        end
-    end
-    return _DeviceGroup{M,N,R}(models, collect(Int, ids), rows, mapptr, mapcol, mapval,
-        stampptr, stamp, storage)
-end
 
 """
 Compile the fixed union Jacobian pattern (E, K, every non-affine device
@@ -158,12 +136,25 @@ function _nl_terminal_group(models::Vector{M}, ::Val{L}, ids, devices, pattern) 
             r, c = b.rows[i], b.cols[j]
             push!(stamp, r == 0 || c == 0 ? 0 : _nl_nzindex(pattern, r, c))
         end
-        push!(charged, size(b.instance.implementation.storage, 1) > 0)
+        push!(charged, _nl_evaluated_charges(b.instance.implementation))
     end
-    return _TerminalGroup{M,L}(models, collect(Int, ids), rows, cols, stamp, charged)
+    sptr, sk, ss, rptr, rk, rr = [1], Int[], Int[], [1], Int[], Int[]
+    for d in eachindex(ids)
+        for k in 1:L*L
+            s = stamp[(d-1)*L*L+k]
+            s == 0 || (push!(sk, k); push!(ss, s))
+        end
+        push!(sptr, length(sk)+1)
+        for i in 1:L
+            r = rows[(d-1)*L+i]
+            r == 0 || (push!(rk, i); push!(rr, r))
+        end
+        push!(rptr, length(rk)+1)
+    end
+    return _TerminalGroup{M,L}(models, collect(Int, ids), rows, cols, stamp, charged, sptr, sk, ss, rptr, rk, rr)
 end
 
-function _nl_assembly(K, E, blocks, n, index_check, devices=_TerminalBlock[])
+function _nl_assembly(K, E, n, index_check, devices=_TerminalBlock[])
     PI, PJ = Int[], Int[]
     for A in (E, K), j in 1:n, k in nzrange(A, j)
         push!(PI, rowvals(A)[k]); push!(PJ, j)
@@ -172,7 +163,7 @@ function _nl_assembly(K, E, blocks, n, index_check, devices=_TerminalBlock[])
     torder = Any[]
     tmembers = Dict{Any,Vector{Int}}()
     for (id, b) in enumerate(devices)
-        # Linear blocks live in the constant E/K (already in the pattern).
+        # Linear devices live in the constant E/K (already in the pattern).
         _is_linear_device(b.instance.implementation) && continue
         for r in b.rows, c in b.cols
             r == 0 || c == 0 || (push!(PI, r); push!(PJ, c))
@@ -181,36 +172,24 @@ function _nl_assembly(K, E, blocks, n, index_check, devices=_TerminalBlock[])
         haskey(tmembers, key) || (push!(torder, key); tmembers[key] = Int[])
         push!(tmembers[key], id)
     end
-    order = Any[]
-    members = Dict{Any,Vector{Int}}()
-    for (id, b) in enumerate(blocks)
-        model = b.instance.implementation
-        _is_affine_current_charge(model) && continue
-        cols = unique(rowvals(parent(b.map)))
-        for row in b.rows, col in cols
-            push!(PI, row); push!(PJ, col)
-        end
-        key = (typeof(model), length(model.coordinates), length(model.rows))
-        haskey(members, key) || (push!(order, key); members[key] = Int[])
-        push!(members[key], id)
-    end
     pattern = sparse(PI, PJ, zeros(length(PI)), n, n)
-    groups = map(order) do key
-        ids = members[key]
-        M = key[1]
-        models = M[blocks[id].instance.implementation for id in ids]
-        _nl_device_group(models, Val(key[2]), Val(key[3]), ids, blocks, pattern)
-    end
     tgroups = map(torder) do M
         ids = tmembers[M]
         models = M[devices[id].instance.implementation for id in ids]
         _nl_terminal_group(models, Val(length(devices[first(ids)].cols)), ids, devices, pattern)
     end
-    limiting = any(g -> any(m -> m.limit_kernel !== nothing, g.models), groups) ||
-        any(g -> any(m -> m.limiter !== nothing, g.models), tgroups)
+    limiting = any(g -> any(m -> m.limiter !== nothing, g.models), tgroups)
+    scalar = Float64
+    for g in tgroups, m in g.models
+        scalar = _terminal_scalar_type(m, scalar)
+    end
     return _NonlinearAssembly(pattern, _nl_scatter(pattern, E), _nl_scatter(pattern, K),
-        (groups..., tgroups...), limiting, index_check)
+        Any[tgroups...], limiting, index_check, scalar)
 end
+
+# Whether a device's charges are evaluated per iteration (stored and not folded).
+_nl_evaluated_charges(m::TerminalDevice) = size(m.storage, 1) > 0 && !_fold_charges(_linear_device_stamps(m))
+_nl_evaluated_charges(m) = false
 
 """
 Algebraic rows whose index-1 property is state dependent. A left-null vector of
@@ -227,8 +206,7 @@ function _nl_index_rows(algebraic, dq0, blocks, n, devices=_TerminalBlock[])
         _is_affine_current_charge(model) || isempty(model.storage_indices) || (devicerow[b.rows] .= true)
     end
     for b in devices
-        size(b.instance.implementation.storage, 1) > 0 || continue
-        _is_linear_device(b.instance.implementation) && continue
+        _nl_evaluated_charges(b.instance.implementation) || continue
         for r in b.rows
             r == 0 || (devicerow[r] = true)
         end
@@ -289,21 +267,30 @@ actual R/L/C/V/I netlist. Linear RF wave blocks, events and input-storage mixing
 are rejected; no artificial grounding or replacement sources are inserted.
 Assembly is sparse throughout (`O(nnz log nnz)` plus the storage split).
 """
-function compile_nonlinear(assembly::ModelAssembly)
-    instances = [_copy_model_instance(m) for m in assembly.instances]
-    any(m->m.implementation isa RealMultiport,instances) &&
-        throw(ArgumentError("nonlinear/linear RF wave mixing is unsupported; use explicit RLC constraints"))
+compile_nonlinear(assembly::ModelAssembly) = _compile_nonlinear(assembly, false)
+
+# `native_multiports=true` (linear model assemblies, `compile_models`) lowers
+# RealMultiport instances directly in their own power-wave coordinates (port
+# currents `i:<instance>.<port>`, states `<instance>.<state>`); otherwise they
+# become admittance-form LinearStateSpaceBlocks (device evaluation path).
+function _compile_nonlinear(assembly::ModelAssembly, native_multiports::Bool)
+    # RF catalog multiports (power-wave state space) are lowered through their
+    # exact admittance-form LinearStateSpaceBlock (TODO/17 step 3).
+    instances = [m.implementation isa RealMultiport && !native_multiports ? state_space_instance(m) :
+        _copy_model_instance(m) for m in assembly.instances]
     base = assembly.base
     elements = base === nothing ? NetlistElement[] : copy(base.elements)
     ports = base === nothing ? NetlistPort[] : copy(base.ports)
     meta = filter(m->m.implementation isa MetaComponent,instances)
     if !isempty(meta)
-        append!(elements,flatten_netlist(HierarchicalNetlist(_meta_model_instance.(meta);
+        fast = _flatten_meta_fast(meta)
+        append!(elements, fast !== nothing ? fast : flatten_netlist(HierarchicalNetlist(_meta_model_instance.(meta);
             components=assembly.registry.components)).elements)
     end
     allunique(getfield.(elements,:name)) || throw(ArgumentError("duplicate assembled element names"))
     models = filter(m->m.implementation isa BranchConstitutive,instances)
     terminal = filter(m->m.implementation isa TerminalDevice,instances)
+    rf = filter(m->m.implementation isa RealMultiport,instances)
     _nl_time_source!(elements, terminal)
     primitive = isempty(elements) ? nothing : _nl_primitive(Netlist(elements;ports))
     nodes = primitive === nothing ? String[] : copy(primitive.nodes)
@@ -316,10 +303,18 @@ function compile_nonlinear(assembly::ModelAssembly)
         node == "0" || _is_branch_sense(node) || haskey(index, node) ||
             (push!(nodes,node); index[node] = length(nodes))
     end
+    for m in rf, p in m.ports, node in (p.positive,p.negative)
+        node == "0" || haskey(index, node) || (push!(nodes,node); index[node] = length(nodes))
+    end
+    linear_blocks = Any[_linear_blocks(assembly.linear_blocks)...]
+    for b in linear_blocks, pair in b.terminals, node in pair
+        node == "0" || haskey(index, node) || (push!(nodes,node); index[node] = length(nodes))
+    end
     nn,nb = length(nodes),length(branches)
     branch_index = Dict{String,Int}(b => k for (k, b) in enumerate(branches))
     n = nn+nb+sum(length(m.implementation.coordinates)-1 for m in models;init=0)+
-        sum(length(m.implementation.states) for m in terminal;init=0)
+        sum(length(m.implementation.states) for m in terminal;init=0)+
+        sum(length(m.ports)+size(m.implementation.A, 1) for m in rf;init=0)
     n>0 || throw(ArgumentError("empty nonlinear assembly"))
     K, E = _NLTriplets(), _NLTriplets()
     sources = Dict{String,Vector{Float64}}()
@@ -359,6 +354,7 @@ function compile_nonlinear(assembly::ModelAssembly)
         end
     end
     DQ = _NLTriplets()
+    adapted = _TerminalBlock[]
     next = nn+nb
     for instance in models
         m,p = instance.implementation,only(instance.ports)
@@ -377,11 +373,20 @@ function compile_nonlinear(assembly::ModelAssembly)
         end
         map = _nl_block_map(M, ncoord, n)
         push!(blocks,_ConstitutiveBlock(instance,map,rows,current))
+        # Evaluated by the shared terminal-device groups: coordinates
+        # [v(p), v(n), i, z...], only the branch rows (the KCL coupling ±i is
+        # the constant K stamp above).
+        if !_is_affine_current_charge(m)
+            adapter = ModelInstance(instance.name, instance.definition, instance.parameters,
+                instance.ports, _constitutive_device(m), instance.reservoir, instance.reduce, String[])
+            push!(adapted, _TerminalBlock(adapter, vcat([0, 0], rows),
+                vcat([_nl_node_index(index, p.positive), _nl_node_index(index, p.negative)], rows), rows))
+        end
         local_dq, local_df = if _is_affine_current_charge(m)
             _current_charge_affine_matrices(m)
         else
             v = constitutive_values(m, zeros(ncoord))
-            v.dq, nothing
+            Float64.(_dvalue.(v.dq)), nothing
         end
         for (c, j, s) in zip(M.I, M.J, M.V), (a, row) in enumerate(rows)
             dqv = local_dq[a, c]*s
@@ -407,76 +412,20 @@ function compile_nonlinear(assembly::ModelAssembly)
         end
         next += length(rows)
     end
+    multiports, next = _nl_lower_multiports!(rf, index, n, next, K, E, S, names, quantities, units,
+        rownames, rowquantities, rowunits, qnames, qunits, storage_names, storage_units)
     devices = _TerminalBlock[]
     U = _NLTriplets()
     ucol = 0
     sensed = nothing
     for instance in terminal
-        m = instance.implementation
-        NT, NS = length(m.terminals), length(m.states)
-        states = collect(next .+ (1:NS))
-        any(_is_branch_sense, instance.terminals) && sensed === nothing &&
-            (sensed = Dict{String,Int}(name => k for (k, name) in enumerate(names)))
-        terminal_cols = [_is_branch_sense(node) ? _nl_sensed_branch(sensed, node, instance.name) :
-            _nl_node_index(index, node) for node in instance.terminals]
-        cols = vcat(terminal_cols, states)
-        # Sensed branch currents are read-only coordinates (no KCL row).
-        rows = vcat([_is_branch_sense(node) ? 0 : c for (node, c) in zip(instance.terminals, terminal_cols)], states)
-        push!(devices, _TerminalBlock(instance, rows, cols, states))
-        linear = _linear_device_stamps(m)
-        for (k, st) in enumerate(m.states)
-            push!(names, "$(instance.name).$(st.name)")
-            push!(quantities, st.quantity); push!(units, st.unit)
-            push!(rownames, "$(instance.name).$(st.name)")
-            # State rows of linear blocks are normalized like their (volt-scaled) states.
-            rq = linear !== nothing ? :voltage : st.quantity == :voltage ? :current : :voltage
-            push!(rowquantities, rq); push!(rowunits, rq == :current ? :ampere : :volt)
-            push!(qnames, "$(instance.name).$(st.name)")
-            push!(qunits, rq == :current ? :coulomb : :weber)
+        if any(_is_branch_sense, instance.terminals) && sensed === nothing
+            sensed = Dict{String,Int}(name => k for (k, name) in enumerate(names))
         end
-        if linear !== nothing
-            for (A, T) in ((linear.dq, E), (linear.df, K)), j in axes(A, 2), k in nzrange(A, j)
-                r, c = rows[rowvals(A)[k]], cols[j]
-                v = nonzeros(A)[k]
-                r == 0 || c == 0 || iszero(v) || _nl_push!(T, r, c, v)
-            end
-        end
-        # Declared storage coordinates mapped onto the global unknowns (rows that
-        # vanish because their terminals share a node or ground are omitted).
-        for k in axes(m.storage, 1)
-            entries = Dict{Int,Float64}()
-            for j in eachindex(cols)
-                c, v = cols[j], m.storage[k, j]
-                c == 0 || iszero(v) || (entries[c] = get(entries, c, 0.0)+v)
-            end
-            filter!(e -> !iszero(e.second), entries)
-            isempty(entries) && continue
-            row = length(storage_names)+1
-            for (c, v) in entries
-                _nl_push!(S, row, c, v)
-            end
-            push!(storage_names, "$(instance.name).$(m.storage_labels[k])")
-            push!(storage_units, m.storage_units[k])
-        end
-        if linear === nothing && size(m.storage, 1) > 0
-            L = NT+NS
-            y0 = SVector{L,Float64}(ntuple(_ -> 0.0, L))
-            dq = _terminal_jacobian(m, y0)[3]
-            all(isfinite, dq) || throw(DomainError(y0, "device $(instance.name) has a nonfinite charge Jacobian at zero"))
-            for j in 1:L, i in 1:L
-                r, c = rows[i], cols[j]
-                r == 0 || c == 0 || iszero(dq[i, j]) || _nl_push!(DQ, r, c, dq[i, j])
-            end
-            # Sampled charge-Jacobian range (for the dynamic/algebraic split).
-            for k in axes(m.charge_range, 2)
-                ucol += 1
-                for i in 1:L
-                    v = m.charge_range[i, k]
-                    rows[i] == 0 || iszero(v) || _nl_push!(U, rows[i], ucol, v)
-                end
-            end
-        end
-        next += NS
+        ucol = _nl_lower_terminal!(devices, instance, instance.implementation, next, index, sensed,
+            names, quantities, units, rownames, rowquantities, rowunits, qnames, qunits,
+            K, E, S, DQ, U, ucol, storage_names, storage_units)
+        next += length(instance.implementation.states)
     end
     Ks, Es = _nl_sparse(K, n, n), _nl_sparse(E, n, n)
     all(isfinite,nonzeros(Ks)) && all(isfinite,nonzeros(Es)) ||
@@ -496,8 +445,165 @@ function compile_nonlinear(assembly::ModelAssembly)
         nodes,branches,Ks,Es,sources,instances,blocks,names,quantities,units,
         rownames,rowquantities,rowunits,qnames,qunits,Ss,storage_names,storage_units,
         _nl_scale.(rowunits),_nl_scale.(units),Q,D,A,
-        _nl_assembly(Ks,Es,blocks,n,index_check,devices),devices)
+        _nl_assembly(Ks,Es,n,index_check,vcat(adapted,devices)),devices,
+        _nl_capabilities(instances; frequency_blocks=!isempty(linear_blocks)),multiports,linear_blocks)
 end
+
+# Linear power-wave multiports (`RealMultiport`, `E ż = A z + B a`, `b = C z + D a`,
+# `a = (v + R i)/2√R`, `b = (v - R i)/2√R`) stamped as constant MNA rows: port
+# currents (into the block) and states become unknowns; wave constraints are kept
+# even when `I ± D` is singular (exact thrus).
+function _nl_lower_multiports!(rf, index, n, next, K, E, S, names, quantities, units,
+                               rownames, rowquantities, rowunits, qnames, qunits,
+                               storage_names, storage_units)
+    blocks = _ModelBlock[]
+    first_port = next
+    first_state = next + sum(length(m.ports) for m in rf; init=0)
+    nextport, nextstate = first_port, first_state
+    for instance in rf
+        model = instance.implementation
+        p, ns = length(instance.ports), size(model.A, 1)
+        currents, states = collect(nextport .+ (1:p)), collect(nextstate .+ (1:ns))
+        nextport += p; nextstate += ns
+        incidence = zeros(p, n)
+        for (k, port) in enumerate(instance.ports)
+            for (i, s) in _nl_incidence_entries(index, port.positive, port.negative)
+                i == 0 && continue
+                incidence[k, i] += s
+                _nl_push!(K, i, currents[k], s)
+            end
+        end
+        scale = 1 ./ (2 .* sqrt.(model.references))
+        incoming = scale .* incidence
+        outgoing = copy(incoming)
+        for k in 1:p
+            incoming[k, currents[k]] += sqrt(model.references[k])/2
+            outgoing[k, currents[k]] -= sqrt(model.references[k])/2
+        end
+        W = outgoing - model.D*incoming
+        V = model.B*incoming
+        for j in 1:n, k in 1:p
+            iszero(W[k, j]) || _nl_push!(K, currents[k], j, W[k, j])
+        end
+        for j in 1:ns, k in 1:p
+            iszero(model.C[k, j]) || _nl_push!(K, currents[k], states[j], -model.C[k, j])
+        end
+        for j in 1:n, i in 1:ns
+            iszero(V[i, j]) || _nl_push!(K, states[i], j, -V[i, j])
+        end
+        for j in 1:ns, i in 1:ns
+            iszero(model.A[i, j]) || _nl_push!(K, states[i], states[j], -model.A[i, j])
+            iszero(model.E[i, j]) || _nl_push!(E, states[i], states[j], model.E[i, j])
+        end
+        push!(blocks, _ModelBlock(instance, currents, states, incoming, outgoing))
+    end
+    for b in blocks, port in b.instance.ports
+        label = "$(b.instance.name).$(port.name)"
+        push!(names, "i:" * label); push!(quantities, :current); push!(units, :ampere)
+        push!(rownames, label); push!(rowquantities, :wave); push!(rowunits, :sqrt_watt)
+        push!(qnames, label); push!(qunits, :sqrt_watt)
+    end
+    for b in blocks
+        m = b.instance.implementation
+        for (j, state) in enumerate(m.state_names)
+            label = "$(b.instance.name).$state"
+            push!(names, label); push!(quantities, :wave); push!(units, m.state_units[j])
+            push!(rownames, label); push!(rowquantities, :wave); push!(rowunits, m.state_units[j])
+            push!(qnames, label); push!(qunits, m.state_units[j])
+            _nl_push!(S, length(storage_names)+1, b.states[j], 1.0)
+            push!(storage_names, label); push!(storage_units, m.state_units[j])
+        end
+    end
+    return blocks, nextstate
+end
+# One N-terminal device instance lowered into the assembled MNA (function
+# barrier: specialized on the concrete device type).
+function _nl_lower_terminal!(devices, instance, m::TerminalDevice, next, index, sensed,
+        names, quantities, units, rownames, rowquantities, rowunits, qnames, qunits,
+        K, E, S, DQ, U, ucol, storage_names, storage_units)
+    NT, NS = length(m.terminals), length(m.states)
+    L = NT+NS
+    cols = Vector{Int}(undef, L)
+    rows = Vector{Int}(undef, L)
+    for (k, node) in enumerate(instance.terminals)
+        if _is_branch_sense(node)
+            cols[k] = _nl_sensed_branch(sensed, node, instance.name)
+            rows[k] = 0        # sensed branch currents are read-only coordinates (no KCL row)
+        else
+            cols[k] = rows[k] = _nl_node_index(index, node)
+        end
+    end
+    for k in 1:NS
+        cols[NT+k] = rows[NT+k] = next+k
+    end
+    push!(devices, _TerminalBlock(instance, rows, cols, NS == 0 ? Int[] : collect(next .+ (1:NS))))
+    linear = _linear_device_stamps(m)
+    for st in m.states
+        push!(names, string(instance.name, ".", st.name))
+        push!(quantities, st.quantity); push!(units, st.unit)
+        push!(rownames, string(instance.name, ".", st.name))
+        rq = _device_state_row(m, st)
+        push!(rowquantities, rq); push!(rowunits, rq == :current ? :ampere : :volt)
+        push!(qnames, string(instance.name, ".", st.name))
+        push!(qunits, rq == :current ? :coulomb : :weber)
+    end
+    linear === nothing || _nl_fold_stamps!(E, K, linear, rows, cols)
+    # Declared storage coordinates mapped onto the global unknowns (rows that
+    # vanish because their terminals share a node or ground are omitted).
+    for k in axes(m.storage, 1)
+        row = length(storage_names)+1
+        pushed = false
+        for j in 1:L
+            c = cols[j]
+            c == 0 && continue
+            # A global column bound to several local coordinates (shared node)
+            # is accumulated once, at its first occurrence.
+            any(i -> cols[i] == c, 1:j-1) && continue
+            total = 0.0
+            for i in j:L
+                cols[i] == c && (total += m.storage[k, i])
+            end
+            iszero(total) && continue
+            _nl_push!(S, row, c, total); pushed = true
+        end
+        pushed || continue
+        push!(storage_names, string(instance.name, ".", m.storage_labels[k]))
+        push!(storage_units, m.storage_units[k])
+    end
+    if !_fold_charges(linear) && size(m.storage, 1) > 0
+        y0 = zero(SVector{L,_terminal_scalar_type(m, Float64)})
+        dq = Float64.(_dvalue.(_terminal_jacobian(m, y0)[3]))
+        all(isfinite, dq) || throw(DomainError(y0, "device $(instance.name) has a nonfinite charge Jacobian at zero"))
+        for j in 1:L, i in 1:L
+            r, c = rows[i], cols[j]
+            r == 0 || c == 0 || iszero(dq[i, j]) || _nl_push!(DQ, r, c, dq[i, j])
+        end
+        # Sampled charge-Jacobian range (for the dynamic/algebraic split).
+        for k in axes(m.charge_range, 2)
+            ucol += 1
+            for i in 1:L
+                v = m.charge_range[i, k]
+                rows[i] == 0 || iszero(v) || _nl_push!(U, rows[i], ucol, v)
+            end
+        end
+    end
+    return ucol
+end
+
+# Folded (constant) charges/currents of a linear device, stamped into E/K like
+# primitives.
+function _nl_fold_stamps!(E, K, linear, rows, cols)
+    for (A, T, fold) in ((linear.dq, E, _fold_charges(linear)), (linear.df, K, _fold_currents(linear)))
+        fold || continue
+        rv, nz = rowvals(A), nonzeros(A)
+        for j in axes(A, 2), k in nzrange(A, j)
+            r, c, v = rows[rv[k]], cols[j], nz[k]
+            r == 0 || c == 0 || iszero(v) || _nl_push!(T, r, c, v)
+        end
+    end
+    return nothing
+end
+
 # Sparse dynamic/algebraic splitting of the assembled nonlinear MNA.
 #
 # Both the storage matrix S and the charge Jacobian dq(0) are block diagonal

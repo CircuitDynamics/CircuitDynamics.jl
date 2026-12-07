@@ -8,9 +8,9 @@ catalog never discovers or evaluates files from this directory.
 
 ## Existing sources
 
-- The independent RF implementation follows scikit-rf revision
-  `6905f71971bddc4a28978b273cbdae44ebc6fbdb`, under BSD-3-Clause. Attribution,
-  reference scope and retained redistribution conditions are in the root
+- The independent RF implementation is validated against scikit-rf
+  (BSD-3-Clause). Attribution and
+  reference scope are in the root
   [`NOTICE`](../../NOTICE) and [`LICENSE`](../../LICENSE).
 - The moving-boundary nanowire equations follow qnngroup/snspd-spice revision
   `3e8209fc50edc43d4244cbfaec15fd0e8d6c4b28`, under MIT. Its unchanged permission

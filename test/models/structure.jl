@@ -48,6 +48,19 @@ using TOML
         rm(custom_path)
     end
     @test length(data["models"]) == 13
+    # The checked-in TOML catalogs are generated from the models' declarations,
+    # and loading either gives the same definitions.
+    semiconductor = joinpath(root, "models", "semiconductor", "catalog.toml")
+    for (kind, path) in ((:main, catalog), (:semiconductor, semiconductor))
+        @test read(path, String) == sprint(io -> write_model_catalog(io, kind))
+    end
+    declared = load_model_catalog()
+    from_files = load_model_catalog(catalog)
+    merge!(from_files.definitions, load_model_catalog(semiconductor).definitions)
+    @test model_ids(declared) == model_ids(from_files)
+    for key in model_ids(declared), field in fieldnames(ModelDefinition)
+        @test getfield(declared.definitions[key], field) == getfield(from_files.definitions[key], field)
+    end
     @test filter(name -> endswith(name, ".toml"), readdir(joinpath(root, "models"))) ==
         ["catalog.toml"]
 

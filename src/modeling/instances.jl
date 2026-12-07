@@ -125,12 +125,7 @@ function instantiate_model(registry::ModelRegistry, id, name; version=1, paramet
         reservoir === nothing ? nothing : String(reservoir), reduce)
 end
 
-_model_definition_snapshot(definition) = ModelDefinition(definition.id, definition.version,
-    definition.factory; description=definition.description, parameters=definition.parameters,
-    ports=definition.ports, capabilities=definition.capabilities, validity=definition.validity,
-    energy=definition.energy, noise=definition.noise, reducible=definition.reducible,
-    terminals=definition.terminals,
-    required_terminals=isempty(definition.terminals) ? nothing : definition.required_terminals)
+_model_definition_snapshot(definition::ModelDefinition) = ModelDefinition(Val(:snapshot), definition)
 
 function _device_instance_name(name)
     label = _netlist_name(name, "device instance")

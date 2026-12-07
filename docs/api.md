@@ -25,6 +25,7 @@ see the [documentation index](README.md).
 ## Models, devices and assembly — [devices](devices.md), [nonlinear models](nonlinear-models.md), [models](models-v1.md)
 
 - Registry and instances: `load_model_catalog`, `load_nonlinear_catalog`,
+  `write_model_catalog`,
   `ModelRegistry`, `ModelDefinition`, `ModelParameter`, `ModelPort`, `SIValue`,
   `model_ids`, `register_model!`, `instantiate_model`, `ModelInstance`,
   `ModelAssembly`, `compile_models`, `compile_nonlinear`, `CompiledModelCircuit`,
@@ -70,6 +71,8 @@ see the [documentation index](README.md).
 
 - Exact: `simplify_netlist`, `SimplificationMap`, `reconstruct`,
   `ReconstructedResult`.
+- Output selection ([output selection](output-selection.md)):
+  `optimize_for_selection`, `SelectionReconstruction`, `SelectedResult`.
 - PRIMA/SPRIM: `reduce_linear`, `ReducedLinearCircuit`, `ReductionOptions`,
   `reduced_transfer`, `ReducedFrequencyResult`, `passivity_check`.
 - TD models: `compile_td`, `compile_reduced_td`, `CompiledTDModel`, `TD`,
@@ -98,7 +101,8 @@ see the [documentation index](README.md).
 
 ## Noise — [noise](noise.md)
 
-`NoiseNetwork`, `AbstractNoiseModel`, `ThermalNoise`, `CovarianceNoise`,
+`NoiseNetwork`, `AbstractNoiseModel`, `ThermalNoise`, `CallenWeltonNoise`,
+`thermal_noise_psd`, `CovarianceNoise`,
 `WhiteNoise`, `ShotNoise`, `FlickerNoise`, `noise_covariance`,
 `propagate_covariance`, `linearized_covariance`, `output_noise_psd`,
 `noise_factor`, `noise_figure`, `shot_noise_psd`, `flicker_noise_psd`,

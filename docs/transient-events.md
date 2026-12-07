@@ -187,3 +187,48 @@ result types.
 | SNSPD / NTron devices vs the former tight RK4 reference (recorded) | currents within 7.9e-13 / 1.7e-13 A, energy balance 6.5e-25 / 3.9e-25 J; 32 901 / 47 412 steps, 0.28 / 0.75 s warm (the RK4 engine: 1 859 / 26 787 step-doubled RK4 steps, 0.025 s for the SNSPD case); all existing nanowire, nTron and galvanic tests pass |
 
 Tests: `test/analysis/td_events.jl`, `test/analysis/transmission_lines.jl`.
+
+## Variable-order BDF (`method=:gear`)
+
+`solve_transient(c, times; method=:gear, maxorder=5)` (alias `:bdf`; SPICE
+`.options method=gear [maxord=k]`, which maps here with ngspice's default
+`maxord = 2` unless given) integrates with variable-order, variable-step BDF of
+orders 1–`maxorder` in Lagrange form: the step's `dq/dt` is the derivative of
+the polynomial interpolating the charges at the new and the `k` newest
+accepted points, solved by the same charge-form corrector (Jacobian reuse,
+threaded evaluator, events, delays and breakpoints all apply). Histories are
+combined as differences from the newest point, so constant solutions are
+reproduced exactly.
+
+- **Error estimate** (per order j = k-1, k, k+1): the BDF_j defect
+  `q[t_{n+1},…,t_{n-j}]·Π_{m=1}^{j}(t_{n+1}-t_{n+1-m})` from Newton divided
+  differences of the charges, mapped through the Newton matrix and weighted as
+  for the other methods (`trtol*(reltol*max|x| + atol)`); right after a restart
+  order 1 uses the rate-based backward-Euler defect.
+- **Order selection** (DASSL-like): lower when the order-(k-1) estimate is not
+  larger, raise after k+1 steps at constant order when the order-(k+1)
+  estimate is smaller; the step follows the chosen order's estimate (growth
+  0.2–2, none right after a rejection). Restarts (start, breakpoints, events)
+  begin again at order 1.
+- **Predictor and dense output** use the order-k polynomial.
+- **Stability**: BDF3–5 are only A(α)-stable (86.0°, 73.4°, 51.8°). After
+  four significant sign reversals of an unknown's increment since a restart,
+  the modes of the linearized circuit near the step scale are estimated by
+  shift-invert Arnoldi on `(a·dq + df)⁻¹·dq` with the existing factorization,
+  and the order is capped at the highest order whose sector contains them (2
+  for a lightly damped resonance; no cap for forced oscillations of
+  well-damped circuits) until the next restart. At loose tolerances BDF damps
+  high-Q oscillations (like SPICE gear); use `:trapezoidal` for resonators.
+
+Measured (Apple M1 Max, 1 thread):
+
+| Case | Result |
+|---|---|
+| Two-time-constant RC, `maxorder` k = 1…5 | error ∝ steps^-p with p = 1.00, 2.01, 3.09, 4.41, 6.05; dense output as accurate as the step points |
+| `reltol = 1e-9`, same RC | gear 146 steps vs trapezoidal 1 745 (error 1e-8 vs 1.1e-7) |
+| Diode ladder (202 unknowns, sine-driven), `trtol = 1` | `reltol = 1e-6`: gear 312 steps / 29 ms (error 1.2e-5 V) vs trapezoidal 1 302 / 54 ms (1.1e-5 V); `reltol = 1e-8`: gear 654 / 45 ms (1.1e-7 V) vs 6 027 / 212 ms (4.9e-7 V); default `reltol = 1e-3`: trapezoidal is better (75 vs 119 steps) |
+| Q ≈ 1000 RLC, 60 periods | no growth for any `maxorder` (order capped at 2) |
+| Hysteretic oscillator, `reltol = 1e-6` | period error 7.7e-6 (791 steps) vs trapezoidal 5.1e-5 (1 320 steps) |
+| T-line lattice | exact (1e-12); the RC-loaded line converges, history interpolation is the limit |
+
+Zero per-step allocations (allocations independent of the step count).
