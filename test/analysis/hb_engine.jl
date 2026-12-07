@@ -1,0 +1,319 @@
+using Test
+using LinearAlgebra
+using Random
+using SparseArrays
+using CircuitDynamics
+
+function hbe_diode(text; parameters=Dict("saturation_current" => 1e-6, "thermal_voltage" => 0.1,
+        "capacitance" => 1e-6, "transit_time" => 1e-4), id="nonlinear.diode")
+    registry = load_nonlinear_catalog()
+    model = instantiate_model(registry, id, "xmodel"; parameters,
+        ports=Dict("branch" => ("a", "0")))
+    return compile_models(ModelAssembly(registry, parse_netlist(text); instances=[model]))
+end
+
+# RC ladder with a catalog diode to ground at every node (benchmark topology).
+function hbe_ladder(stages)
+    lines = ["V1 n0 0 DC 0.5"]
+    for k in 1:stages
+        push!(lines, "R$k n$(k-1) n$k 10")
+        push!(lines, "C$k n$k 0 1e-9")
+    end
+    registry = load_model_catalog()
+    instances = [instantiate_model(registry, "nonlinear.diode", "xd$k";
+        ports=Dict("branch" => ("n$k", "0"))) for k in 1:stages]
+    return compile_models(ModelAssembly(registry, parse_netlist(join(lines, "\n")); instances))
+end
+
+hbe_spectrum(h, dc, amplitude) = vcat([dc, amplitude / 2], zeros(max(h - 1, 0)))[1:(h + 1)]
+
+# The pre-FFT dense path: `_nl_newton` on the reference collocation residual.
+function hbe_legacy(problem, op; atol=1e-10, rtol=1e-8)
+    c = problem.circuit
+    n, h = length(c.unknown_names), problem.harmonics
+    scales = repeat(c.row_scales, 2h + 1)
+    x0 = hb_coordinates(hcat(complex.(op.state), zeros(ComplexF64, n, h)))
+    result = CircuitDynamics._nl_newton(x -> CircuitDynamics._nl_hb_evaluate(problem, x), x0, scales;
+        analysis=:hb, atol, rtol, reference=norm(hb_coordinates(problem.source) ./ scales, Inf),
+        residual_evaluate=x -> first(CircuitDynamics._nl_hb_evaluate(problem, x; jacobian=false)))
+    return hb_coefficients(result.x, n, h)
+end
+
+function hbe_cases()
+    diode = hbe_diode("V1 s 0 DC 0.2\nR1 s a 100")
+    charge = hbe_diode("V1 s 0 DC 0.1\nR1 s a 100"; id="nonlinear.capacitor",
+        parameters=Dict("capacitance" => 1e-6, "cubic" => 2e-5))
+    inductive = hbe_diode("V1 s 0 DC 0.2\nR1 s b 50\nL1 b a 1e-2")
+    return [(diode, "v1", 0.2, 0.04), (charge, "v1", 0.1, 0.15), (inductive, "v1", 0.2, 0.05),
+        (hbe_ladder(3), "v1", 0.5, 0.2)]
+end
+
+@testset "Scalable harmonic-balance engine" begin
+    rng = MersenneTwister(4404)
+    cases = hbe_cases()
+
+    @testset "FFT residual, matrix-free J*v and sparse assembly vs reference" begin
+        for (c, source, dc, amplitude) in cases, h in (0, 1, 3, 6),
+                layout in (:default, :minimal, :legacy, :odd)
+            f0 = c === cases[end][1] ? 1e8 : 1000.0
+            spectra = Dict(source => hbe_spectrum(h, dc, amplitude))
+            problem = layout === :default ? NonlinearHBProblem(c, f0, h; source_spectra=spectra) :
+                layout === :minimal ? NonlinearHBProblem(c, f0, h; source_spectra=spectra, oversample=1) :
+                layout === :legacy ? NonlinearHBProblem(c, f0, h; source_spectra=spectra, samples=8h + 1) :
+                NonlinearHBProblem(c, f0, h; source_spectra=spectra, samples=4h + 3)
+            layout === :minimal && @test problem.samples >= 2h + 1
+            n, d = length(c.unknown_names), 2h + 1
+            op = solve_dc(c)
+            x = hb_coordinates(hcat(complex.(op.state), zeros(ComplexF64, n, h))) .+
+                0.02 .* randn(rng, n * d) .* repeat(c.state_scales, d)
+            reference, matrix = CircuitDynamics._nl_hb_evaluate(problem, x)
+            engine = CircuitDynamics._hb_engine(problem)
+            residual = similar(x)
+            CircuitDynamics._hb_residual!(residual, engine, x; jacobian=false)
+            @test norm(residual - reference, Inf) <= 1e-12 * max(norm(reference, Inf), 1)
+            CircuitDynamics._hb_residual!(residual, engine, x; jacobian=true)
+            @test norm(residual - reference, Inf) <= 1e-12 * max(norm(reference, Inf), 1)
+            scale = max(norm(matrix, Inf), 1)
+            for _ in 1:3
+                v = randn(rng, n * d)
+                product = similar(v)
+                CircuitDynamics._hb_jvp!(product, engine, v)
+                @test norm(product - matrix * v, Inf) <= 1e-10 * scale * norm(v, Inf)
+            end
+            assembled = CircuitDynamics._hb_assemble(engine)
+            @test assembled isa SparseMatrixCSC
+            @test norm(assembled - matrix, Inf) <= 1e-10 * scale
+        end
+        problem = NonlinearHBProblem(cases[end][1], 1e8, 5; source_spectra=Dict("v1" => hbe_spectrum(5, 0.5, 0.2)))
+        engine = CircuitDynamics._hb_engine(problem)
+        x = hb_coordinates(hcat(complex.(solve_dc(problem.circuit).state), zeros(ComplexF64, 8, 5)))
+        CircuitDynamics._hb_residual!(similar(x), engine, x; jacobian=true)
+        v, y = randn(rng, length(x)), similar(x)
+        CircuitDynamics._hb_jvp!(y, engine, v)
+        @test (@allocated CircuitDynamics._hb_jvp!(y, engine, v)) == 0
+    end
+
+    @testset "Sparse evaluator Jacobians (fixed pattern) match the dense path" begin
+        # The evaluator is natively sparse with a fixed pattern; compare the
+        # sparse engine against the independent dense collocation reference.
+        c = cases[end][1]
+        n, h = length(c.unknown_names), 4
+        problem = NonlinearHBProblem(c, 1e8, h; source_spectra=Dict("v1" => hbe_spectrum(h, 0.5, 0.2)))
+        sparse_engine = CircuitDynamics._hb_engine(problem)
+        P = sparse_engine.pattern
+        @test sparse_engine.sparse_mode
+        @test sparse_engine.ev.df isa SparseMatrixCSC
+        @test nnz(P) < n^2
+        evaluate!(sparse_engine.ev, solve_dc(c).state)
+        rows, columns, _ = findnz(sparse_engine.ev.df)
+        @test all(CircuitDynamics._hb_pattern_position(P.colptr, P.rowval, i, j) > 0
+                  for (i, j) in zip(rows, columns))
+        x = hb_coordinates(hcat(complex.(solve_dc(c).state), zeros(ComplexF64, n, h))) .+
+            0.02 .* randn(rng, n * (2h + 1))
+        reference, matrix = CircuitDynamics._nl_hb_evaluate(problem, x)
+        r = similar(x)
+        CircuitDynamics._hb_residual!(r, sparse_engine, x; jacobian=true)
+        @test norm(r - reference, Inf) <= 1e-12 * max(norm(reference, Inf), 1)
+        v, y = randn(rng, length(x)), similar(x)
+        CircuitDynamics._hb_jvp!(y, sparse_engine, v)
+        @test norm(y - matrix * v, Inf) <= 1e-10 * max(norm(matrix, Inf), 1) * norm(v, Inf)
+        @test CircuitDynamics._hb_assemble(sparse_engine) ≈ matrix rtol=1e-12
+        CircuitDynamics._hb_precondition_factor!(sparse_engine)
+        @test all(cache -> cache.factorizations == 1, sparse_engine.pre_caches)
+        @test sparse_engine.pre_caches[2].eltype == ComplexF64
+    end
+
+    @testset "Direct, Krylov and legacy dense Newton agree" begin
+        for (c, source, dc, amplitude) in cases, h in (2, 7)
+            f0 = c === cases[end][1] ? 1e8 : 1000.0
+            problem = NonlinearHBProblem(c, f0, h; source_spectra=Dict(source => hbe_spectrum(h, dc, amplitude)))
+            op = solve_dc(c)
+            legacy = hbe_legacy(problem, op; atol=1e-13, rtol=1e-11)
+            direct = solve_hb(problem; operating_point=op, solver=:direct, atol=1e-13, rtol=1e-11)
+            krylov = solve_hb(problem; operating_point=op, solver=:krylov, atol=1e-13, rtol=1e-11)
+            automatic = solve_hb(problem; operating_point=op)
+            @test direct.solver == :direct && krylov.solver == :krylov && automatic.solver == :direct
+            @test krylov.linear_iterations > 0
+            scale = maximum(abs, legacy)
+            @test maximum(abs, direct.state - legacy) <= 1e-9 * scale
+            @test maximum(abs, krylov.state - legacy) <= 1e-9 * scale
+            @test maximum(abs, automatic.state - legacy) <= 1e-6 * scale
+            @test direct.jacobian isa Matrix{Float64}
+            @test direct.jacobian ≈ CircuitDynamics._nl_hb_evaluate(problem, hb_coordinates(direct.state))[2] rtol=1e-10
+            @test maximum(abs, krylov.residual ./ c.row_scales) <= krylov.tolerance
+            sparse_result = solve_hb(problem; operating_point=op, store_jacobian=:sparse)
+            @test sparse_result.jacobian isa SparseMatrixCSC
+            @test hb_jacobian(sparse_result) ≈ direct.jacobian rtol=1e-6 atol=1e-12
+        end
+        c = cases[1][1]
+        problem = NonlinearHBProblem(c, 1000.0, 3; source_spectra=Dict("v1" => hbe_spectrum(3, 0.2, 0.04)))
+        explicit = solve_hb(problem; operating_point=solve_dc(c))
+        automatic = solve_hb(problem; operating_point=:auto)
+        @test automatic.state ≈ explicit.state rtol=1e-12
+        @test_throws ArgumentError solve_hb(problem; operating_point=:auto, solver=:dense)
+        @test_throws ArgumentError solve_hb(problem; operating_point=:auto, continuation=:sometimes)
+        @test_throws ArgumentError NonlinearHBProblem(c, 1000.0, 3; oversample=0.5)
+        @test_throws ArgumentError NonlinearHBProblem(c, 1000.0, 3; samples=12)
+        @test NonlinearHBProblem(c, 1000.0, 7).samples == 30
+        @test NonlinearHBProblem(c, 1000.0, 7; oversample=1).samples == 15
+    end
+
+    @testset "HB matches a settled long transient (Krylov solver)" begin
+        c = cases[1][1]
+        f, drive, h = 1000.0, 0.04, 9
+        problem = NonlinearHBProblem(c, f, h; source_spectra=Dict("v1" => hbe_spectrum(h, 0.2, drive)))
+        hb = solve_hb(problem; operating_point=:auto, solver=:krylov, atol=1e-12, rtol=1e-10)
+        times = collect(range(0, 12 / f; length=1921))
+        td = solve_transient(c, times; waveforms=Dict("v1" => SinusoidalSource(drive, f; offset=0.2)),
+            maxstep=1 / (320f))
+        @test norm(node_voltage(td, "a")[(end - 159):end] -
+            hb_waveform(hb, times[(end - 159):end])[2, :], Inf) < 2e-6
+    end
+
+    @testset "Multi-tone HB" begin
+        c = hbe_diode("V1 s m DC 0.2\nV2 m 0 DC 0\nR1 s a 100")
+        op = solve_dc(c)
+        f1 = 1000.0
+        @testset "Commensurate tones collapse to single-tone HB" begin
+            A1, A2, H = 0.05, 0.03, 16
+            torus = MultiToneHBProblem(c, [f1, 2 * f1], BoxTruncation(8, 4); source_spectra=Dict(
+                "v1" => Dict((0, 0) => 0.2, (1, 0) => A1 / 2), "v2" => Dict((0, 1) => A2 / 2)))
+            @test torus.dims == [36, 18]
+            two = solve_hb(torus; operating_point=op)
+            single = solve_hb(NonlinearHBProblem(c, f1, H; source_spectra=Dict(
+                "v1" => hbe_spectrum(H, 0.2, A1), "v2" => vcat([0.0, 0.0, A2 / 2], zeros(H - 2)))); operating_point=op)
+            collapsed = zeros(ComplexF64, H + 1)
+            voltage = node_voltage(two, "a")
+            for (j, m) in enumerate(vcat([[0, 0]], torus.mixing))
+                k = m[1] + 2m[2]
+                if k == 0
+                    collapsed[1] += j == 1 ? voltage[j] : 2real(voltage[j])
+                elseif k <= H
+                    collapsed[k + 1] += voltage[j]
+                end
+            end
+            @test maximum(abs, collapsed[1:8] - node_voltage(single, "a")[1:8]) < 1e-8
+            engine = CircuitDynamics._hb_engine(torus)
+            x = hb_coordinates(two.state) .+ 1e-3 .* randn(rng, length(hb_coordinates(two.state)))
+            r = similar(x)
+            CircuitDynamics._hb_residual!(r, engine, x; jacobian=true)
+            J = CircuitDynamics._hb_assemble(engine)
+            v, y = randn(rng, length(x)), similar(x)
+            CircuitDynamics._hb_jvp!(y, engine, v)
+            @test norm(y - J * v, Inf) <= 1e-10 * norm(J, Inf) * norm(v, Inf)
+            column = 7
+            step = 1e-7
+            xp, xm, rp, rm = copy(x), copy(x), similar(x), similar(x)
+            xp[column] += step; xm[column] -= step
+            CircuitDynamics._hb_residual!(rp, engine, xp); CircuitDynamics._hb_residual!(rm, engine, xm)
+            @test norm((rp - rm) / 2step - J[:, column], Inf) <= 1e-5 * norm(J, Inf)
+        end
+        @testset "Two-tone IM3: product placement and 3 dB/dB slope" begin
+            for f2 in (1100.0, 1000 * sqrt(2)), truncation in (DiamondTruncation(5), BoxTruncation(4, 4))
+                amplitudes = (0.002, 0.004)
+                im3 = Float64[]
+                for A in amplitudes
+                    p = MultiToneHBProblem(c, [f1, f2], truncation; source_spectra=Dict(
+                        "v1" => Dict((0, 0) => 0.2, (1, 0) => A / 2), "v2" => Dict((0, 1) => A / 2)))
+                    @test mixing_frequencies(p)[mixing_index(p, (2, -1))] ≈ 2 * f1 - f2
+                    @test mixing_frequencies(p)[mixing_index(p, (-1, 2))] ≈ 2 * f2 - f1
+                    @test mixing_index(p, (1, -2)) == mixing_index(p, (-1, 2))
+                    @test mixing_index(p, (0, 0)) == 1
+                    @test issorted(mixing_frequencies(p))
+                    r = solve_hb(p; operating_point=op, atol=1e-14, rtol=1e-12)
+                    @test r.converged
+                    push!(im3, abs(node_voltage(r, "a")[mixing_index(p, (2, -1))]))
+                end
+                @test abs(log(im3[2] / im3[1]) / log(amplitudes[2] / amplitudes[1]) - 3) < 0.1
+            end
+        end
+        @testset "Two-tone HB matches a settled transient" begin
+            f2, A = 1100.0, 0.04
+            p = MultiToneHBProblem(c, [f1, f2], BoxTruncation(6, 6); source_spectra=Dict(
+                "v1" => Dict((0, 0) => 0.2, (1, 0) => A / 2), "v2" => Dict((0, 1) => A / 2)))
+            hb = solve_hb(p; operating_point=op, solver=:krylov)
+            @test hb.solver == :krylov
+            direct = solve_hb(p; operating_point=op, solver=:direct)
+            @test maximum(abs, hb.state - direct.state) < 1e-8
+            period = 10 / f1
+            times = collect(range(0, 2period; length=2 * 3200 + 1))
+            td = solve_transient(c, times; maxstep=1 / (320 * f1), waveforms=Dict(
+                "v1" => SinusoidalSource(A, f1; offset=0.2), "v2" => SinusoidalSource(A, f2)))
+            last = (length(times) - 3200):length(times)
+            row = findfirst(==("v:a"), c.unknown_names)
+            @test norm(td.state[row, last] - hb_waveform(hb, times[last])[row, :], Inf) < 5e-6
+        end
+        @test_throws ArgumentError MultiToneHBProblem(c, [f1, f1], BoxTruncation(2, 2))
+        @test_throws ArgumentError MultiToneHBProblem(c, [f1, 1100.0], BoxTruncation(2, 2);
+            source_spectra=Dict("v1" => Dict((3, 0) => 0.1)))
+        @test_throws DimensionMismatch MultiToneHBProblem(c, [f1, 1100.0], BoxTruncation(2))
+        @test_throws ArgumentError MultiToneHBProblem(c, [f1, 1100.0]; samples=[4, 7])
+        jj = hbe_diode("I1 0 a DC 0.3u"; id="nonlinear.josephson_rcsj", parameters=Dict())
+        @test_throws ArgumentError MultiToneHBProblem(jj, [1e9, 1.1e9])
+    end
+
+    @testset "Amplitude continuation for strongly driven diodes" begin
+        c = hbe_diode("V1 s 0 DC 0\nR1 s a 1"; parameters=Dict("capacitance" => 1e-9, "transit_time" => 1e-7))
+        op = solve_dc(c)
+        h, amplitude = 30, 30.0
+        problem = NonlinearHBProblem(c, 1e6, h; source_spectra=Dict("v1" => hbe_spectrum(h, 0.0, amplitude)))
+        failure = try
+            solve_hb(problem; operating_point=op, continuation=:none)
+            nothing
+        catch error
+            error
+        end
+        @test failure isa NonlinearConvergenceError
+        solved = solve_hb(problem; operating_point=op)
+        @test solved.converged && solved.continuation_steps > 0
+        @test solved.residual_norm <= solved.tolerance
+        @test node_voltage(solved, "s")[2] ≈ amplitude / 2 rtol=1e-10
+        forced = solve_hb(problem; operating_point=op, continuation=:always)
+        @test forced.state ≈ solved.state rtol=1e-7 atol=1e-9
+        @test_throws NonlinearConvergenceError solve_hb(problem; operating_point=op, maxiter=0)
+
+        # Pseudo-arclength corrector follows the same branch to λ=1.
+        weak = NonlinearHBProblem(c, 1e6, 6; source_spectra=Dict("v1" => hbe_spectrum(6, 0.0, 0.5)))
+        engine = CircuitDynamics._hb_engine(weak)
+        n = length(c.unknown_names)
+        full, base = copy(engine.rhs), zeros(length(engine.rhs))
+        base[1:n] .= full[1:n]
+        drive = full .- base
+        setλ!(λ) = (engine.rhs .= base .+ λ .* drive)
+        solver = CircuitDynamics._HBLinearSolver(:direct)
+        x0 = hb_coordinates(hcat(complex.(op.state), zeros(ComplexF64, n, 6)))
+        result, steps = CircuitDynamics._hb_arclength!(engine, solver, x0, 0.0, nothing, -1.0, setλ!, drive;
+            tolerance=1e-10, maxiter=40, max_backtracks=20, steps=0, max_steps=200, reason="")
+        @test steps > 1
+        reference = solve_hb(weak; operating_point=op, continuation=:none)
+        @test hb_coefficients(result.x, n, 6) ≈ reference.state rtol=1e-8 atol=1e-12
+    end
+
+    @testset "Scaling: 402 unknowns, 15 harmonics (Krylov, sparse storage)" begin
+        c = hbe_ladder(200)
+        n, h = length(c.unknown_names), 15
+        @test n == 402
+        problem = NonlinearHBProblem(c, 1e8, h; source_spectra=Dict("v1" => hbe_spectrum(h, 0.5, 0.2)))
+        op = solve_dc(c)
+        elapsed = @elapsed result = solve_hb(problem; operating_point=op)
+        dense_bytes = 8 * (n * (2h + 1))^2
+        stored_bytes = 12 * nnz(result.jacobian) + 8 * (size(result.jacobian, 2) + 1)
+        println("HB_SCALING n=$n H=$h samples=$(problem.samples) time=$(round(elapsed; digits=2))s ",
+            "iterations=$(result.iterations) gmres=$(result.linear_iterations) ",
+            "jacobian_nnz=$(nnz(result.jacobian)) dense_GB=$(round(dense_bytes / 1e9; digits=2)) ",
+            "sparse_MB=$(round(stored_bytes / 1e6; digits=1))")
+        @test result.solver == :krylov
+        @test result.converged && result.residual_norm <= result.tolerance
+        @test result.jacobian isa SparseMatrixCSC
+        @test stored_bytes < dense_bytes / 100
+        engine = CircuitDynamics._hb_engine(problem)
+        x = hb_coordinates(result.state)
+        residual = similar(x)
+        CircuitDynamics._hb_residual!(residual, engine, x; jacobian=true)
+        @test norm(residual ./ repeat(c.row_scales, 2h + 1), Inf) <= result.tolerance
+        v, y = randn(rng, length(x)), similar(x)
+        CircuitDynamics._hb_jvp!(y, engine, v)
+        @test norm(y - result.jacobian * v, Inf) <= 1e-10 * norm(y, Inf)
+        @test (@elapsed CircuitDynamics._hb_jvp!(y, engine, v)) < 0.1
+    end
+end

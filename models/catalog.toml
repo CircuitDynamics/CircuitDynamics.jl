@@ -1,0 +1,206 @@
+schema_version = 1
+
+[[models]]
+id = "electrical.lossy_capacitor"
+version = 1
+description = "Current-law capacitor with passive parallel leakage"
+definition = "lossy_capacitor"
+capabilities = ["dc", "ac", "td", "hb"]
+validity = "i=G*v+d(C*v)/dt with C>0,G>=0. Parallel leakage only; not ESR or dielectric dispersion."
+energy = "passive"
+noise = "unsupported"
+parameters = [
+  {name="capacitance", unit="farad", default=1e-12, lower=0, strict_lower=true},
+  {name="conductance", unit="siemens", default=1e-6, lower=0}
+]
+ports = [{name="branch", positive="p", negative="n"}]
+
+[[models]]
+id = "nonlinear.diode"
+version = 1
+description = "Unclipped Shockley diode with linear and diffusion charge"
+definition = "diode"
+capabilities = ["dc", "ac", "td", "hb"]
+validity = "Smooth finite exponential regime; no breakdown or depletion fitting. Charge=C*v+tau*i(v)."
+energy = "passive"
+noise = "unsupported"
+parameters = [
+  {name="saturation_current", unit="ampere", default=1e-12, lower=0, strict_lower=true},
+  {name="thermal_voltage", unit="volt", default=0.02585, lower=0, strict_lower=true},
+  {name="ideality", unit="one", default=1.0, lower=0, strict_lower=true},
+  {name="capacitance", unit="farad", default=1e-12, lower=0},
+  {name="transit_time", unit="second", default=0.0, lower=0}
+]
+ports = [{name="branch", positive="p", negative="n"}]
+
+[[models]]
+id = "nonlinear.josephson_rcsj"
+version = 1
+description = "RCSJ with physical radian phase and reduced flux quantum"
+definition = "rcsj"
+capabilities = ["dc", "ac", "td", "hb"]
+validity = "Stationary stable zero-well subcritical bias; HB librating zero-well only. TD may traverse wells. No pumped gain/noise claim."
+energy = "passive"
+noise = "unsupported"
+parameters = [
+  {name="critical_current", unit="ampere", default=1e-6, lower=0, strict_lower=true},
+  {name="resistance", unit="ohm", default=1000.0, lower=0, strict_lower=true},
+  {name="capacitance", unit="farad", default=1e-12, lower=0}
+]
+ports = [{name="branch", positive="p", negative="n"}]
+
+[[models]]
+id = "nonlinear.kinetic_inductor"
+version = 1
+description = "Positive differential kinetic flux law with distinct geometric and kinetic inductance"
+definition = "kinetic_inductor"
+capabilities = ["dc", "ac", "td", "hb"]
+validity = "Smooth cubic flux approximation, finite coordinates; not a distributed KTWPA or a heating model."
+energy = "lossless"
+noise = "unsupported"
+parameters = [
+  {name="geometric_inductance", unit="henry", default=1e-9, lower=0},
+  {name="kinetic_inductance", unit="henry", default=1e-9, lower=0},
+  {name="current_scale", unit="ampere", default=1e-3, lower=0, strict_lower=true}
+]
+ports = [{name="branch", positive="p", negative="n"}]
+
+[[models]]
+id = "nonlinear.capacitor"
+version = 1
+description = "Positive differential nonlinear charge branch"
+definition = "nonlinear_capacitor"
+capabilities = ["dc", "ac", "td", "hb"]
+validity = "q=C*v+alpha*v^3/3 with C>0 and alpha>=0; no hysteresis or events."
+energy = "lossless"
+noise = "unsupported"
+parameters = [
+  {name="capacitance", unit="farad", default=1e-12, lower=0, strict_lower=true},
+  {name="cubic", unit="farad_per_volt_squared", default=0.0, lower=0}
+]
+ports = [{name="branch", positive="p", negative="n"}]
+
+[[models]]
+id = "electrical.resistor"
+version = 1
+description = "Ideal positive lumped resistor"
+definition = "resistor"
+parameters = [{name="r", unit="ohm", default=50.0, lower=0.0, strict_lower=true}]
+ports = [{name="branch", positive="p", negative="n"}]
+capabilities = ["td", "ac", "linear_hb"]
+validity = "Positive finite SI resistance; ideal frequency-independent lumped model"
+energy = "lumped_passive"
+noise = "unsupported"
+
+[[models]]
+id = "electrical.inductor"
+version = 1
+description = "Ideal positive lumped inductor"
+definition = "inductor"
+parameters = [{name="l", unit="henry", default=1e-6, lower=0.0, strict_lower=true}]
+ports = [{name="branch", positive="p", negative="n"}]
+capabilities = ["td", "ac", "linear_hb"]
+validity = "Positive finite SI inductance; ideal lumped model without parasitics"
+energy = "lumped_passive"
+noise = "unsupported"
+
+[[models]]
+id = "electrical.capacitor"
+version = 1
+description = "Ideal positive lumped capacitor"
+definition = "capacitor"
+parameters = [{name="c", unit="farad", default=1e-12, lower=0.0, strict_lower=true}]
+ports = [{name="branch", positive="p", negative="n"}]
+capabilities = ["td", "ac", "linear_hb"]
+validity = "Positive finite SI capacitance; ideal lumped model without parasitics"
+energy = "lumped_passive"
+noise = "unsupported"
+
+[[models]]
+id = "electrical.series_rlc"
+version = 1
+description = "Series RLC composite assembled from catalog meta primitives"
+definition = "series_rlc"
+parameters = [
+  {name="r", unit="ohm", default=20.0, lower=0.0, strict_lower=true},
+  {name="l", unit="henry", default=1e-3, lower=0.0, strict_lower=true},
+  {name="c", unit="farad", default=1e-6, lower=0.0, strict_lower=true},
+]
+ports = [{name="branch", positive="p", negative="n"}]
+capabilities = ["td", "ac", "linear_hb"]
+validity = "Positive finite SI R/L/C; no distributed or nonlinear effects"
+energy = "lumped_passive"
+noise = "unsupported"
+
+[[models]]
+id = "rf.attenuator"
+version = 1
+description = "Ideal real reciprocal matched attenuator; amplitude=1 is an exact thru"
+definition = "attenuator"
+parameters = [
+  {name="amplitude", unit="one", default=0.5, lower=0.0, upper=1.0},
+  {name="z0", unit="ohm", default=50.0, lower=0.0, strict_lower=true},
+]
+ports = [
+  {name="input", positive="in_p", negative="in_n", reference="z0"},
+  {name="output", positive="out_p", negative="out_n", reference="z0"},
+]
+capabilities = ["td", "ac", "linear_hb"]
+validity = "Ideal memoryless matched real wave model at fixed real positive references"
+energy = "passive"
+noise = "unsupported"
+
+[[models]]
+id = "rf.amplifier.lowpass"
+version = 1
+description = "Unilateral causal low-pass functional amplifier with explicit energy reservoir"
+definition = "amplifier_lowpass"
+parameters = [
+  {name="gain", unit="one", default=2.0, lower=0.0, strict_lower=true},
+  {name="pole", unit="radian_per_second", default=6.283185307179586e6, lower=0.0, strict_lower=true},
+  {name="z0", unit="ohm", default=50.0, lower=0.0, strict_lower=true},
+]
+ports = [
+  {name="input", positive="in_p", negative="in_n", reference="z0"},
+  {name="output", positive="out_p", negative="out_n", reference="z0"},
+]
+capabilities = ["td", "ac", "linear_hb"]
+validity = "Illustrative S21=g*pole/(s+pole), S11=S12=S22=0; not a fitted transistor device"
+energy = "external"
+noise = "unsupported"
+
+[[models]]
+id = "rf.circulator"
+version = 1
+description = "Ideal real cyclic circulation 1->2->3->1"
+definition = "circulator"
+parameters = [{name="z0", unit="ohm", default=50.0, lower=0.0, strict_lower=true}]
+ports = [
+  {name="p1", positive="p1p", negative="p1n", reference="z0"},
+  {name="p2", positive="p2p", negative="p2n", reference="z0"},
+  {name="p3", positive="p3p", negative="p3n", reference="z0"},
+]
+capabilities = ["td", "ac", "linear_hb"]
+validity = "Ideal lossless memoryless real cyclic wave matrix; no ferrite/material claim"
+energy = "lossless"
+noise = "unsupported"
+
+[[models]]
+id = "rf.circulator.lowpass"
+version = 1
+description = "Illustrative causal lossy low-pass cyclic realization, not a fitted ferrite circulator"
+definition = "circulator_lowpass"
+parameters = [
+  {name="amplitude", unit="one", default=0.8, lower=0.0, upper=1.0},
+  {name="pole", unit="radian_per_second", default=6.283185307179586e6, lower=0.0, strict_lower=true},
+  {name="z0", unit="ohm", default=50.0, lower=0.0, strict_lower=true},
+]
+ports = [
+  {name="p1", positive="p1p", negative="p1n", reference="z0"},
+  {name="p2", positive="p2p", negative="p2n", reference="z0"},
+  {name="p3", positive="p3p", negative="p3n", reference="z0"},
+]
+capabilities = ["td", "ac", "linear_hb"]
+validity = "Mathematical S(s)=amplitude*pole/(s+pole)*P, fixed references; illustrative realization only"
+energy = "passive"
+noise = "unsupported"

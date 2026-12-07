@@ -1,0 +1,8 @@
+{
+  "sections": 50000,
+  "circuitdynamics_s": 93.146304,
+  "circuitdynamics_first_call_s": 87.23053,
+  "ltspice_wall_s": 698.017754792003,
+  "ltspice_logged_s": 697.845,
+  "max_abs_vout_diff": 0.0
+}

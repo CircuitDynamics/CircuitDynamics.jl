@@ -1,0 +1,11 @@
+* half-wave rectifier
+V1 in 0 SIN(0 5 1k)
+Rs in a 10
+D1 a out dmod
+R1 out 0 1k
+C1 out 0 10u
+.model dmod D(IS=1e-14 N=1.05 CJO=2p)
+.tran 10u 3m
+.meas tran vmax MAX V(out)
+.meas tran vlast FIND V(out) AT=3m
+.end

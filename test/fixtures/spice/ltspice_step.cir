@@ -1,0 +1,8 @@
+* step test
+V1 in 0 1
+R1 in out {R}
+R2 out 0 1k
+.param R=1k
+.step param R list 1k 3k
+.op
+.end

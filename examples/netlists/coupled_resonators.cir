@@ -1,0 +1,13 @@
+* Two identical parallel LC tanks, with a physical capacitor between their nodes.
+.title Capacitively coupled parallel resonators
+Rleft left 0 100k
+Lleft left 0 1u
+Cleft left 0 1p
+Rright right 0 100k
+Lright right 0 1u
+Cright right 0 1p
+Ccouple left right 0.1p
+* High-Z reference impedances preserve observable splitting under matched loading.
+.port left left 0 100k
+.port right right 0 100k
+.end

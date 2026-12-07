@@ -1,0 +1,231 @@
+# SPICE compact models: N-terminal devices bound with
+# instantiate_model(...; terminals=[...]). Loaded by load_model_catalog() together
+# with ../catalog.toml. Parameters use lowercase SPICE names.
+schema_version = 1
+
+[[models]]
+id = "spice.diode"
+version = 1
+description = "SPICE level-1 junction diode with series resistance, junction capacitance and breakdown"
+definition = "spice_diode"
+capabilities = ["dc", "ac", "td", "hb"]
+validity = "Smooth exponential junction at 27 C; additive exponential breakdown; gmin in parallel with the junction; no temperature or noise"
+energy = "passive"
+noise = "unsupported"
+terminals = ["a", "k"]
+parameters = [
+  {name="is", unit="ampere", default=1e-14, lower=0, strict_lower=true},
+  {name="n", unit="one", default=1.0, lower=0, strict_lower=true},
+  {name="rs", unit="ohm", default=0.0, lower=0},
+  {name="cjo", unit="farad", default=0.0, lower=0},
+  {name="vj", unit="volt", default=1.0, lower=0, strict_lower=true},
+  {name="m", unit="one", default=0.5, lower=0, upper=1, strict_upper=true},
+  {name="tt", unit="second", default=0.0, lower=0},
+  {name="bv", unit="volt", default=0.0, lower=0},
+  {name="ibv", unit="ampere", default=0.001, lower=0, strict_lower=true},
+  {name="area", unit="one", default=1.0, lower=0, strict_lower=true},
+  {name="gmin", unit="siemens", default=1e-12, lower=0}
+]
+
+[[models]]
+id = "spice.npn"
+version = 1
+description = "SPICE Gummel-Poon NPN transistor (subset)"
+definition = "spice_npn"
+capabilities = ["dc", "ac", "td", "hb"]
+validity = "Gummel-Poon DC/charge subset at 27 C; gmin across b-e and b-c; no substrate junction, quasi-saturation, temperature or noise"
+energy = "passive"
+noise = "unsupported"
+terminals = ["c", "b", "e", "s"]
+required_terminals = 3
+parameters = [
+  {name="is", unit="ampere", default=1e-16, lower=0, strict_lower=true},
+  {name="bf", unit="one", default=100.0, lower=0, strict_lower=true},
+  {name="br", unit="one", default=1.0, lower=0, strict_lower=true},
+  {name="nf", unit="one", default=1.0, lower=0, strict_lower=true},
+  {name="nr", unit="one", default=1.0, lower=0, strict_lower=true},
+  {name="vaf", unit="volt", default=0.0, lower=0},
+  {name="var", unit="volt", default=0.0, lower=0},
+  {name="ikf", unit="ampere", default=0.0, lower=0},
+  {name="ikr", unit="ampere", default=0.0, lower=0},
+  {name="ise", unit="ampere", default=0.0, lower=0},
+  {name="ne", unit="one", default=1.5, lower=0, strict_lower=true},
+  {name="isc", unit="ampere", default=0.0, lower=0},
+  {name="nc", unit="one", default=2.0, lower=0, strict_lower=true},
+  {name="rb", unit="ohm", default=0.0, lower=0},
+  {name="re", unit="ohm", default=0.0, lower=0},
+  {name="rc", unit="ohm", default=0.0, lower=0},
+  {name="cje", unit="farad", default=0.0, lower=0},
+  {name="vje", unit="volt", default=0.75, lower=0, strict_lower=true},
+  {name="mje", unit="one", default=0.33, lower=0, upper=1, strict_upper=true},
+  {name="cjc", unit="farad", default=0.0, lower=0},
+  {name="vjc", unit="volt", default=0.75, lower=0, strict_lower=true},
+  {name="mjc", unit="one", default=0.33, lower=0, upper=1, strict_upper=true},
+  {name="tf", unit="second", default=0.0, lower=0},
+  {name="tr", unit="second", default=0.0, lower=0},
+  {name="area", unit="one", default=1.0, lower=0, strict_lower=true},
+  {name="gmin", unit="siemens", default=1e-12, lower=0}
+]
+
+[[models]]
+id = "spice.pnp"
+version = 1
+description = "SPICE Gummel-Poon PNP transistor (subset)"
+definition = "spice_pnp"
+capabilities = ["dc", "ac", "td", "hb"]
+validity = "Gummel-Poon DC/charge subset at 27 C; gmin across b-e and b-c; no substrate junction, quasi-saturation, temperature or noise"
+energy = "passive"
+noise = "unsupported"
+terminals = ["c", "b", "e", "s"]
+required_terminals = 3
+parameters = [
+  {name="is", unit="ampere", default=1e-16, lower=0, strict_lower=true},
+  {name="bf", unit="one", default=100.0, lower=0, strict_lower=true},
+  {name="br", unit="one", default=1.0, lower=0, strict_lower=true},
+  {name="nf", unit="one", default=1.0, lower=0, strict_lower=true},
+  {name="nr", unit="one", default=1.0, lower=0, strict_lower=true},
+  {name="vaf", unit="volt", default=0.0, lower=0},
+  {name="var", unit="volt", default=0.0, lower=0},
+  {name="ikf", unit="ampere", default=0.0, lower=0},
+  {name="ikr", unit="ampere", default=0.0, lower=0},
+  {name="ise", unit="ampere", default=0.0, lower=0},
+  {name="ne", unit="one", default=1.5, lower=0, strict_lower=true},
+  {name="isc", unit="ampere", default=0.0, lower=0},
+  {name="nc", unit="one", default=2.0, lower=0, strict_lower=true},
+  {name="rb", unit="ohm", default=0.0, lower=0},
+  {name="re", unit="ohm", default=0.0, lower=0},
+  {name="rc", unit="ohm", default=0.0, lower=0},
+  {name="cje", unit="farad", default=0.0, lower=0},
+  {name="vje", unit="volt", default=0.75, lower=0, strict_lower=true},
+  {name="mje", unit="one", default=0.33, lower=0, upper=1, strict_upper=true},
+  {name="cjc", unit="farad", default=0.0, lower=0},
+  {name="vjc", unit="volt", default=0.75, lower=0, strict_lower=true},
+  {name="mjc", unit="one", default=0.33, lower=0, upper=1, strict_upper=true},
+  {name="tf", unit="second", default=0.0, lower=0},
+  {name="tr", unit="second", default=0.0, lower=0},
+  {name="area", unit="one", default=1.0, lower=0, strict_lower=true},
+  {name="gmin", unit="siemens", default=1e-12, lower=0}
+]
+
+[[models]]
+id = "spice.nmos"
+version = 1
+description = "SPICE level-1 NMOS (Shichman-Hodges) with Meyer-type charges"
+definition = "spice_nmos"
+capabilities = ["dc", "ac", "td", "hb"]
+validity = "Level-1 square law; charge-conserving Meyer-type gate charges; bulk junction diodes with SPICE default IS and gmin; no temperature or noise"
+energy = "passive"
+noise = "unsupported"
+terminals = ["d", "g", "s", "b"]
+parameters = [
+  {name="vto", unit="volt", default=0.0},
+  {name="kp", unit="ampere_per_volt_squared", default=2e-05, lower=0, strict_lower=true},
+  {name="gamma", unit="sqrt_volt", default=0.0, lower=0},
+  {name="phi", unit="volt", default=0.6, lower=0, strict_lower=true},
+  {name="lambda", unit="per_volt", default=0.0, lower=0},
+  {name="rd", unit="ohm", default=0.0, lower=0},
+  {name="rs", unit="ohm", default=0.0, lower=0},
+  {name="cbd", unit="farad", default=0.0, lower=0},
+  {name="cbs", unit="farad", default=0.0, lower=0},
+  {name="cgso", unit="farad_per_meter", default=0.0, lower=0},
+  {name="cgdo", unit="farad_per_meter", default=0.0, lower=0},
+  {name="cgbo", unit="farad_per_meter", default=0.0, lower=0},
+  {name="tox", unit="meter", default=0.0, lower=0},
+  {name="w", unit="meter", default=0.0001, lower=0, strict_lower=true},
+  {name="l", unit="meter", default=0.0001, lower=0, strict_lower=true},
+  {name="m", unit="one", default=1.0, lower=0, strict_lower=true},
+  {name="gmin", unit="siemens", default=1e-12, lower=0}
+]
+
+[[models]]
+id = "spice.pmos"
+version = 1
+description = "SPICE level-1 PMOS (Shichman-Hodges) with Meyer-type charges"
+definition = "spice_pmos"
+capabilities = ["dc", "ac", "td", "hb"]
+validity = "Level-1 square law; charge-conserving Meyer-type gate charges; bulk junction diodes with SPICE default IS and gmin; no temperature or noise"
+energy = "passive"
+noise = "unsupported"
+terminals = ["d", "g", "s", "b"]
+parameters = [
+  {name="vto", unit="volt", default=0.0},
+  {name="kp", unit="ampere_per_volt_squared", default=2e-05, lower=0, strict_lower=true},
+  {name="gamma", unit="sqrt_volt", default=0.0, lower=0},
+  {name="phi", unit="volt", default=0.6, lower=0, strict_lower=true},
+  {name="lambda", unit="per_volt", default=0.0, lower=0},
+  {name="rd", unit="ohm", default=0.0, lower=0},
+  {name="rs", unit="ohm", default=0.0, lower=0},
+  {name="cbd", unit="farad", default=0.0, lower=0},
+  {name="cbs", unit="farad", default=0.0, lower=0},
+  {name="cgso", unit="farad_per_meter", default=0.0, lower=0},
+  {name="cgdo", unit="farad_per_meter", default=0.0, lower=0},
+  {name="cgbo", unit="farad_per_meter", default=0.0, lower=0},
+  {name="tox", unit="meter", default=0.0, lower=0},
+  {name="w", unit="meter", default=0.0001, lower=0, strict_lower=true},
+  {name="l", unit="meter", default=0.0001, lower=0, strict_lower=true},
+  {name="m", unit="one", default=1.0, lower=0, strict_lower=true},
+  {name="gmin", unit="siemens", default=1e-12, lower=0}
+]
+
+[[models]]
+id = "spice.njf"
+version = 1
+description = "SPICE level-1 N-channel JFET"
+definition = "spice_njf"
+capabilities = ["dc", "ac", "td", "hb"]
+validity = "Shichman-Hodges JFET with gate junctions (plus gmin) and depletion charges at 27 C; no noise"
+energy = "passive"
+noise = "unsupported"
+terminals = ["d", "g", "s"]
+parameters = [
+  {name="vto", unit="volt", default=-2.0},
+  {name="beta", unit="ampere_per_volt_squared", default=0.0001, lower=0, strict_lower=true},
+  {name="lambda", unit="per_volt", default=0.0, lower=0},
+  {name="rd", unit="ohm", default=0.0, lower=0},
+  {name="rs", unit="ohm", default=0.0, lower=0},
+  {name="cgs", unit="farad", default=0.0, lower=0},
+  {name="cgd", unit="farad", default=0.0, lower=0},
+  {name="is", unit="ampere", default=1e-14, lower=0, strict_lower=true},
+  {name="area", unit="one", default=1.0, lower=0, strict_lower=true},
+  {name="gmin", unit="siemens", default=1e-12, lower=0}
+]
+
+[[models]]
+id = "spice.pjf"
+version = 1
+description = "SPICE level-1 P-channel JFET"
+definition = "spice_pjf"
+capabilities = ["dc", "ac", "td", "hb"]
+validity = "Shichman-Hodges JFET with gate junctions (plus gmin) and depletion charges at 27 C; no noise"
+energy = "passive"
+noise = "unsupported"
+terminals = ["d", "g", "s"]
+parameters = [
+  {name="vto", unit="volt", default=-2.0},
+  {name="beta", unit="ampere_per_volt_squared", default=0.0001, lower=0, strict_lower=true},
+  {name="lambda", unit="per_volt", default=0.0, lower=0},
+  {name="rd", unit="ohm", default=0.0, lower=0},
+  {name="rs", unit="ohm", default=0.0, lower=0},
+  {name="cgs", unit="farad", default=0.0, lower=0},
+  {name="cgd", unit="farad", default=0.0, lower=0},
+  {name="is", unit="ampere", default=1e-14, lower=0, strict_lower=true},
+  {name="area", unit="one", default=1.0, lower=0, strict_lower=true},
+  {name="gmin", unit="siemens", default=1e-12, lower=0}
+]
+
+[[models]]
+id = "spice.vswitch"
+version = 1
+description = "Voltage-controlled switch (SPICE/LTspice S): event-driven hysteresis (vh >= 0) or smooth transition (vh < 0)"
+definition = "spice_vswitch"
+capabilities = ["dc", "ac", "td", "hb"]
+validity = "vh >= 0: two-mode switch (1/ron, 1/roff) with located threshold events vt+-vh in TD (vh = 0 hard switch), static analyses use the smooth vt+-vh transition (vh > 0) or the hard characteristic (vh = 0); vh < 0: log-conductance C1 smoothstep over vt+-|vh| in every analysis"
+energy = "passive"
+noise = "unsupported"
+terminals = ["p", "n", "cp", "cn"]
+parameters = [
+  {name="ron", unit="ohm", default=1.0, lower=0, strict_lower=true},
+  {name="roff", unit="ohm", default=1000000000000.0, lower=0, strict_lower=true},
+  {name="vt", unit="volt", default=0.0},
+  {name="vh", unit="volt", default=0.0}
+]

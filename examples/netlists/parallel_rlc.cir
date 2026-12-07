@@ -1,0 +1,8 @@
+* Ideal parallel tank with physical shunt loss, not a series RLC.
+.title Parallel RLC impedance resonator
+Rloss tank 0 100k
+Lres tank 0 1u
+Cres tank 0 1p
+* Reference metadata: this is NOT a resistor in an AC/DC solve.
+.port probe tank 0 50
+.end

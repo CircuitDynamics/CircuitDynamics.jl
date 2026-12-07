@@ -1,0 +1,105 @@
+name: Julia tests
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  OPENBLAS_NUM_THREADS: '1'
+
+jobs:
+  test:
+    name: Pkg.test (Julia ${{ matrix.julia-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        julia-version: ['1.10', '1.11', '1.12']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: ${{ matrix.julia-version }}
+      - uses: julia-actions/cache@v2
+      - uses: julia-actions/julia-buildpkg@v1
+      - uses: julia-actions/julia-runtest@v1
+
+  threads:
+    # Threaded paths (sweep, AC chunks, TD kernels/samples, HB samples) must be
+    # bitwise identical to serial; run their tests with four Julia threads.
+    name: Threaded tests (julia -t 4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1.11'
+      - uses: julia-actions/cache@v2
+      - uses: julia-actions/julia-buildpkg@v1
+      - name: Threaded test files
+        run: |
+          julia -t 4 --project=. --startup-file=no -e '
+            using Test, CircuitDynamics
+            @assert Threads.nthreads() == 4
+            @testset "julia -t 4" begin
+                for file in ("performance/threaded_worker.jl", "analysis/sparse_linear.jl",
+                             "analysis/hb_rf_blocks.jl", "performance/td_paths.jl",
+                             "examples/worked_examples.jl")
+                    include(joinpath("test", file))
+                end
+            end'
+
+  optional:
+    # Package extensions (Symbolics, SciMLBase) in the isolated environment test/optional.
+    name: Optional extensions
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1.11'
+      - uses: julia-actions/cache@v2
+      - name: Instantiate test/optional with this checkout
+        run: julia --project=test/optional --startup-file=no -e 'using Pkg; Pkg.develop(PackageSpec(path=pwd())); Pkg.instantiate()'
+      - name: Linear backends (Symbolics, SciMLBase)
+        run: julia --project=test/optional --startup-file=no test/optional/linear_backends.jl
+      - name: SciML nonlinear DAE
+        run: julia --project=test/optional --startup-file=no test/optional/nonlinear_sciml.jl
+
+  examples:
+    name: Examples
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1.11'
+      - uses: julia-actions/cache@v2
+      - uses: julia-actions/julia-buildpkg@v1
+      - name: Worked examples
+        run: |
+          for example in cmos_ring_oscillator bjt_amplifier diode_mixer_hb prima_rc_mesh \
+                         memristor_device vector_fit_touchstone first_solve_latency; do
+            echo "::group::$example"
+            julia --project=. --startup-file=no examples/$example.jl
+            echo "::endgroup::"
+          done
+          julia -t 4 --project=. --startup-file=no examples/threaded_sweep.jl
+      - name: Earlier examples
+        run: |
+          for example in network noise harmonic_balance hb_noise rlc_resonator netlist_resonator \
+                         parallel_rlc coupled_resonators snspd ntron galvanic_ntron snspd_netlist \
+                         network_reduction; do
+            echo "::group::$example"
+            julia --project=. --startup-file=no examples/$example.jl
+            echo "::endgroup::"
+          done
+      - name: Cold-start latency
+        run: julia --project=. --startup-file=no app/latency.jl

@@ -1,0 +1,9 @@
+* ideal T line: pulse into 25 ohm source, 50 ohm line (TD=1n), RC load
+V1 in 0 PULSE(0 1 0.2n 0.1n 0.1n 2n 10n)
+R1 in a 25
+T1 a 0 b 0 Z0=50 Td=1n
+R2 b 0 150
+C2 b 0 2p
+.options plotwinsize=0 numdgt=15
+.tran 0 12n 0 5p
+.end

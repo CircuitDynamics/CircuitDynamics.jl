@@ -1,0 +1,9 @@
+* Same resonator, driven through a 50-ohm source into a 50-ohm load.
+.title Driven netlist RLC resonator
+Vdrive source 0 DC 0 AC 1 0
+Rsource source input 50
+Rloss input rnode 5
+Lres rnode cap 1u
+Cres cap output 1p
+Rload output 0 50
+.end

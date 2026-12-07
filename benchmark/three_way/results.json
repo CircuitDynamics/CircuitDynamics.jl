@@ -1,0 +1,42 @@
+{
+  "host": "macOS-26.4-arm64-arm-64bit",
+  "machine": "arm64",
+  "python": "3.12.7",
+  "skrf": "2.3.0",
+  "reps": 7,
+  "rows": [
+    {
+      "sections": 10,
+      "points": 351,
+      "circuitdynamics_s": 0.002189292,
+      "circuitdynamics_first_call_s": 0.169071667,
+      "scikit_rf_s": 0.0010288748890161514,
+      "ltspice_wall_s": 0.06913283304311335,
+      "ltspice_logged_s": 0.002,
+      "max_abs_s21_diff_cd_vs_skrf": 4.608947016224445e-13,
+      "max_abs_s21_diff_ltspice_vs_skrf": 0.0010442187088101798
+    },
+    {
+      "sections": 100,
+      "points": 351,
+      "circuitdynamics_s": 0.005913208,
+      "circuitdynamics_first_call_s": 0.005171708,
+      "scikit_rf_s": 0.0069715408608317375,
+      "ltspice_wall_s": 0.081826499896124,
+      "ltspice_logged_s": 0.014,
+      "max_abs_s21_diff_cd_vs_skrf": 4.581187192301057e-12,
+      "max_abs_s21_diff_ltspice_vs_skrf": 0.010210182093437487
+    },
+    {
+      "sections": 1000,
+      "points": 351,
+      "circuitdynamics_s": 0.048132209,
+      "circuitdynamics_first_call_s": 0.043898292,
+      "scikit_rf_s": 0.06644687498919666,
+      "ltspice_wall_s": 0.21196679188869894,
+      "ltspice_logged_s": 0.143,
+      "max_abs_s21_diff_cd_vs_skrf": 4.344878780135181e-11,
+      "max_abs_s21_diff_ltspice_vs_skrf": 0.04148197584728137
+    }
+  ]
+}

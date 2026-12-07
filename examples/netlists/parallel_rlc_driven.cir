@@ -1,0 +1,9 @@
+* Same physical tank, driven by a peak-phasor Norton current source.
+.title Current-driven parallel RLC
+Rloss tank 0 100k
+Lres tank 0 1u
+Cres tank 0 1p
+* Positive current flows ground -> tank. DC flows through the ideal L short.
+Idrive 0 tank DC 1u AC 10u 0
+.port probe tank 0 50
+.end

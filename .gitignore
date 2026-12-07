@@ -1,0 +1,16 @@
+Manifest.toml
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+upstream/
+benchmark/results/
+examples/plots/*.svg
+examples/plots/*.html
+examples/plots/telegraph_ladder_*.cir
+*.jl.cov
+*.jl.mem
+docs/build/
+
+# local development plan
+TODO/

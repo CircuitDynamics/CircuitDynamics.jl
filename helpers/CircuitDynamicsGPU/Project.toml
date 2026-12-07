@@ -1,0 +1,31 @@
+name = "CircuitDynamicsGPU"
+uuid = "f17cf714-80ab-4efe-bd8a-796b2387509e"
+authors = ["CircuitDynamics.jl contributors"]
+version = "0.1.0"
+
+[deps]
+KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
+LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+CircuitDynamics = "f4d8e93b-706e-4e50-a216-845ac83d7f13"
+SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
+
+[weakdeps]
+CUDA = "052768ef-5323-5732-b1bb-66c8b64840ba"
+Metal = "dde4c033-4e86-420c-a63e-0dd931031962"
+
+[extensions]
+CircuitDynamicsGPUCUDAExt = "CUDA"
+CircuitDynamicsGPUMetalExt = "Metal"
+
+[compat]
+CUDA = "5, 6"
+KernelAbstractions = "0.9, 0.10"
+Metal = "1"
+CircuitDynamics = "0.1"
+julia = "1.10"
+
+[extras]
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[targets]
+test = ["Test"]

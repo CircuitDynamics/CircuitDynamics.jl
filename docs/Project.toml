@@ -1,0 +1,5 @@
+[deps]
+CircuitDynamics = "f4d8e93b-706e-4e50-a216-845ac83d7f13"
+Documenter = "e30172f5-a6a5-5a46-863b-614d45cd2de4"
+NetlistSchematics = "d6f85a5e-93e3-4be5-9d14-69ccdfb5f9b7"
+TikzPictures = "37f6aa50-8035-52d0-81c2-5a1d08754b2d"

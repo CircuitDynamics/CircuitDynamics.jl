@@ -1,0 +1,16 @@
+[deps]
+LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+OrdinaryDiffEqBDF = "6ad6398a-0878-4a85-9266-38940aa047c8"
+OrdinaryDiffEqRosenbrock = "43230ef6-c299-4910-a778-202eb28ce4ce"
+CircuitDynamics = "f4d8e93b-706e-4e50-a216-845ac83d7f13"
+SciMLBase = "0bca4576-84f4-4d90-8ffe-ffa030f20462"
+Symbolics = "0c5d862f-8b57-4792-8d23-62f2024744c7"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[compat]
+OrdinaryDiffEqBDF = "1.26"
+OrdinaryDiffEqRosenbrock = "1.31"
+CircuitDynamics = "0.1"
+SciMLBase = "2.155"
+Symbolics = "7.39"
+julia = "1.10"

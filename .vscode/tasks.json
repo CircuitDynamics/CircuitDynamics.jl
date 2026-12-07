@@ -1,0 +1,38 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "Benchmark: export LTspice references",
+			"type": "shell",
+			"command": "/usr/bin/env",
+			"args": [
+				"OPENBLAS_NUM_THREADS=1",
+				"/Applications/Julia-1.11.app/Contents/Resources/julia/bin/julia",
+				"--startup-file=no",
+				"--project=.",
+				"benchmark/ltspice_export.jl",
+				"benchmark/results/ltspice",
+				"3",
+				"1000"
+			],
+			"isBackground": false,
+			"problemMatcher": []
+		},
+		{
+			"label": "Benchmark: run LTspice comparison",
+			"type": "shell",
+			"command": "${workspaceFolder}/.venv/bin/python",
+			"args": [
+				"benchmark/ltspice.py",
+				"--output",
+				"benchmark/results/ltspice",
+				"--repetitions",
+				"3",
+				"--timeout",
+				"120"
+			],
+			"isBackground": false,
+			"problemMatcher": []
+		}
+	]
+}

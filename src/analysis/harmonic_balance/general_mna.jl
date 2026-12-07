@@ -1,0 +1,369 @@
+export NonlinearHBProblem, NonlinearHBResult
+
+"""
+Frequency-domain linear term of the HB engine: an `n × p` incidence `A` and one
+`p × p` admittance per engine column (`Y[1]` at DC, `Y[j+1]` at `omega[j]`).
+It contributes `A*Y(ωⱼ)*Aᵀ*Xⱼ` to every retained column (residual, `J*v`,
+preconditioner and assembly). Only the real part of the DC admittance is used;
+frontends validate that it is real (`block_admittance`, `HBProblem`). Nonlinear
+AC reuses the type with one admittance per analysis frequency.
+"""
+struct _HBLinearTerm
+    A::SparseMatrixCSC{Float64,Int}
+    Y::Vector{Matrix{ComplexF64}}
+    entries::Vector{NTuple{2,Int}}
+    function _HBLinearTerm(A::SparseMatrixCSC{Float64,Int}, Y::Vector{Matrix{ComplexF64}})
+        p = size(A, 2)
+        all(y -> size(y) == (p, p), Y) || throw(DimensionMismatch("linear term admittance must be ports × ports"))
+        entries = [(a, b) for b in 1:p for a in 1:p if any(y -> !iszero(y[a, b]), Y)]
+        new(A, Y, entries)
+    end
+end
+
+
+"""General MNA periodic HB; positive coefficients are half-peak, DC exactly real."""
+struct NonlinearHBProblem
+    circuit::CompiledNonlinearCircuit
+    f0::Float64
+    harmonics::Int
+    source::Matrix{ComplexF64}
+    sources::Dict{String,Vector{ComplexF64}}
+    samples::Int
+    synthesis::Matrix{Float64}
+    analysis::Matrix{Float64}
+    spectral_derivative::Matrix{Float64}
+    linear_blocks::Vector{Any}
+    terms::Vector{_HBLinearTerm}
+end
+"""
+    NonlinearHBProblem(circuit, f0, harmonics; source_spectra=Dict(),
+                       samples=nothing, oversample=2, winding=0, linear_blocks=[])
+
+Construct periodic general-MNA HB from the circuit's original storage/static
+laws. `f0` is in Hz; DC coefficients are real and positive-frequency source
+coefficients are half-peak. By default the collocation grid has the smallest
+FFT-friendly (2·3·5-smooth) size `N ≥ oversample*(2harmonics+1)`; `oversample=2`
+(default) projects cubic products of retained harmonics without aliasing and
+`oversample=1` selects minimal `N ≥ 2harmonics+1` sampling (aliasing is then
+the caller's responsibility). An explicit `samples` must be at least
+`4harmonics+1`. The supported phase representation is libration without
+winding. Refine harmonics and samples separately from the Newton tolerance.
+
+`linear_blocks` embeds frequency-domain `LinearBlock`s (S-parameter
+`Network`s, `RealMultiport`s, `RationalModel`s or `Y(f)` callables) between
+circuit nodes; each contributes `A·Y(k f0)·Aᵀ` exactly at every retained
+harmonic (DC included, see `LinearBlock` for the DC policy). Their admittances
+are evaluated once at construction.
+"""
+function NonlinearHBProblem(c::CompiledNonlinearCircuit,f0,harmonics;
+        source_spectra=Dict(),samples=nothing,oversample=2,winding=0,linear_blocks=[])
+    _nl_capability(c,:hb)
+    winding == 0 || throw(ArgumentError("periodic phase HB supports librating states only; winding is unsupported"))
+    f = _transient_real(f0,"fundamental frequency";minimum=0,strict=true)
+    h = _hb_integer(harmonics,"harmonics")
+    ns = if samples === nothing
+        factor = _transient_real(oversample,"HB oversample";minimum=1)
+        _hb_fft_size(ceil(Int,factor*(2h+1)))
+    else
+        _hb_integer(samples,"collocation samples";minimum=max(1,4h+1))
+    end
+    isfinite(2π*f*max(h,1)) || throw(ArgumentError("harmonic angular frequency overflow"))
+    values = _circuit_spectra(c,h,source_spectra)
+    rhs = hcat([_circuit_rhs(c,values,k) for k in 1:h+1]...)
+    source = Matrix{ComplexF64}(rhs)
+    _hb_validate_spectrum(source,"HB source")
+    d = 2h+1
+    B,A,T = zeros(ns,d),zeros(d,ns),zeros(d,d)
+    for s in 1:ns
+        phase = 2π*(s-1)/ns
+        B[s,1]=1; A[1,s]=1/ns
+        for k in 1:h
+            sn,cs = sincos(k*phase)
+            B[s,2k]=2cs; B[s,2k+1]=-2sn
+            A[2k,s]=cs/ns; A[2k+1,s]=-sn/ns
+            T[2k,2k+1]=-2π*f*k; T[2k+1,2k]=2π*f*k
+        end
+    end
+    for b in c.blocks
+        b.instance.implementation.validity == :librating_phase || continue
+        p = only(b.instance.ports)
+        for e in c.netlist.elements
+            e.kind == :V || continue
+            a = _incidence(c.nodes,e.positive,e.negative,length(c.unknown_names))
+            (a == b.map[1,:] || a == -b.map[1,:]) &&
+                !iszero(real(values[e.name][1])) &&
+                throw(ArgumentError("imposed mean junction voltage requires phase winding; librating HB cannot represent it"))
+        end
+    end
+    blocks = _linear_blocks(linear_blocks)
+    terms = _linear_block_terms(c,blocks,[k*f for k in 0:h])
+    return NonlinearHBProblem(c,f,h,source,values,ns,B,A,T,Vector{Any}(blocks),terms)
+end
+
+function _nl_hb_evaluate(p::NonlinearHBProblem,x; jacobian=true)
+    c = p.circuit
+    n,d = length(c.unknown_names),2p.harmonics+1
+    length(x)==n*d || throw(DimensionMismatch("HB coordinate count mismatch"))
+    X = reshape(x,n,d)
+    samples = X*p.synthesis'
+    q,f = zeros(n,p.samples),zeros(n,p.samples)
+    J = jacobian ? zeros(n*d,n*d) : nothing
+    Aq = p.spectral_derivative*p.analysis
+    for s in 1:p.samples
+        v = nonlinear_values(c,view(samples,:,s))
+        q[:,s] .= v.q; f[:,s] .= v.f
+        if jacobian
+            for b in 1:d, a in 1:d
+                row_offset, column_offset = (a-1)*n, (b-1)*n
+                synthesis = p.synthesis[s,b]
+                charge_weight, static_weight = Aq[a,s], p.analysis[a,s]
+                for column in 1:n, row in 1:n
+                    J[row_offset+row,column_offset+column] += synthesis*(
+                        charge_weight*v.dq[row,column]+static_weight*v.df[row,column])
+                end
+            end
+        end
+    end
+    R = q*Aq'+f*p.analysis'-reshape(hb_coordinates(p.source),n,d)
+    if !isempty(p.terms)
+        L = _hb_terms_matrix(p.terms,n,p.harmonics)
+        R .+= reshape(L*x,n,d)
+        J === nothing || (J .+= L)
+    end
+    all(isfinite,R) && (J === nothing || all(isfinite,J)) ||
+        throw(DomainError(x,"harmonic-balance assembly overflow"))
+    return vec(R),J
+end
+hb_residual(p::NonlinearHBProblem,X) =
+    hb_coefficients(first(_nl_hb_evaluate(p,hb_coordinates(X);jacobian=false)),length(p.circuit.unknown_names),p.harmonics)
+hb_jacobian(p::NonlinearHBProblem,X) = last(_nl_hb_evaluate(p,hb_coordinates(X)))
+
+"""
+Converged general-MNA HB solution. `jacobian` is the real-coordinate HB
+Jacobian at the solution: a dense `Matrix{Float64}` when
+`n·(2H+1) ≤ dense_jacobian_limit` (default 2000), otherwise a
+`SparseMatrixCSC{Float64,Int}` (same layout, see `hb_coordinates`).
+"""
+struct NonlinearHBResult
+    circuit::CompiledNonlinearCircuit
+    problem::NonlinearHBProblem
+    f0::Float64
+    state::Matrix{ComplexF64}
+    residual::Matrix{ComplexF64}
+    residual_norm::Float64
+    iterations::Int
+    converged::Bool
+    tolerance::Float64
+    samples::Int
+    jacobian::Union{Matrix{Float64},SparseMatrixCSC{Float64,Int}}
+    solver::Symbol
+    linear_iterations::Int
+    continuation_steps::Int
+end
+
+_hb_engine(p::NonlinearHBProblem; kwargs...) = _HBEngine(p.circuit, [p.samples],
+    [[k] for k in 1:p.harmonics], [2π*p.f0*k for k in 1:p.harmonics], hb_coordinates(p.source);
+    terms=p.terms, kwargs...)
+
+# Initial Fourier matrix (n × columns) from `initial` or the DC operating point.
+# With `pad=true` (single tone) an initial spectrum with fewer harmonics is
+# zero-extended (harmonic-count warm start).
+function _hb_initial(c, columns, initial, operating_point, sources, result_type;
+                     terms=_HBLinearTerm[], pad=false)
+    n = length(c.unknown_names)
+    X = zeros(ComplexF64, n, columns)
+    if initial !== nothing
+        initial isa result_type && (initial=initial.state)
+        if pad && initial isa AbstractMatrix && size(initial,1)==n && 1<=size(initial,2)<columns
+            X[:,1:size(initial,2)] .= initial
+        else
+            size(initial)==size(X) || throw(DimensionMismatch("HB initial spectrum mismatch"))
+            X .= initial
+        end
+    elseif operating_point === :auto
+        dc = Dict(name=>real(values[1]) for (name,values) in sources)
+        X[:,1] .= isempty(terms) ? solve_dc(c; sources=dc).state :
+            _nl_dc_with_terms(c,[_HBLinearTerm(t.A,[t.Y[1]]) for t in terms],
+                _nl_static_sources(c,dc,:dc),zeros(n)).state
+    elseif operating_point !== nothing
+        operating_point isa NonlinearOperatingPoint && operating_point.circuit === c ||
+            throw(ArgumentError("HB operating point must belong to this circuit"))
+        X[:,1] .= operating_point.state
+    else
+        throw(ArgumentError("HB requires explicit operating_point (or :auto) or Fourier initial guess"))
+    end
+    return X
+end
+
+function _hb_store_jacobian(e, mode::Symbol, dense_limit::Integer)
+    mode in (:auto, :dense, :sparse) ||
+        throw(ArgumentError("store_jacobian must be :auto, :dense or :sparse"))
+    J = _hb_assemble(e)
+    return mode === :dense || (mode === :auto && size(J,1) <= dense_limit) ? Matrix(J) : J
+end
+
+# Converged-Jacobian nonsingularity check: sparse factorization (as `_nl_newton`)
+# for direct-sized problems, preconditioner pivots + GMRES probe otherwise.
+function _hb_check_converged!(e, run, J)
+    run.solver === :direct || size(J,1) <= run.linear.fallback_limit ||
+        return _hb_krylov_singularity_check!(e, run)
+    try
+        factorize!(LinearSolveCache(; context="hb converged Jacobian"),
+            J isa SparseMatrixCSC ? J : sparse(J))
+    catch err
+        err isa CircuitSolveError || rethrow()
+        throw(NonlinearConvergenceError(:hb,:singular,run.iterations,run.residual_norm,err.message))
+    end
+    return nothing
+end
+
+"""
+Cheap singularity check of the converged Krylov-sized HB Jacobian: every
+harmonic preconditioner block must factor without a singular pivot, and a
+preconditioned GMRES solve of `J z = b` (fixed deterministic `b`) must reach
+`rtol=1e-8` without stagnation or breakdown and give a finite `z`.
+"""
+function _hb_krylov_singularity_check!(e, run)
+    fail(message) = throw(NonlinearConvergenceError(:hb,:singular,run.iterations,run.residual_norm,
+        "converged HB Jacobian is singular or numerically rank deficient: "*message))
+    try
+        _hb_precondition_factor!(e)
+    catch err
+        err isa CircuitSolveError || rethrow()
+        fail("harmonic preconditioner block ("*err.message*")")
+    end
+    N = e.n*e.d
+    b = [isodd(i) ? 1.0 : -0.5 for i in 1:N]
+    ws = _hb_gmres_workspace!(run.linear, N)
+    Krylov.gmres!(ws, _HBScaledJacobian(e), b; N=_HBPreconditioner(e), restart=true,
+        rtol=1e-8, atol=0.0, itmax=run.linear.itmax)
+    z, stats = ws.x, ws.stats
+    check = similar(b)
+    mul!(check, _HBScaledJacobian(e), z)
+    relative = norm(check .- b)/norm(b)
+    all(isfinite, z) && relative <= 1e-6 ||
+        fail("GMRES probe stagnated (relative residual $(relative), status: $(stats.status))")
+    return nothing
+end
+
+# Harmonic counts of the continuation stages (strictly increasing, below `h`).
+function _hb_harmonic_stages(steps, h)
+    stages = if steps === :auto
+        unique(filter(k -> 1 <= k < h, [cld(h,4), cld(h,2)]))
+    else
+        steps isa AbstractVector || throw(ArgumentError("harmonic_steps must be :auto or a vector of harmonic counts"))
+        [_hb_integer(k,"harmonic_steps entry";minimum=0) for k in steps]
+    end
+    issorted(stages; lt=<=) && all(<(h), stages) ||
+        throw(ArgumentError("harmonic_steps must be strictly increasing and below the problem's harmonics"))
+    return stages
+end
+
+# Same circuit, sources, blocks and oversampling with fewer harmonics.
+function _hb_truncated_problem(p::NonlinearHBProblem, hs::Int)
+    spectra = Dict(name => values[1:(hs+1)] for (name,values) in p.sources)
+    return NonlinearHBProblem(p.circuit, p.f0, hs; source_spectra=spectra,
+        oversample=p.samples/(2p.harmonics+1), linear_blocks=p.linear_blocks)
+end
+
+function _hb_newton_options(atol, rtol, maxiter, max_backtracks, reference)
+    a = _transient_real(atol,"Newton atol";minimum=0)
+    r = _transient_real(rtol,"Newton rtol";minimum=0)
+    tolerance = a+r*max(1.0,reference)
+    tolerance>0 && isfinite(tolerance) || throw(ArgumentError("Newton tolerance must be finite and positive"))
+    return (; tolerance, maxiter=_hb_integer(maxiter,"maxiter"),
+        max_backtracks=_hb_integer(max_backtracks,"max_backtracks"))
+end
+
+"""
+    solve_hb(problem::NonlinearHBProblem; initial=nothing, operating_point=nothing,
+             atol=1e-10, rtol=1e-8, maxiter=80, max_backtracks=40,
+             solver=:auto, continuation=:auto, direct_limit=2000,
+             gmres_memory=50, gmres_itmax=500, continuation_steps=200,
+             store_jacobian=:auto, dense_jacobian_limit=2000,
+             harmonic_steps=nothing, threads=:auto)
+
+Solve the retained real Fourier equations with damped Newton on an FFT
+residual (FFTW plans built once per solve). Supply a full Fourier initial
+guess, this circuit's explicit nonlinear operating point, or
+`operating_point=:auto` (computes `solve_dc` with the spectra's DC values first).
+
+`solver=:direct` factors the sparse HB Jacobian (`LinearSolveCache`);
+`solver=:krylov` uses matrix-free Jacobian products with restarted GMRES,
+right-preconditioned by the harmonic block-diagonal time-averaged Jacobian, and
+Eisenstat–Walker inexact-Newton tolerances. `:auto` picks direct when
+`n·(2H+1) ≤ direct_limit`. `continuation=:auto` retries a failed Newton solve by
+ramping the AC source amplitude (adaptive steps, pseudo-arclength fallback on
+folds); `:always` starts with continuation and `:none` disables it. Only a
+solution converged at full amplitude is returned.
+
+Harmonic-count continuation: `harmonic_steps` (increasing harmonic counts
+below `harmonics`, or `:auto` for `[⌈H/4⌉, ⌈H/2⌉]`) solves truncated problems
+first and warm-starts each larger stage with the zero-extended previous
+spectrum (`initial` may itself be a result or spectrum with fewer harmonics).
+`threads` (`:auto`, `true`, `false` or a count) enables deterministic threaded
+per-sample device evaluation and per-harmonic preconditioner factorization;
+`:auto` threads when Julia has several threads and `n·samples ≥ 4096`.
+
+The converged Jacobian is checked for singularity: by a sparse factorization
+when it is direct-sized, otherwise cheaply by the preconditioner pivots and a
+preconditioned GMRES probe (stagnation/breakdown raises
+`NonlinearConvergenceError(:hb, :singular, …)`).
+
+Residual tolerances use the declared row scales, not waveform error bounds.
+Convergence does not certify dynamical stability or harmonic truncation error.
+Unsupported phase trajectories and convergence failures are explicit errors.
+"""
+function solve_hb(p::NonlinearHBProblem;initial=nothing,operating_point=nothing,
+        atol=1e-10,rtol=1e-8,maxiter=80,max_backtracks=40,solver=:auto,
+        continuation=:auto,direct_limit=2000,gmres_memory=50,gmres_itmax=500,
+        continuation_steps=200,store_jacobian=:auto,dense_jacobian_limit=2000,
+        harmonic_steps=nothing,threads=:auto)
+    c=p.circuit
+    n,h = length(c.unknown_names),p.harmonics
+    if harmonic_steps !== nothing
+        initial === nothing ||
+            throw(ArgumentError("harmonic_steps builds its own warm starts; do not also pass initial"))
+        for hs in _hb_harmonic_stages(harmonic_steps,h)
+            stage = solve_hb(_hb_truncated_problem(p,hs);initial,operating_point,atol,rtol,
+                maxiter,max_backtracks,solver,continuation,direct_limit,gmres_memory,gmres_itmax,
+                continuation_steps,store_jacobian=:sparse,threads)
+            initial = stage.state
+        end
+    end
+    X = _hb_initial(c,h+1,initial,operating_point,p.sources,NonlinearHBResult;terms=p.terms,pad=true)
+    scales = repeat(c.row_scales,2h+1)
+    options = _hb_newton_options(atol,rtol,maxiter,max_backtracks,
+        norm(hb_coordinates(p.source)./scales,Inf))
+    e = _hb_engine(p;threads)
+    run = _hb_drive!(e,hb_coordinates(X);solver,continuation,options...,direct_limit,
+        gmres_memory,gmres_itmax,continuation_steps)
+    J = _hb_store_jacobian(e,store_jacobian,_hb_integer(dense_jacobian_limit,"dense_jacobian_limit"))
+    _hb_check_converged!(e,run,J)
+    state = hb_coefficients(run.x,n,h)
+    samples = reshape(run.x,n,2h+1)*p.synthesis'
+    for b in c.blocks
+        b.instance.implementation.validity == :librating_phase || continue
+        y = b.map*samples
+        critical = constitutive_values(b.instance.implementation,zeros(3)).df[1,3]
+        abs(real(dot(b.map[1,:],state[:,1]))) <= 1e-12 &&
+            maximum(abs,y[3,:]) < π &&
+            abs(real(dot(b.map[2,:],state[:,1]))) < critical*(1-128eps()) ||
+            throw(ArgumentError("HB junction trajectory leaves the zero phase well or has mean voltage; winding/running states unsupported"))
+        abs(real(dot(b.map[3,:],state[:,1]))) < π/2 ||
+            throw(ArgumentError("HB junction mean phase is on an unstable/out-of-well branch"))
+    end
+    residual = hb_coefficients(run.residual,n,h)
+    return NonlinearHBResult(c,p,p.f0,state,residual,run.residual_norm,run.iterations,
+        true,run.tolerance,p.samples,J,run.solver,run.linear.linear_iterations,
+        run.continuation_steps)
+end
+hb_jacobian(r::NonlinearHBResult) = copy(r.jacobian)
+function hb_waveform(r::NonlinearHBResult,times)
+    t = [_transient_real(v,"HB reconstruction time") for v in times]
+    x = repeat(real.(r.state[:,1]),1,length(t))
+    for k in 1:r.problem.harmonics
+        x .+= 2real.(r.state[:,k+1]*transpose(exp.(2π*im*k*r.f0.*t)))
+    end
+    return x
+end

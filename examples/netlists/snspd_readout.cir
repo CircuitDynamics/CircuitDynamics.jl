@@ -1,0 +1,10 @@
+* Qualitative thesis Figure 1-1 circuit: current-biased SNSPD / 50 ohm readout.
+* Lwire is a host; attach HotspotModel programmatically for nonlinear transients.
+* 200 nH is a disclosed example choice, not a recovered thesis fit.
+.title SNSPD with parallel readout and zero-power synthetic photon control
+Ibias 0 readout DC 18u
+Rreadoutshunt readout 0 50
+Lwire readout 0 200n
+Iphoton 0 photon PULSE(0 1u 10n 1p 1p 1p 20n)
+Vphotonprobe photon 0 DC 0
+.end

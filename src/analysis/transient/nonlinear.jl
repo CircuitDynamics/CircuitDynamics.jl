@@ -1,0 +1,1597 @@
+export NonlinearTransientResult, TransientEvent
+
+"""
+    TransientEvent(time, device, guard, kind, before, after)
+
+One located event of a TD run: `device` instance name, guard
+index, the `kind` label returned by the device's `event_apply!`, and the
+device's local coordinates (terminal voltages, internal states) before and
+after the transition (internal states may be reset).
+"""
+struct TransientEvent
+    time::Float64
+    device::String
+    guard::Int
+    kind::Symbol
+    before::Vector{Float64}
+    after::Vector{Float64}
+end
+
+const _NL_SOURCE_LAWS = Union{SinusoidalSource,PulseSource,PWLSource,ExpSource,SFFMSource}
+
+function _nl_law(name, law)
+    law isa Bool &&
+        throw(ArgumentError("waveform $name must be a real constant, source law or callable law(t), not Bool"))
+    (law isa Real || law isa _NL_SOURCE_LAWS) && return law
+    applicable(law, 0.0) ||
+        throw(ArgumentError("waveform $name must be a real constant, source law or callable law(t)"))
+    return law
+end
+function _nl_laws(c,waveforms)
+    elements = filter(e->e.kind in (:V,:I),c.netlist.elements)
+    overrides = _transient_overrides(waveforms,getfield.(elements,:name),"waveform")
+    return [(name=e.name,stamp=c.source_stamps[e.name],
+             law=_nl_law(e.name,get(overrides,e.name,e.waveform===nothing ? e.dc : e.waveform)),
+             indices=findall(!iszero,c.source_stamps[e.name]))
+            for e in elements]
+end
+function _nl_inputs(c,laws,t)
+    values,rhs = _transient_inputs(laws,length(c.unknown_names),t)
+    rate = zeros(length(rhs))
+    for l in laws
+        rate .+= l.stamp .* _model_source_rate(l.law,t)
+    end
+    return values,rhs,rate
+end
+# Non-allocating forcing for the step loop (values validated like _transient_inputs).
+# Only stamp nonzeros are added (zero entries would add exact zeros); the
+# error message is built only on failure.
+function _nl_rhs!(rhs,values,laws,t)
+    fill!(rhs,0.0)
+    for (k,l) in enumerate(laws)
+        value = _nl_law_value(l.law,t)
+        v = value isa Real && !(value isa Bool) && isfinite(value) ? Float64(value) :
+            _transient_real(value,"source $(l.name) at t=$t s")
+        values[k] = v
+        stamp = l.stamp
+        @inbounds for i in l.indices
+            rhs[i] += stamp[i]*v
+        end
+    end
+    all(isfinite,rhs) || throw(CircuitSolveError("transient sources overflowed at t=$t s"))
+    return rhs
+end
+
+"""
+Nonlinear TD samples. `time`/`state`/`derivative`/`currents`/`sources` are at
+the requested output times (plus every accepted step when `save_steps=true`).
+`steps` counts accepted integration steps and `refinements` rejected ones
+(Newton failures and, in adaptive mode, local-error rejections);
+`accepted_steps`/`rejected_steps` repeat them explicitly. `newton_iterations`
+is the total number of corrector Newton iterations and `step_times` lists every
+accepted step time when `save_steps=true` (otherwise empty).
+`events` lists located device events (`TransientEvent`, see `event_times`);
+`error_ratio` is the largest local-error ratio (≤ 1) of the accepted adaptive
+steps (`NaN` in legacy mode).
+`energy_tracking` reports whether `energy_balance` used source power integrated
+over every accepted step (`true`) or over the output samples only (`false`).
+"""
+struct NonlinearTransientResult
+    circuit::CompiledNonlinearCircuit
+    time::Vector{Float64}
+    state::Matrix{Float64}
+    derivative::Matrix{Float64}
+    currents::Dict{String,Vector{Float64}}
+    sources::Dict{String,Vector{Float64}}
+    stored_energy::Vector{Float64}
+    energy_balance::Vector{Float64}
+    method::Symbol
+    steps::Int
+    refinements::Int
+    accepted_steps::Int
+    rejected_steps::Int
+    newton_iterations::Int
+    step_times::Vector{Float64}
+    adaptive::Bool
+    energy_tracking::Bool
+    events::Vector{TransientEvent}
+    error_ratio::Float64
+end
+NonlinearTransientResult(c, time, state, derivative, currents, sources, stored, balance, method, steps,
+        refinements, accepted, rejected, iterations, step_times, adaptive, tracking, events=TransientEvent[]) =
+    NonlinearTransientResult(c, time, state, derivative, currents, sources, stored, balance, method, steps,
+        refinements, accepted, rejected, iterations, step_times, adaptive, tracking, events, NaN)
+
+# Extension points for devices outside `c.blocks` (N-terminal devices,
+# `c.devices`/terminal-device groups): stored energy and dissipated power at state `x`, and terminal
+# currents added to the result's `currents` from the `state`/`derivative`
+# sample matrices. Defaults: no such devices. Energy-contract checks for those
+# devices belong in `_nl_device_energy`.
+#
+# N-terminal `TerminalDevice` charges are not generally conservative (e.g. Meyer
+# gate capacitances), so their stored energy is undefined: circuits with such
+# devices report `NaN` stored energy / balance and reject `energy=true`.
+_nl_has_terminal_devices(c) = hasproperty(c, :devices) && !isempty(c.devices)
+# Stored energy is not tracked with N-terminal devices or ideal T lines (energy
+# travelling on a line).
+_nl_energy_undefined(c) = _nl_has_terminal_devices(c) || _has_tlines(c)
+_nl_device_energy(c,x) = _nl_energy_undefined(c) ? NaN : 0.0
+_nl_device_dissipation(c,x) = _nl_energy_undefined(c) ? NaN : 0.0
+# `events`/`times`: event devices are evaluated in the mode valid at each sample.
+function _nl_device_currents!(currents,c,state,derivative,events=nothing,times=nothing)
+    _nl_has_terminal_devices(c) || return currents
+    for b in c.devices
+        m = b.instance.implementation
+        d = events === nothing ? nothing : findfirst(==(b.instance.name),events.names)
+        nt = length(m.terminals)
+        out = [zeros(size(state,2)) for _ in 1:nt]
+        y, ydot = zeros(length(b.cols)), zeros(length(b.cols))
+        for k in axes(state,2)
+            d === nothing || event_state!(events.devices[d],events.states[d][searchsortedfirst(events.state_times[d],times[k])])
+            for (i,j) in enumerate(b.cols)
+                y[i] = j == 0 ? 0.0 : state[j,k]
+                ydot[i] = j == 0 || derivative === nothing ? 0.0 : derivative[j,k]
+            end
+            v = device_values(m,y)
+            current = v.f .+ v.dq*ydot
+            for t in 1:nt
+                out[t][k] = current[t]
+            end
+        end
+        for (t,terminal) in enumerate(m.terminals)
+            currents["$(b.instance.name).$(terminal)"] = out[t]
+        end
+    end
+    return currents
+end
+
+function _nl_energy(c,x,branches=_transient_branches(c))
+    _nl_energy_undefined(c) && return NaN
+    energy = _transient_energy(branches,x)
+    for b in c.blocks
+        b.instance.implementation.energy == :unverified &&
+            throw(ArgumentError("TD energy bookkeeping needs a declared constitutive energy/loss contract"))
+        energy += constitutive_energy(b.instance.implementation,b.map*x)
+    end
+    return _hb_device_value(energy,"stored energy")
+end
+function _nl_power(c,x,values,branches=_transient_branches(c))
+    _nl_energy_undefined(c) && return NaN
+    p = _transient_power(branches,x,values)
+    for b in c.blocks
+        p -= constitutive_dissipation(b.instance.implementation,b.map*x)
+    end
+    return _hb_device_value(p,"source power minus losses")
+end
+
+# Constitutive blocks grouped by concrete model type and coordinate count, so
+# energy/loss kernels are called through a typed function barrier (one dynamic
+# dispatch per group instead of per block and sample). The local maps of a
+# group are flattened into one CSR-like array set (`ptr[(k-1)N+j]` ranges of
+# `col`/`val`), filled into a reused coordinate buffer per block.
+struct _NLBlockGroup{T}
+    models::Vector{T}
+    ptr::Vector{Int}
+    col::Vector{Int}
+    val::Vector{Float64}
+    y::Vector{Float64}
+end
+struct _NLEnergyWorkspace
+    circuit::CompiledNonlinearCircuit
+    terms::_BranchTerms
+    groups::Vector{Any}
+    unverified::Bool
+    undefined::Bool
+end
+function _NLEnergyWorkspace(c,branches=_transient_branches(c))
+    keys,groups = Any[],Any[]
+    for b in c.blocks
+        m = b.instance.implementation
+        S = parent(b.map)
+        N = size(S,2)
+        key = (typeof(m),N)
+        k = findfirst(isequal(key),keys)
+        if k === nothing
+            push!(keys,key)
+            push!(groups,_NLBlockGroup(typeof(m)[],[1],Int[],Float64[],zeros(N)))
+            k = length(groups)
+        end
+        g = groups[k]
+        push!(g.models,m)
+        rv,nz = rowvals(S),nonzeros(S)
+        for j in 1:N
+            for p in nzrange(S,j)
+                push!(g.col,rv[p]); push!(g.val,nz[p])
+            end
+            push!(g.ptr,length(g.col)+1)
+        end
+    end
+    unverified = any(b->b.instance.implementation.energy == :unverified,c.blocks)
+    return _NLEnergyWorkspace(c,_branch_terms(branches),groups,unverified,_nl_energy_undefined(c))
+end
+@inline function _nl_block_local!(g::_NLBlockGroup,k,x)
+    y = g.y
+    N = length(y)
+    base = (k-1)*N
+    @inbounds for j in 1:N
+        s = 0.0
+        for p in g.ptr[base+j]:g.ptr[base+j+1]-1
+            s += g.val[p]*x[g.col[p]]
+        end
+        y[j] = s
+    end
+    return y
+end
+function _nl_group_energy(g::_NLBlockGroup,x)
+    e = 0.0
+    for k in eachindex(g.models)
+        e += constitutive_energy(g.models[k],_nl_block_local!(g,k,x))
+    end
+    return e
+end
+function _nl_group_loss(g::_NLBlockGroup,x)
+    p = 0.0
+    for k in eachindex(g.models)
+        p += constitutive_dissipation(g.models[k],_nl_block_local!(g,k,x))
+    end
+    return p
+end
+function _nl_energy(w::_NLEnergyWorkspace,x)
+    w.unverified &&
+        throw(ArgumentError("TD energy bookkeeping needs a declared constitutive energy/loss contract"))
+    w.undefined && return NaN
+    energy = _transient_energy(w.terms,x)
+    for g in w.groups
+        energy += _nl_group_energy(g,x)
+    end
+    return _hb_device_value(energy,"stored energy")
+end
+function _nl_power(w::_NLEnergyWorkspace,x,values)
+    w.undefined && return NaN
+    p = _transient_power(w.terms,x,values)
+    for g in w.groups
+        p -= _nl_group_loss(g,x)
+    end
+    return _hb_device_value(p,"source power minus losses")
+end
+
+# Non-allocating `_nl_inputs` (values, forcing and forcing rate at `t`).
+function _nl_inputs!(values,rhs,rate,laws,t)
+    _nl_rhs!(rhs,values,laws,t)
+    fill!(rate,0.0)
+    for l in laws
+        v = _model_source_rate(l.law,t)
+        stamp = l.stamp
+        @inbounds for i in l.indices
+            rate[i] += stamp[i]*v
+        end
+    end
+    return values,rhs,rate
+end
+
+# ---------------------------------------------------------------------------
+# Output samples: state, consistent rate, sources, stored energy and power.
+
+_td_inner(ev::NonlinearEvaluator) = ev
+
+# Per-task output workspace. `prime` is the rate-matrix factorization at the
+# first sample: every task (and the serial path) refactors from that pivot
+# order, and restarts from it after a pivoting fallback, so each sample's
+# arithmetic is independent of how samples are split over tasks.
+struct _TDOutputWork{E,R}
+    ev::E
+    rate::R
+    energy::_NLEnergyWorkspace
+    values::Vector{Float64}
+    rhs::Vector{Float64}
+    rhsrate::Vector{Float64}
+end
+function _TDOutputWork(c,ev,energy,nlaws)
+    n = length(c.unknown_names)
+    return _TDOutputWork(ev,_NLRateWorkspace(c,ev),energy,zeros(nlaws),zeros(n),zeros(n))
+end
+_nl_energy_copy(w::_NLEnergyWorkspace) = _NLEnergyWorkspace(w.circuit,w.terms,
+    Any[_NLBlockGroup(g.models,g.ptr,g.col,g.val,zeros(length(g.y))) for g in w.groups],w.unverified,w.undefined)
+
+function _td_output_sample!(o::_TDOutputWork,laws,τ,x)
+    _nl_inputs!(o.values,o.rhs,o.rhsrate,laws,τ)
+    evaluate!(o.ev,x)
+    fallbacks = o.rate.cache.refactor_fallbacks
+    xdot = _nl_rate_from!(o.rate,o.ev,o.rhs,o.rhsrate)
+    return xdot, o.rate.cache.refactor_fallbacks != fallbacks
+end
+
+function _td_output_range!(state,derivative,sources,stored,powers,o,c,laws,T,Xs,rates,track,ks)
+    if rates !== nothing
+        # History rates: no index-1 solve (singular for capacitor-source loops).
+        for k in ks
+            x = Xs[k]
+            _nl_inputs!(o.values,o.rhs,o.rhsrate,laws,T[k])
+            state[:,k] .= x
+            derivative[:,k] .= rates[k]
+            sources[:,k] .= o.values
+            stored[k] = _nl_energy(o.energy,x)
+            track || (powers[k] = _nl_power(o.energy,x,o.values))
+        end
+        return nothing
+    end
+    reprime(o) = begin
+        o = _TDOutputWork(o.ev,_NLRateWorkspace(c,o.ev),o.energy,o.values,o.rhs,o.rhsrate)
+        _td_output_sample!(o,laws,T[1],Xs[1])
+        o
+    end
+    first(ks) == 1 || (o = reprime(o))
+    for k in ks
+        x = Xs[k]
+        xdot,fallback = _td_output_sample!(o,laws,T[k],x)
+        state[:,k] .= x
+        derivative[:,k] .= xdot
+        sources[:,k] .= o.values
+        stored[k] = _nl_energy(o.energy,x)
+        track || (powers[k] = _nl_power(o.energy,x,o.values))
+        fallback && k != last(ks) && (o = reprime(o))
+    end
+    return nothing
+end
+
+# Samples are independent; with `threads` they are split into contiguous
+# chunks on separate tasks (own evaluator and workspaces) and the first error
+# in sample order is rethrown, as in the serial loop.
+function _td_outputs!(state,derivative,sources,stored,powers,c,ev,energy,laws,T,Xs,rates,track,threads::Bool)
+    nt = length(T)
+    tasks = threads ? min(Threads.nthreads(),nt) : 1
+    if tasks <= 1
+        o = _TDOutputWork(c,ev,energy,length(laws))
+        _td_output_range!(state,derivative,sources,stored,powers,o,c,laws,T,Xs,rates,track,1:nt)
+        return nothing
+    end
+    bounds = round.(Int,range(0,nt;length=tasks+1))
+    errors = Vector{Any}(nothing,tasks)
+    @sync for i in 1:tasks
+        Threads.@spawn begin
+            try
+                o = _TDOutputWork(c,i == 1 ? ev : NonlinearEvaluator(c),
+                    i == 1 ? energy : _nl_energy_copy(energy),length(laws))
+                _td_output_range!(state,derivative,sources,stored,powers,o,c,laws,T,Xs,rates,track,
+                    bounds[i]+1:bounds[i+1])
+            catch e
+                errors[i] = e
+            end
+        end
+    end
+    for e in errors
+        e === nothing || throw(e)
+    end
+    return nothing
+end
+
+# ---------------------------------------------------------------------------
+# Specialized corrector Newton (one LinearSolveCache per run).
+
+mutable struct _TDCorrector{E,M<:AbstractMatrix{Float64}}
+    ev::E
+    J::M
+    dense::Union{Nothing,Matrix{Float64}}
+    cache::LinearSolveCache
+    r::Vector{Float64}
+    dx::Vector{Float64}
+    xt::Vector{Float64}
+    q::Vector{Float64}
+    f::Vector{Float64}
+    tmp::Vector{Float64}
+    scales::Vector{Float64}
+    state_scales::Vector{Float64}
+    xtol_abs::Vector{Float64}
+    rtol_abs::Vector{Float64}
+    xtol_rel::Float64
+    spice::Bool
+    maxiter::Int
+    max_backtracks::Int
+    iterations::Int
+    # Jacobian reuse (modified Newton): the factorization in `cache` is of
+    # `fact_a*Mq + Mf` (copies of dq/df when it was formed); `rho` is the last
+    # measured contraction `‖δ_{k+1}‖/‖δ_k‖` in the update-tolerance norm.
+    reuse::Bool
+    fact_a::Float64
+    rho::Float64
+    Mq::SparseMatrixCSC{Float64,Int}
+    Mf::SparseMatrixCSC{Float64,Int}
+    reused::Int
+    # Post-event re-solve (events.jl): full Newton that takes device-limited
+    # steps without a residual decrease (SPICE-like), with more iterations.
+    relaxed::Bool
+end
+
+# Modified Newton keeps a factorization while the measured contraction is at
+# most `_TD_REUSE_RHO`; a stale factorization may declare convergence only with
+# contraction at most `_TD_CONVERGE_RHO` (remaining error ≤ ρ/(1-ρ)·|δ| ≤ |δ|).
+# `jacobian_reuse=:auto` enables reuse from `_TD_REUSE_MIN_UNKNOWNS` unknowns,
+# where factorization dominates the device evaluation cost.
+const _TD_REUSE_RHO = 0.3
+const _TD_CONVERGE_RHO = 0.5
+const _TD_REUSE_MIN_UNKNOWNS = 64
+const _TD_REUSE_MODES = (:auto, :always, :never)
+
+# Structural MNA pattern (E, K and constitutive rows x mapped columns).
+function _td_structural_pattern(c,n)
+    I,J = Int[],Int[]
+    for M in (c.E,c.K)
+        S = _nl_sparse(M)
+        i,j,_ = findnz(S)
+        append!(I,i); append!(J,j)
+    end
+    for b in c.blocks
+        columns = [j for j in axes(b.map,2) if any(!iszero,view(b.map,:,j))]
+        for r in b.rows, j in columns
+            push!(I,r); push!(J,j)
+        end
+    end
+    append!(I,1:n); append!(J,1:n)
+    return sparse(I,J,zeros(length(I)),n,n)
+end
+
+function _TDCorrector(c,ev; sparse_jacobian=nothing, xtol_abs, rtol_abs, xtol_rel, spice,
+        maxiter, max_backtracks, jacobian_reuse::Symbol=:never)
+    n = length(c.unknown_names)
+    prototype = jacobian_prototype(ev)
+    use_sparse = sparse_jacobian === nothing ? (prototype isa SparseMatrixCSC || n >= 32) : sparse_jacobian
+    if prototype isa SparseMatrixCSC || !use_sparse
+        J,dense = prototype,nothing
+    else
+        J,dense = _td_structural_pattern(c,n),Matrix{Float64}(undef,n,n)
+    end
+    cache = LinearSolveCache(context="nonlinear TD Newton Jacobian")
+    jacobian_reuse in _TD_REUSE_MODES ||
+        throw(ArgumentError("jacobian_reuse must be one of $(join(_TD_REUSE_MODES,", "))"))
+    reuse = spice && J isa SparseMatrixCSC && ev.dq isa SparseMatrixCSC &&
+        (jacobian_reuse == :always || (jacobian_reuse == :auto && n >= _TD_REUSE_MIN_UNKNOWNS))
+    copyof(M) = reuse ? SparseMatrixCSC(n,n,SparseArrays.getcolptr(M),rowvals(M),copy(nonzeros(M))) :
+        spzeros(0,0)
+    return _TDCorrector(ev,J,dense,cache,zeros(n),zeros(n),zeros(n),zeros(n),zeros(n),zeros(n),copy(c.row_scales),
+        copy(c.state_scales),xtol_abs,rtol_abs,Float64(xtol_rel),spice,maxiter,max_backtracks,0,
+        reuse,NaN,Inf,copyof(ev.dq),copyof(ev.df),0,false)
+end
+
+# Copy a dense combined Jacobian into the sparse pattern, growing the pattern
+# (one new symbolic analysis) only if a structurally unexpected entry appears.
+function _td_fill_sparse!(w,D)
+    J = w.J
+    rv,nz = rowvals(J),nonzeros(J)
+    filled = 0
+    @inbounds for j in axes(J,2), p in nzrange(J,j)
+        v = D[rv[p],j]
+        nz[p] = v
+        filled += !iszero(v)
+    end
+    filled == count(!iszero,D) && return J
+    i1,j1,_ = findnz(J)
+    i2,j2,_ = findnz(sparse(D))
+    I,K = vcat(i1,i2),vcat(j1,j2)
+    w.J = sparse(I,K,zeros(length(I)),size(J)...)
+    return _td_fill_sparse!(w,D)
+end
+function _td_jacobian!(w,a)
+    if w.dense === nothing
+        combine_jacobian!(w.J,w.ev,a,1.0)
+        return w.J
+    end
+    combine_jacobian!(w.dense,w.ev,a,1.0)
+    return _td_fill_sparse!(w,w.dense)
+end
+
+function _td_residual!(r,ev,a,history,b)
+    q,f = ev.q,ev.f
+    @inbounds for i in eachindex(r)
+        r[i] = a*q[i] + history[i] + f[i] - b[i]
+    end
+    return r
+end
+function _td_norm(r,scales)
+    m = 0.0
+    @inbounds for i in eachindex(r)
+        m = max(m,abs(r[i])/scales[i])
+    end
+    return m
+end
+# SPICE residual test: every row within reltol of its largest term
+# (dq/dt, f or forcing) plus the row's absolute tolerance, plus the
+# floating-point noise floor of the individual terms (a*q and history can be
+# large and cancel at tiny steps; their round-off is not reducible by Newton).
+function _td_rows_converged(w,ev,a,history,b)
+    q,f,r = ev.q,ev.f,w.r
+    @inbounds for i in eachindex(r)
+        aq = a*q[i]
+        size = max(abs(aq + history[i]),abs(f[i]),abs(b[i]))
+        noise = 8eps()*(abs(aq) + abs(history[i]) + abs(f[i]) + abs(b[i]))
+        abs(r[i]) <= w.xtol_rel*size + w.rtol_abs[i] + noise || return false
+    end
+    return true
+end
+# Converged when every row passes the SPICE residual test and the next
+# (modified) Newton update predicted with the current factorization is small.
+function _td_spice_converged(w,ev,a,history,b)
+    _td_rows_converged(w,ev,a,history,b) || return false
+    return _td_delta_small(w,solve!(w.dx,w.cache,w.r),w.xt)
+end
+function _td_delta_small(w,δ,x)
+    @inbounds for i in eachindex(δ)
+        abs(δ[i]) <= w.xtol_rel*abs(x[i]) + w.xtol_abs[i] || return false
+    end
+    return true
+end
+# Legacy (scaled-residual) convergence with the per-row floating-point noise
+# floor of the individual terms, as in `_td_rows_converged`: at tiny steps
+# a*q and the history are large and cancel, and their round-off is not
+# reducible by Newton. `w.r` must hold the residual of `ev`.
+function _td_legacy_converged(w,ev,a,history,b,tolerance)
+    q,f,r = ev.q,ev.f,w.r
+    @inbounds for i in eachindex(r)
+        noise = 8eps()*(abs(a*q[i]) + abs(history[i]) + abs(f[i]) + abs(b[i]))
+        abs(r[i]) <= tolerance*w.scales[i] + noise || return false
+    end
+    return true
+end
+function _td_update_negligible(w,x,xt,tolerance)
+    @inbounds for i in eachindex(x)
+        abs(xt[i]-x[i]) <= tolerance*max(abs(xt[i]),abs(x[i]),w.state_scales[i]) || return false
+    end
+    return true
+end
+function _td_update_small(w,x,xt)
+    @inbounds for i in eachindex(x)
+        abs(xt[i]-x[i]) <= w.xtol_rel*max(abs(xt[i]),abs(x[i])) + w.xtol_abs[i] || return false
+    end
+    return true
+end
+function _td_try_evaluate!(ev,x;jacobian=true)
+    try
+        evaluate!(ev,x;jacobian)
+        return true
+    catch e
+        e isa DomainError || rethrow()
+        return false
+    end
+end
+
+# Store converged q/f in `w.q/w.f`. In SPICE mode the last predicted update
+# `δ = J\r` is applied without re-evaluation (as SPICE accepts its last solve):
+# x -= δ, q -= dq*δ, f -= df*δ, so the stored values satisfy the discrete
+# equations to round-off (exact discrete charge balance); the stored q/f differ
+# from q(x)/f(x) only by O(|δ|²) curvature terms.
+function _td_store!(w,correct::Bool)
+    ev = w.ev
+    copyto!(w.q,ev.q); copyto!(w.f,ev.f)
+    if correct
+        δ = w.dx
+        mul!(w.tmp,ev.dq,δ); w.q .-= w.tmp
+        mul!(w.tmp,ev.df,δ); w.f .-= w.tmp
+    end
+    return true
+end
+
+"""
+Solve `a*q(x) + history + f(x) = b` for `x` starting from `x` (predictor).
+Returns `(converged, reason, residual_norm)`.
+
+`spice=true` (adaptive mode): at least one iteration; converged when every
+residual row is within `reltol` of its largest term plus its absolute
+tolerance and the next Newton update predicted with the current factorization
+satisfies `|δx_i| <= reltol*|x_i| + atol_i`. `spice=false` (legacy): scaled residual `<= tolerance` only.
+Line-search trials are residual-only, except that a full step which cannot
+pass the update test is evaluated with its Jacobian (it will be needed for the
+next iteration). Device limiting (`limit_step!`) blocks convergence on the
+iteration it acts. On success `w.ev.q/f` hold values at `x`.
+"""
+function _td_correct!(w,x,a,history,b,tolerance)
+    w.reuse && return _td_correct_reuse!(w,x,a,history,b,tolerance)
+    ev = w.ev
+    _td_try_evaluate!(ev,x) || return (false,:domain,Inf)
+    rn = _td_norm(_td_residual!(w.r,ev,a,history,b),w.scales)
+    !w.spice && _td_legacy_converged(w,ev,a,history,b,tolerance) &&
+        return (_td_store!(w,false),:converged,rn)
+    for k in 1:w.maxiter
+        w.iterations += 1
+        try
+            factorize!(w.cache,_td_jacobian!(w,a))
+            solve!(w.dx,w.cache,w.r)
+        catch e
+            e isa CircuitSolveError || rethrow()
+            return (false,:singular,rn)
+        end
+        @. w.xt = x - w.dx
+        limited = limit_step!(ev,w.xt,x)
+        @. w.dx = w.xt - x
+        small = !w.spice || (!limited && _td_update_small(w,x,w.xt))
+        # Legacy mode: a full update negligible against the residual tolerance
+        # (relative to max(|x|, state scale)) is at the round-off floor.
+        negligible = !w.spice && !limited && _td_update_negligible(w,x,w.xt,tolerance)
+        alpha,accepted,tn,jacobian = 1.0,false,Inf,false
+        for trial in 0:w.max_backtracks
+            trial > 0 && (@. w.xt = x + alpha*w.dx)
+            jacobian = trial == 0 && !small
+            tn = _td_try_evaluate!(ev,w.xt;jacobian) ?
+                _td_norm(_td_residual!(w.r,ev,a,history,b),w.scales) : Inf
+            # A full step whose update is already within the SPICE update
+            # tolerances (adaptive) or negligible (legacy) cannot reduce a
+            # residual at its round-off floor (large a*q terms cancelling
+            # history); accept it and let the convergence test decide.
+            (tn <= tolerance || tn < (1-1e-4alpha)*rn ||
+                (trial == 0 && (w.spice ? small : negligible) && isfinite(tn)) ||
+                (!w.spice && isfinite(tn) && _td_legacy_converged(w,ev,a,history,b,tolerance)) ||
+                (w.relaxed && limited && trial == 0 && isfinite(tn))) &&
+                (accepted = true; negligible &= trial == 0; break)
+            alpha /= 2
+        end
+        accepted || return (false,:line_search,rn)
+        converged = !limited && (w.spice ? _td_spice_converged(w,ev,a,history,b) :
+            negligible || _td_legacy_converged(w,ev,a,history,b,tolerance))
+        copyto!(x,w.xt)
+        rn = tn
+        converged && w.spice && (x .-= w.dx)
+        converged && return (_td_store!(w,w.spice),:converged,rn)
+        k == w.maxiter && break
+        jacobian || _td_try_evaluate!(ev,x) || return (false,:domain,rn)
+    end
+    return (false,:maxiter,rn)
+end
+
+# Update norm in units of the SPICE update tolerance.
+function _td_update_norm(w,v,x)
+    m = 0.0
+    @inbounds for i in eachindex(v)
+        m = max(m,abs(v[i])/(w.xtol_rel*abs(x[i]) + w.xtol_abs[i]))
+    end
+    return m
+end
+function _td_refactor!(w,a)
+    w.fact_a = NaN
+    factorize!(w.cache,_td_jacobian!(w,a))
+    copyto!(nonzeros(w.Mq),nonzeros(w.ev.dq)); copyto!(nonzeros(w.Mf),nonzeros(w.ev.df))
+    w.fact_a = a
+    return nothing
+end
+function _td_solve!(w)
+    try
+        solve!(w.dx,w.cache,w.r)
+        return true
+    catch e
+        e isa CircuitSolveError || rethrow()
+        return false
+    end
+end
+
+"""
+Modified-Newton variant of `_td_correct!` (`jacobian_reuse`, SPICE mode only).
+The factorization of `fact_a*Mq + Mf` is kept across iterations and steps while
+the Newton-matrix coefficient is unchanged (same step size and formula) and the
+measured contraction `ρ = ‖δ_{k+1}‖/‖δ_k‖` stays at most `_TD_REUSE_RHO`;
+otherwise the Jacobian is refreshed at the current iterate (full Newton). A
+stale factorization may declare convergence only with `ρ ≤ _TD_CONVERGE_RHO`
+(on top of the SPICE row/update tests), so the remaining error after applying
+the last update is at most `ρ/(1-ρ)·|δ| ≤ |δ|`, i.e. within the update
+tolerance. A rejected full stale step refreshes instead of backtracking. The
+stored `q/f` are corrected with the factorized `Mq/Mf`, so the discrete
+equations still hold to round-off (exact discrete charge balance).
+"""
+function _td_correct_reuse!(w,x,a,history,b,tolerance)
+    ev = w.ev
+    refresh = !(abs(a-w.fact_a) <= 1e-9*abs(a)) || w.rho > _TD_REUSE_RHO
+    _td_try_evaluate!(ev,x;jacobian=refresh) || return (false,:domain,Inf)
+    jac_at_x = refresh
+    rn = _td_norm(_td_residual!(w.r,ev,a,history,b),w.scales)
+    have_dx = false
+    for k in 1:w.maxiter
+        w.iterations += 1
+        fresh = refresh
+        if refresh
+            if !jac_at_x
+                _td_try_evaluate!(ev,x) || return (false,:domain,rn)
+                rn = _td_norm(_td_residual!(w.r,ev,a,history,b),w.scales)
+            end
+            try
+                _td_refactor!(w,a)
+            catch e
+                e isa CircuitSolveError || rethrow()
+                return (false,:singular,rn)
+            end
+            have_dx = refresh = false
+        else
+            w.reused += 1
+        end
+        have_dx || _td_solve!(w) || return (false,:singular,rn)
+        @. w.xt = x - w.dx
+        limited = limit_step!(ev,w.xt,x)
+        @. w.dx = w.xt - x
+        small = !limited && _td_update_small(w,x,w.xt)
+        step_norm = _td_update_norm(w,w.dx,x)
+        # Evaluate the trial Jacobian only when a refresh is expected next.
+        jacobian = !small && w.rho > _TD_REUSE_RHO
+        tn = _td_try_evaluate!(ev,w.xt;jacobian) ? _td_norm(_td_residual!(w.r,ev,a,history,b),w.scales) : Inf
+        accepted = tn <= tolerance || tn < (1-1e-4)*rn || (small && isfinite(tn))
+        backtracked = false
+        if !accepted
+            if !fresh
+                # The stale direction failed: refresh at x and retry.
+                _td_try_evaluate!(ev,x) || return (false,:domain,rn)
+                rn = _td_norm(_td_residual!(w.r,ev,a,history,b),w.scales)
+                jac_at_x = refresh = true
+                w.rho = Inf
+                k == w.maxiter && break
+                continue
+            end
+            alpha = 1.0
+            for _ in 1:w.max_backtracks
+                alpha /= 2
+                @. w.xt = x + alpha*w.dx
+                tn = _td_try_evaluate!(ev,w.xt;jacobian=false) ?
+                    _td_norm(_td_residual!(w.r,ev,a,history,b),w.scales) : Inf
+                (tn <= tolerance || tn < (1-1e-4alpha)*rn) && (accepted = true; break)
+            end
+            accepted || return (false,:line_search,rn)
+            jacobian = false
+            backtracked = true
+        end
+        rows = _td_rows_converged(w,ev,a,history,b)
+        # Next update with the current factorization: the convergence test and,
+        # if the factorization is kept, the next modified-Newton step.
+        _td_solve!(w) || return (false,:singular,rn)
+        ρ = backtracked || limited ? Inf : step_norm > 0 ? _td_update_norm(w,w.dx,w.xt)/step_norm : 0.0
+        w.rho = ρ
+        converged = !limited && rows && (fresh || ρ <= _TD_CONVERGE_RHO) && _td_delta_small(w,w.dx,w.xt)
+        copyto!(x,w.xt)
+        rn = tn
+        if converged
+            x .-= w.dx
+            copyto!(w.q,ev.q); copyto!(w.f,ev.f)
+            mul!(w.tmp,w.Mq,w.dx); w.q .-= (w.fact_a/a) .* w.tmp
+            mul!(w.tmp,w.Mf,w.dx); w.f .-= w.tmp
+            return (true,:converged,rn)
+        end
+        k == w.maxiter && break
+        jac_at_x = jacobian
+        refresh = ρ > _TD_REUSE_RHO
+        have_dx = !refresh
+    end
+    return (false,:maxiter,rn)
+end
+
+# ---------------------------------------------------------------------------
+# Integration state: last three accepted points since the last restart.
+
+mutable struct _TDState
+    ts::Vector{Float64}
+    X::Vector{Vector{Float64}}
+    Q::Vector{Vector{Float64}}
+    QD::Vector{Vector{Float64}}
+    npts::Int
+    # trial results at t+h (and TR-BDF2 stage)
+    x::Vector{Float64}
+    q::Vector{Float64}
+    qd::Vector{Float64}
+    tg::Float64
+    xg::Vector{Float64}
+    qg::Vector{Float64}
+    qdg::Vector{Float64}
+    b::Vector{Float64}
+    history::Vector{Float64}
+    defect::Vector{Float64}
+    values::Vector{Float64}
+    xmax::Vector{Float64}
+    f::Vector{Float64}
+    bnorm::Float64
+end
+function _TDState(n,nsources)
+    z() = zeros(n)
+    return _TDState(zeros(3),[z() for _ in 1:3],[z() for _ in 1:3],[z() for _ in 1:3],0,
+        z(),z(),z(),0.0,z(),z(),z(),z(),z(),z(),zeros(nsources),z(),z(),0.0)
+end
+function _td_accept!(S,t)
+    S.X[3],S.X[2],S.X[1] = S.X[2],S.X[1],S.X[3]
+    S.Q[3],S.Q[2],S.Q[1] = S.Q[2],S.Q[1],S.Q[3]
+    S.QD[3],S.QD[2],S.QD[1] = S.QD[2],S.QD[1],S.QD[3]
+    S.ts[3],S.ts[2],S.ts[1] = S.ts[2],S.ts[1],t
+    copyto!(S.X[1],S.x); copyto!(S.Q[1],S.q); copyto!(S.QD[1],S.qd)
+    S.npts = min(S.npts+1,3)
+    @. S.xmax = max(S.xmax,abs(S.x))
+    return S
+end
+
+function _td_qdot!(qd,f::AbstractVector,b)
+    @. qd = b - f
+    return qd
+end
+
+# Predict x at time τ from the accepted history (degree ≤ 2).
+function _td_predict!(out,S,τ)
+    if S.npts >= 3
+        _td_polynomial!(out,τ,(S.ts[3],S.ts[2],S.ts[1]),(S.X[3],S.X[2],S.X[1]))
+    elseif S.npts == 2
+        _td_polynomial!(out,τ,(S.ts[2],S.ts[1]),(S.X[2],S.X[1]))
+    else
+        copyto!(out,S.X[1])
+    end
+    return out
+end
+
+_td_reference(b,scales) = _td_norm(b,scales)
+
+"""
+One step of `method` (with the given `order`) from the newest accepted point to
+`t+h`. `btime` is where sources are sampled at the step end (the left limit at
+a breakpoint). Leaves the solution in `S.x/S.q/S.qd`. Returns `(ok, reason)`.
+"""
+function _td_step!(S,w,c,laws,method,order,h,btime,predict::Bool,atol,rtol,D=nothing)
+    t = S.ts[1]
+    b,history = S.b,S.history
+    if method == :trbdf2 && order == 2
+        γ = _TRBDF2_GAMMA
+        S.tg = t + γ*h
+        _td_rhs!(b,S.values,laws,S.tg,D)
+        formula = _td_trapezoidal(γ*h)
+        _td_history!(history,formula,S.Q[1],S.Q[1],S.QD[1])
+        predict ? _td_predict!(S.xg,S,S.tg) : copyto!(S.xg,S.X[1])
+        tolerance = atol + rtol*max(1.0,_td_reference(b,w.scales),S.bnorm)
+        ok,reason,_ = _td_correct!(w,S.xg,formula.a,history,b,tolerance)
+        ok || return (false,reason)
+        copyto!(S.qg,w.q); _td_qdot!(S.qdg,w.f,b)
+        _td_rhs!(b,S.values,laws,btime,D)
+        formula = _td_bdf2((1-γ)*h,γ*h)
+        _td_history!(history,formula,S.qg,S.Q[1],S.QD[1])
+        if predict
+            _td_polynomial!(S.x,t+h,(t,S.tg),(S.X[1],S.xg))
+        else
+            copyto!(S.x,S.xg)
+        end
+    else
+        _td_rhs!(b,S.values,laws,btime,D)
+        formula = order == 1 ? _td_backward_euler(h) :
+            method == :trapezoidal ? _td_trapezoidal(h) : _td_bdf2(h,t-S.ts[2])
+        _td_history!(history,formula,S.Q[1],S.Q[2],S.QD[1])
+        predict ? _td_predict!(S.x,S,t+h) : copyto!(S.x,S.X[1])
+    end
+    tolerance = atol + rtol*max(1.0,_td_reference(b,w.scales),S.bnorm)
+    ok,reason,_ = _td_correct!(w,S.x,formula.a,history,b,tolerance)
+    ok || return (false,reason)
+    copyto!(S.q,w.q); copyto!(S.f,w.f); _td_qdot!(S.qd,w.f,b)
+    return (true,:converged)
+end
+
+# Weighted local-error ratio (≤1 accepts), filtered through the Newton matrix.
+# Points since the last restart for a charge-based defect of this step.
+_td_charge_history(S,method,order) =
+    S.npts >= (order == 1 || (method == :trbdf2 && order == 2) ? 2 : 3)
+
+# Charge-based defects (dq/dt units, same coefficients as the rate-based ones):
+# q'' ≈ 2·DD2(q), q''' ≈ 6·DD3(q) over accepted points since the last restart.
+function _td_charge_defect!(S,method,order,h)
+    t, d = S.ts[1], S.defect
+    tn = t+h
+    if order == 1
+        t0, t1, t2 = S.ts[2], t, tn
+        q0, q1, q2 = S.Q[2], S.Q[1], S.q
+        s = 2*(h/2)/(t2-t0)
+        @inbounds for i in eachindex(d)
+            d[i] = s*((q2[i]-q1[i])/(t2-t1) - (q1[i]-q0[i])/(t1-t0))
+        end
+        return d
+    end
+    if method == :trbdf2
+        ts, qs = (S.ts[2],t,S.tg,tn), (S.Q[2],S.Q[1],S.qg,S.q)
+        coefficient = _TRBDF2_DEFECT*h^2
+    else
+        ts, qs = (S.ts[3],S.ts[2],t,tn), (S.Q[3],S.Q[2],S.Q[1],S.q)
+        hprev = t - S.ts[2]
+        coefficient = method == :trapezoidal ? h^2/6 : h*(h+hprev)/6
+    end
+    x0, x1, x2, x3 = ts
+    q0, q1, q2, q3 = qs
+    s = 6coefficient/(x3-x0)
+    @inbounds for i in eachindex(d)
+        a = (q1[i]-q0[i])/(x1-x0); b = (q2[i]-q1[i])/(x2-x1); c = (q3[i]-q2[i])/(x3-x2)
+        d[i] = s*((c-b)/(x3-x1) - (b-a)/(x2-x0))
+    end
+    return d
+end
+
+function _td_error_ratio!(S,w,method,order,h,reltol,trtol,atols;charge::Bool=false)
+    t = S.ts[1]
+    if charge
+        _td_charge_defect!(S,method,order,h)
+    elseif method == :trbdf2 && order == 2
+        _td_defect_order2!(S.defect,_TRBDF2_DEFECT*h^2,t,S.QD[1],S.tg,S.qdg,t+h,S.qd)
+    elseif order == 1
+        _td_defect_order1!(S.defect,h,t,S.QD[1],t+h,S.qd)
+    else
+        hprev = t - S.ts[2]
+        coefficient = method == :trapezoidal ? h^2/6 : h*(h+hprev)/6
+        _td_defect_order2!(S.defect,coefficient,S.ts[2],S.QD[2],t,S.QD[1],t+h,S.qd)
+    end
+    err = w.dx
+    solve!(err,w.cache,S.defect)
+    ratio = 0.0
+    @inbounds for i in eachindex(err)
+        scale = trtol*(reltol*max(S.xmax[i],abs(S.x[i])) + atols[i])
+        ratio = max(ratio,abs(err[i])/scale)
+    end
+    return ratio
+end
+
+# Dense output at τ in (t_n, t_{n+1}) after the step has been computed (before
+# acceptance): polynomial of the method's order through the step's points.
+function _td_dense!(out,S,method,order,τ,tnew;rate::Bool=false)
+    t = S.ts[1]
+    poly! = rate ? _td_polynomial_rate! : _td_polynomial!
+    if method == :trbdf2 && order == 2
+        poly!(out,τ,(t,S.tg,tnew),(S.X[1],S.xg,S.x))
+    elseif order >= 2 && S.npts >= 2
+        poly!(out,τ,(S.ts[2],t,tnew),(S.X[2],S.X[1],S.x))
+    else
+        poly!(out,τ,(t,tnew),(S.X[1],S.x))
+    end
+    return out
+end
+
+# Rate at an accepted point `τ` from the accepted points since the last
+# restart (`m` newest, at least two): derivative of their interpolating
+# polynomial (left-sided at a breakpoint). Used when the index-1 rate system
+# is singular (storage on source-determined nodes).
+function _td_history_rate!(out,S,τ,m=min(S.npts,3))
+    if m >= 3
+        _td_polynomial_rate!(out,τ,(S.ts[3],S.ts[2],S.ts[1]),(S.X[3],S.X[2],S.X[1]))
+    else
+        _td_polynomial_rate!(out,τ,(S.ts[2],S.ts[1]),(S.X[2],S.X[1]))
+    end
+    return out
+end
+
+function _nl_storage_unknown(c,i)
+    S = c.storage
+    return any(!iszero, nonzeros(S)[p] for p in nzrange(S,i))
+end
+
+_td_unit_tolerance(unit,vntol,abstol,chgtol) =
+    unit == :volt ? vntol : unit == :ampere ? abstol : unit == :coulomb ? chgtol : vntol
+
+_td_close(a,b) = abs(a-b) <= 8eps(max(abs(a),abs(b)))
+
+"""
+    solve_transient(c::CompiledNonlinearCircuit, times; waveforms=Dict(),
+        initial=nothing, guess=nothing, method=:trapezoidal, adaptive=true,
+        reltol=1e-3, abstol=1e-12, vntol=1e-6, chgtol=1e-14, trtol=7,
+        xtol_abs=nothing, residual_abstol=nothing,
+        signal_magnitudes=Dict(), tolerance_fraction=1e-3,
+        maxstep=nothing, minstep=nothing, maxsteps=1_000_000, breakpoints=[],
+        save_steps=false, force_output_steps=false, energy=!adaptive,
+        atol=1e-10, rtol=1e-8, maxiter=nothing, max_backtracks=nothing,
+        sparse_jacobian=nothing, jacobian_reuse=:auto, threaded=:auto)
+
+Charge-form implicit integration of `d q(x)/dt + f(x) = b(t)` with the
+original nonlinear charges/fluxes (no `C*v` linearization, so charge is
+conserved to Newton tolerance).
+
+Methods (`method`): `:trapezoidal` (default, SPICE-like), `:backward_euler`,
+variable-coefficient `:bdf2` (Gear-2) and L-stable `:trbdf2` (γ = 2-√2).
+Trapezoidal can ring on stiff/algebraic modes; BDF2/TR-BDF2 damp them.
+
+Adaptive mode (default): local truncation error is estimated per step from
+divided differences of `dq/dt`, mapped to the unknowns through the Newton
+matrix, and required to satisfy
+`|err_i| <= trtol*(reltol*max|x_i| + atol_i)` with `max|x_i|` the largest
+magnitude reached so far and `atol_i` = `vntol` (volts and other
+dimensionless/radian unknowns), `abstol` (amperes) or `chgtol` (coulombs).
+Rejected steps shrink by at most ×0.125 (safety 0.9, exponent 1/(order+1));
+accepted ones follow a PI controller (exponents 0.7/(order+1), 0.4/(order+1))
+and grow by at most ×2, not at all right after a rejection. Newton starts from a polynomial
+predictor; each step allows `maxiter` (default 10, SPICE ITL4) corrector
+iterations and a failed corrector shrinks the step by 8. `maxstep` defaults to
+`(t_end-t_start)/50`, `minstep` to `1e-9*maxstep`; reaching `minstep` raises
+`NonlinearConvergenceError`. `maxsteps` bounds attempted steps.
+
+This is per-step error control with SPICE/Spectre semantics (`trtol` is
+SPICE's TRTOL; `max|x_i|` is Spectre's `relref=sigglobal`). Global error is
+therefore not proportional to `reltol`: tightening `reltol` by 8 (orders 2) or
+4 (backward Euler) reduces it about 4x / 2x. In the damped test circuits the
+global error is a few `trtol*reltol*max|x|` at default settings and about
+2–10 `reltol*max|x|` with `trtol=1`; oscillatory circuits accumulate phase
+error per period. `vntol` (1 µV) is an absolute floor: lower it for µV-scale
+signals (e.g. Josephson junctions).
+
+`xtol_abs` overrides the absolute unknown tolerances for both local-error
+control and Newton updates: a partial dictionary keyed by `c.unknown_names`
+(case-insensitive), or a full vector in that order. `signal_magnitudes`
+declares positive expected unknown magnitudes; their tolerances are
+`tolerance_fraction*magnitude` (default `1e-3`, in `(0,1]`), with explicit
+`xtol_abs` entries taking precedence. Unspecified unknowns keep unit defaults.
+`residual_abstol` independently overrides Newton residual-row absolute
+tolerances by `c.row_names`, or a full vector in that order. All values use
+base SI units, optionally checked with `SIValue`; residual rows have their
+own units (e.g. KCL in amperes, not volts). These options require
+`adaptive=true`; they do not change solver scaling or promise global accuracy.
+Unknown tolerances also apply to DC/held-storage initialization Newton updates;
+initialization residual checks still use `atol`/`rtol`.
+For ideal transmission lines, configured unknown floors also propagate to
+the voltage-wave history error test as `atol_p + atol_n + Z0*atol_i`.
+
+Breakpoints (`breakpoints` plus every source's `source_breakpoints`, e.g. PULSE,
+PWL and EXP corners) are never stepped over; integration restarts there with a
+first-order step. Outputs at `times` use dense output (interpolating polynomial
+of the method's order) unless a step lands on them; `force_output_steps=true`
+makes steps land on every output time, `save_steps=true` also returns every
+accepted step (listed in `step_times`).
+
+`adaptive=false` restores legacy fixed stepping: steps of at most `maxstep`
+(default the smallest output spacing) that land on every output time, halving
+only on Newton failure (`maxiter` default 80) with `minstep` default
+`maxstep/2^20`; no predictor, residual-only Newton convergence.
+
+Sources: constants, `SinusoidalSource`, `PulseSource` (also netlist PULSE),
+`PWLSource`, `ExpSource`, `SFFMSource` and arbitrary callables `t -> value`
+(rates by `ForwardDiff`). At a breakpoint the arriving step samples sources at
+the left limit; samples stored at breakpoints are therefore left-sided for
+discontinuous laws.
+
+The corrector Newton uses one `LinearSolveCache` per run with one fixed sparse
+pattern (one symbolic analysis; `sparse_jacobian=nothing` chooses sparse when
+the evaluator is sparse or the circuit has ≥ 32 unknowns), residual-only
+line-search trials (`max_backtracks`, default 8) and the `limit_step!` device
+limiting hook. Adaptive convergence follows SPICE: every residual row within
+`reltol` of its largest term plus `abstol`/`vntol`, and the next Newton update
+`|δx_i| <= reltol*|x_i| + atol_i`; that last update is then applied without
+re-evaluation (charges/currents linearized), so the stored charges satisfy the
+discrete equations to round-off (exact discrete charge balance). Legacy mode
+uses the scaled residual test `atol + rtol*max(1, |b|)` (row-scaled, as in DC)
+plus each row's floating-point noise floor of its terms (`a*q`, history, `f`,
+`b` cancel at small steps), and accepts a full Newton update negligible
+against that tolerance (relative to `max(|x|, state scale)`) as converged.
+`atol`/`rtol`/`maxiter` also control the DC/initialization Newton.
+
+`jacobian_reuse` (adaptive mode): `:never` refactors the Newton matrix every
+iteration (full Newton); `:always` uses modified Newton, keeping a factorization
+across iterations and across steps with the same Newton-matrix coefficient
+(same step size and formula) while the measured contraction
+`‖δ_{k+1}‖/‖δ_k‖` (update-tolerance norm) is at most 0.3, refreshing it
+otherwise; convergence with a stale factorization additionally requires
+contraction ≤ 0.5, so the remaining Newton error stays within the update
+tolerance, and stored charges keep exact discrete balance. `:auto` (default) is
+`:always` from $(_TD_REUSE_MIN_UNKNOWNS) unknowns (where factorization cost
+matters) and `:never` below. Results agree with full Newton to the requested
+tolerances, not bitwise.
+
+`threaded` (`:auto`, `true`, `false`): device kernels run on several tasks
+through `ThreadedEvaluator` and output samples (states, rates, energies) are
+computed on several tasks. Both are bitwise identical to the serial
+computation for any thread count. `:auto` enables them only when Julia runs
+with several threads, from 1024 devices (kernels, `_THREADED_MIN_DEVICES`) and
+2048 unknowns (samples, `_TD_THREADED_MIN_UNKNOWNS`).
+`initial=nothing` starts from the DC operating point at the first time;
+storage dictionaries and complete states are checked as in
+`initialize_nonlinear`. `derivative` is the consistent index-1 rate at each
+reported state.
+
+Storage on source-determined nodes (capacitance directly across an ideal
+voltage source, e.g. junction or overlap capacitance on an ideal supply) makes
+the index-1 rate system singular (`initialize_nonlinear` returns
+`derivative === nothing`); the charge-form corrector integrates such circuits
+like SPICE. Every method then (re)starts with a backward-Euler step at the
+initial point and at breakpoints (no initial rate is needed), local error is
+estimated from divided differences of the charges (rate-based defects of
+storage unknowns only right after a restart, where the source currents jump
+with the source slope), and `derivative` is the derivative of the method's
+interpolating polynomial through the accepted points (dense output; at an
+accepted point the backward polynomial since the last restart, left-sided at
+breakpoints; at the initial point the forward one). These rates are accurate
+to the integration error; trapezoidal source currents of such loops ring by
+one step (as in SPICE), and so do their rates. Circuits whose time-stepping
+matrix is singular as well still raise `CircuitSolveError`.
+
+Event devices (e.g. `HystereticSwitch`, hotspots) and ideal `T` lines: events
+are located on the dense output, stepped to exactly and restarted from (listed
+in `events`, see `event_times`); lines use the method of characteristics with
+steps at most the shortest delay and delay breakpoints. See
+`docs/transient-events.md`.
+
+Energy: `stored_energy` is evaluated at the reported samples (`NaN`, with
+`energy_balance`, for circuits containing N-terminal devices, whose charges need
+not be conservative, or ideal `T` lines; `energy=true` is then rejected). Terminal currents of
+N-terminal devices are reported in `currents` as `"<instance>.<terminal>"`
+(into the device, including displacement current).
+`energy_balance = stored - initial - work`, where `work` integrates source
+power minus losses with the trapezoidal rule over every accepted step when
+`energy=true` (default only in legacy mode) or over the reported samples
+when `energy=false` (cheap, coarse diagnostic).
+"""
+function solve_transient(c::CompiledNonlinearCircuit,times;waveforms=Dict(),
+        initial=nothing,guess=nothing,method=:trapezoidal,adaptive::Bool=true,
+        reltol=1e-3,abstol=1e-12,vntol=1e-6,chgtol=1e-14,trtol=7,
+        xtol_abs=nothing,residual_abstol=nothing,
+        signal_magnitudes=Dict(),tolerance_fraction=1e-3,
+        maxstep=nothing,minstep=nothing,maxsteps=1_000_000,breakpoints=Float64[],
+        save_steps::Bool=false,force_output_steps::Bool=false,energy=nothing,
+        atol=1e-10,rtol=1e-8,maxiter=nothing,max_backtracks=nothing,sparse_jacobian=nothing,
+        jacobian_reuse::Symbol=:auto,threaded=:auto)
+    _nl_capability(c,:td)
+    method in _TD_METHODS ||
+        throw(ArgumentError("nonlinear TD method must be one of $(join(_TD_METHODS,", "))"))
+    t = [_transient_real(v,"sample time";minimum=0) for v in times]
+    length(t)>=2 && all(>(0),diff(t)) || throw(ArgumentError("TD sample times must be strictly increasing"))
+    span = t[end]-t[1]
+    limit = maxstep===nothing ? (adaptive ? span/50 : minimum(diff(t))) :
+        _transient_real(maxstep,"maxstep";minimum=0,strict=true)
+    # Ideal T lines: steps never exceed the shortest delay (the delayed waves
+    # at a step end then come from accepted history; method of characteristics).
+    lines = _tlines(c)
+    isempty(lines) || (limit = min(limit, minimum(l.delay for l in lines)))
+    floorstep = minstep===nothing ? (adaptive ? 1e-9limit : limit/2^20) :
+        _transient_real(minstep,"minstep";minimum=0,strict=true)
+    floorstep<=limit || throw(ArgumentError("minstep exceeds maxstep"))
+    budget = _hb_integer(maxsteps,"maxsteps";minimum=1)
+    rel = _transient_real(reltol,"reltol";minimum=0,strict=true)
+    tr = _transient_real(trtol,"trtol";minimum=0,strict=true)
+    atols_by_unit = (_transient_real(vntol,"vntol";minimum=0,strict=true),
+        _transient_real(abstol,"abstol";minimum=0,strict=true),
+        _transient_real(chgtol,"chgtol";minimum=0,strict=true))
+    signal_magnitudes isa AbstractDict ||
+        throw(ArgumentError("signal_magnitudes must be a name-to-value dictionary"))
+    configured = xtol_abs !== nothing || !isempty(signal_magnitudes)
+    !adaptive && (configured || residual_abstol !== nothing) &&
+        throw(ArgumentError("named/vector tolerances and signal_magnitudes require adaptive=true"))
+    default_atols = [_td_unit_tolerance(u,atols_by_unit...) for u in c.unknown_units]
+    atols = _nl_tolerance_vector(default_atols,
+        c.unknown_names,c.unknown_units,xtol_abs,"xtol_abs";
+        signal_magnitudes,tolerance_fraction,strict=true)
+    row_atols = _nl_tolerance_vector(
+        [_td_unit_tolerance(u,atols_by_unit...) for u in c.row_units],
+        c.row_names,c.row_units,residual_abstol,"residual_abstol";strict=true)
+    track = energy === nothing ? !adaptive && !_nl_energy_undefined(c) : energy
+    track isa Bool || throw(ArgumentError("energy must be true, false or nothing"))
+    track && _nl_energy_undefined(c) && throw(ArgumentError(
+        "energy=true is unsupported with N-terminal devices (their charges need not be conservative) " *
+        "or ideal T lines (energy on the line is not tracked); stored_energy and energy_balance are reported as NaN"))
+    newton_limit = maxiter === nothing ? (adaptive ? 10 : 80) : _hb_integer(maxiter,"maxiter")
+    init_limit = maxiter === nothing ? 80 : newton_limit
+    backtracks = max_backtracks === nothing ? (adaptive ? 8 : 40) : _hb_integer(max_backtracks,"max_backtracks")
+    points = collect(breakpoints)
+    points isa AbstractVector || throw(ArgumentError("breakpoints must be one-dimensional"))
+    user_breaks = [_transient_real(v,"breakpoint";minimum=t[1]) for v in points]
+    all(<=(t[end]),user_breaks) || throw(ArgumentError("breakpoints must lie within the output interval"))
+    laws = _nl_laws(c,waveforms)
+    # Event devices: modes live in the device parameters, so the run works on a
+    # private copy of the circuit (the caller's circuit keeps its static modes).
+    crun = _nl_has_event_devices(c) ? deepcopy(c) : c
+    events = crun === c ? nothing : _TDEvents(crun)
+    init_options = configured ? (;xtol_abs=atols,reltol=rel) : (;)
+    init = events === nothing ?
+        initialize_nonlinear(c;initial,t=t[1],waveforms,guess,atol,rtol,maxiter=init_limit,init_options...) :
+        _td_events_initial!(events,crun;initial,t=t[1],waveforms,guess,atol,rtol,maxiter=init_limit,init_options...)
+
+    n = length(init.state)
+    ev = NonlinearEvaluator(crun)
+    device_threads,output_threads = _td_thread_plan(threaded,ev,n)
+    evaluator = device_threads ? ThreadedEvaluator(ev) : ev
+    delays = isempty(lines) ? nothing : _TDDelays(lines,span,atols_by_unit[1];
+        unknown_atols=configured ? atols : nothing,default_atols)
+    delays === nothing || (evaluator = _DelayEvaluator(evaluator,lines))
+    w = _TDCorrector(crun,evaluator;sparse_jacobian,xtol_abs=atols,rtol_abs=row_atols,xtol_rel=rel,
+        spice=adaptive,maxiter=newton_limit,max_backtracks=backtracks,jacobian_reuse)
+    # Function barrier: the evaluator type depends on the circuit's device groups.
+    return _td_integrate(crun,w,laws,t,init.state,user_breaks,
+        (;adaptive,force_output_steps,save_steps,floorstep,limit,span,budget,track,method,rel,tr,atol,rtol,atols,
+          output_threads,history_rates=init.derivative === nothing,events,delays,result_circuit=c))
+end
+
+# Backward-Euler re-solve after an event: algebraic unknowns may jump far from
+# the predictor (e.g. a switch node swinging onto a diode), so full Newton with
+# SPICE-style acceptance of limited steps and up to 100 iterations is used.
+function _td_relaxed_step!(S,w,c,laws,method,h,btime,adaptive,atol,rtol,delays)
+    reuse,maxiter = w.reuse,w.maxiter
+    w.relaxed,w.reuse,w.maxiter = true,false,max(maxiter,100)
+    try
+        return _td_step!(S,w,c,laws,method,1,h,btime,adaptive,atol,rtol,delays)
+    finally
+        w.relaxed,w.reuse,w.maxiter = false,reuse,maxiter
+        w.fact_a = NaN   # the cached factorization is no longer the reuse matrix
+        w.rho = Inf
+    end
+end
+
+# Delay breakpoints: a discontinuity at `τ` reaches the far port one delay
+# later. Inserted into the stop list as restarts (merged within minstep).
+_td_schedule_delays!(stops,restart_set,::Nothing,τ,tend,floorstep) = nothing
+function _td_schedule_delays!(stops,restart_set,delays,τ,tend,floorstep)
+    for l in delays.lines
+        v = τ+l.delay
+        v < tend || continue
+        delays.breakpoints < delays.max_breakpoints || continue
+        k = searchsortedfirst(stops,v)
+        if k <= length(stops) && abs(stops[k]-v) < floorstep
+            push!(restart_set,stops[k])
+        elseif k > 1 && abs(stops[k-1]-v) < floorstep && stops[k-1] > τ
+            push!(restart_set,stops[k-1])
+        else
+            insert!(stops,k,v); push!(restart_set,v)
+            delays.breakpoints += 1
+        end
+    end
+    return nothing
+end
+
+# Initial modes of event devices: the initial point is solved with frozen
+# modes, every device picks the mode consistent with it, and the solve repeats
+# until no mode changes.
+function _td_events_initial!(E,crun;kwargs...)
+    for d in eachindex(E.devices)
+        event_freeze!(E.devices[d],true)
+    end
+    for _ in 1:32
+        init = initialize_nonlinear(crun;kwargs...)
+        _td_events_initialize!(E,init.state,kwargs[:t]) || return init
+    end
+    throw(CircuitSolveError("event devices have no consistent initial mode (modes keep changing at the initial point)"))
+end
+
+# Unknowns from which `threaded=:auto` computes output samples on several tasks.
+const _TD_THREADED_MIN_UNKNOWNS = 2048
+function _td_thread_plan(threaded,ev,n)
+    threaded isa Bool && return (threaded,threaded)
+    threaded === :auto || throw(ArgumentError("threaded must be true, false or :auto"))
+    Threads.nthreads() > 1 || return (false,false)
+    return (_threaded_devices(ev) >= _THREADED_MIN_DEVICES,n >= _TD_THREADED_MIN_UNKNOWNS)
+end
+
+function _td_integrate(c,w,laws,t,x_init,user_breaks,options)
+    (;adaptive,force_output_steps,save_steps,floorstep,limit,span,budget,track,method,rel,tr,atol,rtol,atols,
+      output_threads,history_rates,events,delays,result_circuit) = options
+    # Rates of reported samples from the discrete history (interpolating
+    # polynomials) also for event devices (modes change between samples) and
+    # ideal lines (no index-1 rate system with delayed waves).
+    rate_outputs = history_rates || events !== nothing || delays !== nothing
+    ev = w.ev
+    n = length(x_init)
+    branches = _transient_branches(c)
+    ew = _NLEnergyWorkspace(c,branches)
+    S = _TDState(n,length(laws))
+
+    # Restart breakpoints (sources + user) and plain stops (outputs if forced).
+    restarts = copy(user_breaks)
+    for l in laws
+        append!(restarts,source_breakpoints(l.law,t[1],t[end]))
+    end
+    # Waves launched at the start arrive one delay later (and so on, scheduled
+    # dynamically from every restart; see `_td_schedule_delays!`).
+    if delays !== nothing
+        for l in delays.lines
+            t[1]+l.delay < t[end] && push!(restarts,t[1]+l.delay)
+        end
+    end
+    snap(v) = (k = findfirst(s->_td_close(s,v),t); k === nothing ? v : t[k])
+    restarts = sort!(unique(snap.(filter(v->t[1]<v<=t[end],restarts))))
+    stops = adaptive && !force_output_steps ? vcat(restarts,t[end]) : vcat(restarts,t[2:end])
+    stops = sort!(unique(stops))
+    # Never schedule a sub-minstep sliver between nearly coincident stops.
+    merged = Float64[]
+    for v in stops
+        if !isempty(merged) && v-merged[end] < floorstep
+            merged[end] in restarts && push!(restarts,v)
+            merged[end] = v
+        else
+            push!(merged,v)
+        end
+    end
+    stops = merged
+    restart_set = Set(restarts)
+
+    # Initial accepted point.
+    x0 = copy(x_init)
+    copyto!(S.x,x0)
+    delays === nothing || _td_delay_record!(delays,t[1],x0,true)
+    start_events = events !== nothing && _td_events_start!(events,x0,t[1],rel)
+    evaluate!(ev,x0;jacobian=false)
+    _td_rhs!(S.b,S.values,laws,t[1],delays)
+    copyto!(S.q,ev.q); copyto!(S.f,ev.f); _td_qdot!(S.qd,ev.f,S.b)
+    S.xmax .= 0.0
+    _td_accept!(S,t[1]); S.npts = 1
+    S.bnorm = _td_norm(S.b,w.scales)
+
+    out_x = [copy(x0)]; out_t = [t[1]]; out_work = [0.0]
+    step_t = save_steps ? [t[1]] : Float64[]
+    step_x = save_steps ? [copy(x0)] : Vector{Float64}[]
+    # Rates from the discrete history when the index-1 rate system is singular
+    # (`history_rates`); the first sample's rate is filled once later points exist.
+    out_rate = rate_outputs ? [zeros(n)] : Vector{Float64}[]
+    # Storage on source-determined nodes (`history_rates`): the source current
+    # jumps with the source slope (initial point, breakpoints) and trapezoidal
+    # rates ring on it, so q̇-based defects of exactly known charges land on
+    # it without shrinking with h. Defects then come from divided differences
+    # of the charges themselves (as SPICE does) once enough points exist since
+    # the last restart; before that the q̇-based defect is checked on storage
+    # unknowns only.
+    lte_atols = history_rates ? [_nl_storage_unknown(c,i) ? atols[i] : Inf for i in 1:n] : atols
+    step_rate = rate_outputs && save_steps ? [out_rate[1]] : Vector{Float64}[]
+    initial_rate_pending = rate_outputs
+    rbuf = zeros(n)
+    step_work = save_steps ? [0.0] : Float64[]
+    work = 0.0
+    power = track ? _nl_power(ew,x0,S.values) : 0.0
+    next_out = 2
+    accepted,rejected,attempts = 0,0,0
+    # Adaptive TR/BDF2 restart with one first-order step (LTE needs history);
+    # legacy TR is self-starting from the consistent initial rate. Without a
+    # consistent rate (`history_rates`: source currents of capacitor-source
+    # loops jump with the source slope) every method restarts with backward
+    # Euler, which needs no rate (SPICE-like).
+    order_of(m) = m == :backward_euler ? 1 :
+        (S.npts == 1 && (m == :bdf2 || ((adaptive || history_rates) && m == :trapezoidal) ||
+            (history_rates && m == :trbdf2))) ? 1 : 2
+    xbuf = zeros(n)
+
+    # `work`/`power` are passed in (not captured) to keep the loop variables unboxed.
+    record_output!(τ,x,partial,work,power,rate) = begin
+        push!(out_t,τ); push!(out_x,copy(x))
+        rate_outputs && push!(out_rate,copy(rate))
+        if track
+            if partial
+                _nl_rhs!(S.b,S.values,laws,τ)
+                p = _nl_power(ew,x,S.values)
+                push!(out_work,work + (τ-S.ts[1])*(power+p)/2)
+            else
+                push!(out_work,work)
+            end
+        else
+            push!(out_work,0.0)
+        end
+    end
+
+    # Event handling: after a located event a backward-Euler micro-step
+    # (`post_event`) re-solves the algebraic unknowns in the new modes; the
+    # integration then restarts (order 1, consistent rates) with the step size
+    # used before the event.
+    post_event = false
+    h_saved = 0.0
+    event_chain = 0
+    max_ratio = adaptive ? 0.0 : NaN
+
+    current = t[1]
+    stop_index = 1
+    previous_ratio = 1.0
+    if adaptive
+        first_gap = stops[1]-current
+        h = min(limit,span/100,t[2]-t[1],0.1*first_gap)/10
+    end
+    if start_events
+        # Events at the initial point: the reported first sample is the
+        # left-sided state; integration starts with the post-event micro-step.
+        post_event = true
+        h_saved = adaptive ? h : min(limit,t[2]-t[1])
+    end
+    while current < t[end]
+        while stop_index <= length(stops) && stops[stop_index] <= current
+            stop_index += 1
+        end
+        stop = stops[stop_index]
+        gap = stop-current
+        if adaptive
+            h = min(h,limit)
+            if h >= gap*(1-1e-9)
+                h = gap
+            elseif h > gap/2
+                h = gap/2
+            end
+        else
+            interval = stop-(stop_index == 1 ? t[1] : stops[stop_index-1])
+            nominal = interval/max(1,ceil(Int,interval/limit))
+            h = gap-nominal <= 1e-6*nominal ? gap : min(nominal,gap)
+        end
+        if post_event
+            # Micro-step: negligible against the step size in use and against
+            # the interval to the next stop (it has no error control).
+            h = min(max(floorstep,min(1e-4*h_saved,1e-3*gap)),gap)
+        end
+        h_try = h
+        h_ok = 0.0
+        fire = false
+        retried = false
+        ratio = 0.0
+        order = 1
+        while true
+            attempts < budget || throw(NonlinearConvergenceError(:td,:maxsteps,accepted,Inf,"step budget exhausted"))
+            attempts += 1
+            landing = _td_close(current+h_try,stop) || h_try == gap
+            tnew = landing ? stop : current+h_try
+            btime = landing && stop in restart_set ? prevfloat(stop) : tnew
+            order = post_event ? 1 : order_of(method)
+            if post_event
+                ok,reason = _td_relaxed_step!(S,w,c,laws,method,tnew-current,btime,adaptive,atol,rtol,delays)
+            else
+                ok,reason = _td_step!(S,w,c,laws,method,order,tnew-current,btime,adaptive,atol,rtol,delays)
+            end
+            if !ok
+                rejected += 1
+                retried = true
+                h_try /= adaptive ? 8 : 2
+                h_try >= floorstep && current+h_try > current ||
+                    throw(NonlinearConvergenceError(:td,:minstep,accepted,Inf,
+                        "Newton ($reason) failed after step refinement at t=$current s"))
+                continue
+            end
+            if adaptive && !post_event
+                ratio = !history_rates ? _td_error_ratio!(S,w,method,order,tnew-current,rel,tr,atols) :
+                    _td_charge_history(S,method,order) ?
+                    _td_error_ratio!(S,w,method,order,tnew-current,rel,tr,atols;charge=true) :
+                    _td_error_ratio!(S,w,method,order,tnew-current,rel,tr,lte_atols)
+                delays === nothing || (ratio = max(ratio,_td_delay_ratio(delays,S.x,tnew,rel,tr)))
+                if ratio > 1
+                    rejected += 1
+                    retried = true
+                    h_try *= max(0.125,0.9*ratio^(-1/(order+1)))
+                    h_try >= floorstep ||
+                        throw(NonlinearConvergenceError(:td,:minstep,accepted,ratio,
+                            "local truncation error not controlled above minstep at t=$current s"))
+                    continue
+                end
+            end
+            h_ok = max(h_ok,tnew-current)
+            if events !== nothing
+                action,τe = _td_event_check!(events,S,method,order,current,tnew,rel,floorstep,S.x)
+                if action === :redo
+                    # Shorten the step to end just past the located crossing.
+                    h_try = τe-current
+                    continue
+                end
+                fire = action === :fire
+            end
+            h_try = tnew-current
+            break
+        end
+        bnorm_new = _td_norm(S.b,w.scales)
+        tnew = current+h_try
+        landing = _td_close(tnew,stop) || h_try == gap
+        landing && (tnew = stop)
+        # Dense output strictly inside the step.
+        while next_out <= length(t) && t[next_out] < tnew && !_td_close(t[next_out],tnew)
+            _td_dense!(xbuf,S,method,order,t[next_out],tnew)
+            rate_outputs && _td_dense!(rbuf,S,method,order,t[next_out],tnew;rate=true)
+            record_output!(t[next_out],xbuf,true,work,power,rbuf)
+            next_out += 1
+        end
+        if track
+            _nl_rhs!(S.b,S.values,laws,tnew)
+            p = _nl_power(ew,S.x,S.values)
+            work += (tnew-current)*(power+p)/2
+            power = p
+        end
+        _td_accept!(S,tnew)
+        S.bnorm = bnorm_new
+        adaptive && (max_ratio = max(max_ratio,ratio))
+        accepted += 1
+        current = tnew
+        restarting = landing && stop in restart_set
+        micro = post_event
+        if rate_outputs
+            _td_history_rate!(rbuf,S,current)
+            if initial_rate_pending && (S.npts >= 3 || restarting || current >= t[end])
+                _td_history_rate!(out_rate[1],S,t[1],S.npts)
+                initial_rate_pending = false
+            end
+        end
+        if restarting
+            # Right-sided rate for the restart (sources may have kinks/jumps).
+            _td_rhs!(S.b,S.values,laws,current,delays)
+            _td_qdot!(S.QD[1],S.f,S.b)   # S.f holds f at the accepted state
+            S.npts = 1
+        end
+        delays === nothing || _td_delay_record!(delays,current,S.X[1],restarting || fire || micro)
+        (restarting || fire) && _td_schedule_delays!(stops,restart_set,delays,current,t[end],floorstep)
+        if micro
+            # Consistent post-event point: restart from it with the step size
+            # in use before the event.
+            S.npts = 1
+            post_event = false
+        end
+        if restarting && events !== nothing && !fire && current < t[end]
+            # Event circuits treat breakpoints like events: sources may jump
+            # there and the algebraic unknowns of the (mode-dependent) devices
+            # follow; the backward-Euler micro-step re-solves them so the
+            # restart rates are consistent.
+            h_saved = h_ok
+            post_event = true
+        end
+        if next_out <= length(t) && _td_close(t[next_out],current)
+            record_output!(t[next_out],S.X[1],false,work,power,rbuf)
+            next_out += 1
+        end
+        if save_steps
+            push!(step_t,current); push!(step_x,copy(S.X[1])); push!(step_work,work)
+            rate_outputs && push!(step_rate,copy(rbuf))
+        end
+        if events !== nothing && !fire
+            copyto!(events.g,events.gtrial); events.target = 0; events.redos = 0
+        end
+        if fire
+            # Outputs at the event time are left-sided (recorded above).
+            event_chain = micro ? event_chain+1 : 0
+            event_chain > 64 && throw(CircuitSolveError(
+                "event devices chatter: 64 consecutive events at t=$current s (zero-time switching)"))
+            if _td_events_fire!(events,S.X[1],current,rel)
+                evaluate!(ev,S.X[1];jacobian=false)
+                copyto!(S.Q[1],ev.q); copyto!(S.f,ev.f)
+            end
+            if current < t[end]
+                h_saved = micro ? h_saved : h_ok
+                post_event = true
+                S.npts = 1
+                _td_rhs!(S.b,S.values,laws,current,delays)
+                _td_qdot!(S.QD[1],S.f,S.b)
+            end
+        end
+        if adaptive
+            # PI step-size controller (Gustafsson): smoother than pure I control
+            # on the strongly varying LTE of junction turn-on.
+            e = max(ratio,1e-4)
+            growth = 0.9*e^(-0.7/(order+1))*(previous_ratio/e)^(0.4/(order+1))
+            growth = clamp(growth,0.2,2.0)
+            retried && (growth = min(growth,1.0))   # no growth right after a rejection
+            previous_ratio = e
+            h = micro ? h_saved : h_try*growth
+            if landing && stop in restart_set && stop_index < length(stops)
+                h = min(h,0.1*(stops[stop_index+1]-current))
+            end
+        end
+    end
+    while next_out <= length(t)   # final sample coincides with t[end]
+        record_output!(t[next_out],S.X[1],false,work,power,rbuf)
+        next_out += 1
+    end
+
+    # Merge saved steps with requested outputs.
+    if save_steps
+        T = vcat(out_t,step_t); Xs = vcat(out_x,step_x); W = vcat(out_work,step_work)
+        Rs = vcat(out_rate,step_rate)
+        order_index = sortperm(T)
+        keep = Int[]
+        for k in order_index
+            (isempty(keep) || !_td_close(T[keep[end]],T[k])) && push!(keep,k)
+        end
+        T,Xs,W = T[keep],Xs[keep],W[keep]
+        rate_outputs && (Rs = Rs[keep])
+    else
+        T,Xs,W,Rs = out_t,out_x,out_work,out_rate
+    end
+
+    nt = length(T)
+    state,derivative = zeros(n,nt),zeros(n,nt)
+    source_values = Dict(l.name=>zeros(nt) for l in laws)
+    stored,balance = zeros(nt),zeros(nt)
+    startenergy = _nl_energy(ew,x0)
+    sources = zeros(length(laws),nt)
+    powers = zeros(nt)
+    _td_outputs!(state,derivative,sources,stored,powers,c,_td_inner(ev),ew,laws,T,Xs,
+        rate_outputs ? Rs : nothing,track,output_threads)
+    for (j,l) in enumerate(laws)
+        source_values[l.name] .= view(sources,j,:)
+    end
+    previous_power = 0.0
+    grid_work = 0.0
+    for k in 1:nt
+        if track
+            balance[k] = stored[k]-startenergy-W[k]
+        else
+            p = powers[k]
+            k > 1 && (grid_work += (T[k]-T[k-1])*(previous_power+p)/2)
+            previous_power = p
+            balance[k] = stored[k]-startenergy-grid_work
+        end
+    end
+    currents = Dict{String,Vector{Float64}}()
+    for b in branches
+        # Shared helper also covers E/G/F/H; K has no current.
+        _reports_current(b.element) || continue
+        currents[b.element.name] = _branch_current_series(b,state,derivative,source_values)
+    end
+    for b in c.blocks
+        currents[b.instance.name] = vec(copy(state[b.current,:]))
+    end
+    _nl_device_currents!(currents,c,state,derivative,events,T)
+    return NonlinearTransientResult(result_circuit,T,state,derivative,currents,source_values,stored,balance,
+        method,accepted,rejected,accepted,rejected,w.iterations,save_steps ? step_t : Float64[],
+        adaptive,track,events === nothing ? TransientEvent[] : copy(events.log),max_ratio)
+end

@@ -1,0 +1,21 @@
+CircuitDynamics.jl is an independent Julia implementation, not an official scikit-rf
+release or a complete API-compatible port.
+
+Reference project: https://github.com/scikit-rf/scikit-rf
+Reference revision: 6905f71971bddc4a28978b273cbdae44ebc6fbdb
+The reference checkout is in upstream/scikit-rf (excluded from package source).
+
+The scattering conversion equations and two-port Redheffer cascade formulas
+follow scikit-rf's BSD-licensed network.py and the references cited there:
+Kurokawa (1965), Marks and Williams (1992), and Redheffer (1959).
+Copyright notices and redistribution conditions are retained in LICENSE.
+
+Superconducting nanowire reference reviewed:
+https://github.com/qnngroup/snspd-spice
+Reference revision: 3e8209fc50edc43d4244cbfaec15fd0e8d6c4b28
+
+The moving-boundary resistance-rate and switching helpers follow the equations
+in the MIT-licensed reference snspd.lib. Its permission notice is retained
+unchanged in licenses/snspd-spice-MIT.txt. The reduced fixed-volume thermal
+SNSPD and gate/channel models are separate approximations, not a complete
+SPICE-library translation or a fabrication-calibrated detector model.

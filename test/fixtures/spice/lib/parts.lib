@@ -1,0 +1,9 @@
+* Library with sections (ngspice/HSPICE .lib syntax)
+.lib typical
+.param rload=1k
+.model dfast D(IS=1e-14 N=1)
+.endl typical
+.lib slow
+.param rload=2k
+.model dfast D(IS=1e-15 N=1.2)
+.endl slow

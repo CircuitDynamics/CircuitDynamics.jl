@@ -1,0 +1,8 @@
+* deck using .include and .lib sections
+.include lib/divider.inc
+.lib lib/parts.lib slow
+V1 in 0 DC 3
+X1 in mid divider rtop={rload} rbot=1k
+Rl mid 0 {rload}
+.op
+.end

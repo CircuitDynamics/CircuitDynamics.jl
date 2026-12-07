@@ -1,0 +1,806 @@
+# run_netlist: executes SPICE analysis directives (.op .dc .ac .tran), .step
+# sweeps and .meas, returning named results.
+
+export NetlistRun, AnalysisResult, run_netlist, measurement
+
+"""
+Saved vectors whose values are computed on first access. `pending` maps a key to
+a zero-argument function; the result is cached in `values`. Behaves as an
+`AbstractDict`, so `keys`, `haskey` and `length` never trigger computation;
+iterating the pairs computes every pending vector.
+"""
+struct _LazyVectors{T} <: AbstractDict{String,Vector{T}}
+    values::Dict{String,Vector{T}}
+    pending::Dict{String,Function}
+end
+_LazyVectors{T}() where {T} = _LazyVectors{T}(Dict{String,Vector{T}}(), Dict{String,Function}())
+
+Base.length(d::_LazyVectors) = length(d.values) + length(d.pending)
+Base.haskey(d::_LazyVectors, key::AbstractString) = haskey(d.values, key) || haskey(d.pending, key)
+Base.keys(d::_LazyVectors) = Iterators.flatten((keys(d.values), keys(d.pending)))
+function Base.getindex(d::_LazyVectors{T}, key::AbstractString) where {T}
+    haskey(d.values, key) && return d.values[key]
+    compute = pop!(d.pending, key)   # KeyError for unknown keys
+    return d.values[key] = convert(Vector{T}, compute())
+end
+Base.get(d::_LazyVectors, key::AbstractString, default) = haskey(d, key) ? d[key] : default
+function Base.setindex!(d::_LazyVectors, value, key::AbstractString)
+    delete!(d.pending, key)
+    d.values[key] = value
+end
+function Base.delete!(d::_LazyVectors, key::AbstractString)
+    delete!(d.values, key); delete!(d.pending, key)
+    return d
+end
+function Base.iterate(d::_LazyVectors, state...)
+    for key in collect(keys(d.pending))
+        d[key]
+    end
+    return iterate(d.values, state...)
+end
+
+"""
+One analysis of a `NetlistRun`: `kind` is `:op`, `:dc`, `:ac` or `:tran`; `scale`
+holds time (s), frequency (Hz) or the swept source value (empty for `.op`).
+`names` lists the saved vectors in output order (`V(node)`, `I(element)`);
+index with `result["V(out)"]`, `result["v(a,b)"]`, `result["I(R1)"]` or any
+expression such as `result["V(out)/V(in)"]`. `solution` is the underlying API
+result (`CircuitResult`, `TransientResult`, `NonlinearOperatingPoint`, ...).
+`step` holds the `.step` values of this run point.
+"""
+struct AnalysisResult{T<:Number}
+    name::String
+    kind::Symbol
+    scale_name::String
+    scale::Vector{Float64}
+    names::Vector{String}
+    vectors::AbstractDict{String,Vector{T}}
+    solution::Any
+    step::Dict{String,Float64}
+end
+
+"""
+Result of `run_netlist`: the parsed `deck`, the elaborated `circuit` and compiled
+`compiled` circuit of the first step, the `.step` points (`steps`), all
+`results` (one `AnalysisResult` per analysis and step, in execution order) and
+`.meas` values per step. `run["tran"]` returns the transient result (unstepped
+runs), `run["tran", k]` that of step `k`, `run["tran", :]` all steps.
+"""
+struct NetlistRun
+    title::String
+    deck::SpiceDeck
+    circuit::SpiceCircuit
+    compiled::Any
+    steps::Vector{Dict{String,Float64}}
+    results::Vector{AnalysisResult}
+    measurements::Dict{String,Vector{Any}}
+    measurement_errors::Dict{String,Vector{String}}
+end
+
+function Base.show(io::IO, run::NetlistRun)
+    names = unique(r.name for r in run.results)
+    print(io, "NetlistRun(\"", run.title, "\"; analyses=", join(names, ", "),
+        length(run.steps) > 1 ? "; $(length(run.steps)) steps" : "", ")")
+end
+Base.show(io::IO, r::AnalysisResult) =
+    print(io, "AnalysisResult(", r.name, ", ", length(r.scale), " points, ", length(r.names), " vectors)")
+
+function Base.getindex(run::NetlistRun, name::AbstractString)
+    matches = [r for r in run.results if r.name == lowercase(name)]
+    isempty(matches) && throw(ArgumentError("no analysis named '$name'; available: $(join(unique(r.name for r in run.results), ", "))"))
+    length(matches) == 1 || throw(ArgumentError("analysis '$name' has $(length(matches)) steps; use run[\"$name\", step]"))
+    return only(matches)
+end
+function Base.getindex(run::NetlistRun, name::AbstractString, step::Integer)
+    matches = [r for r in run.results if r.name == lowercase(name)]
+    1 <= step <= length(matches) || throw(BoundsError(matches, step))
+    return matches[step]
+end
+Base.getindex(run::NetlistRun, name::AbstractString, ::Colon) =
+    [r for r in run.results if r.name == lowercase(name)]
+
+"""
+    measurement(run, name; step=nothing)
+
+Value of `.meas name`: a scalar for unstepped runs (or with `step`), else a
+vector over steps. Failed measurements (condition never met) raise `ArgumentError`.
+"""
+function measurement(run::NetlistRun, name::AbstractString; step=nothing)
+    key = lowercase(name)
+    haskey(run.measurements, key) || throw(ArgumentError("no measurement named '$name'"))
+    values = run.measurements[key]
+    check(k) = values[k] === missing ?
+        throw(ArgumentError("measurement '$name' failed$(length(values) > 1 ? " at step $k" : ""): $(run.measurement_errors[key][k])")) : values[k]
+    step === nothing || return check(step)
+    length(values) == 1 && return check(1)
+    return [check(k) for k in eachindex(values)]
+end
+
+# --- vector access ------------------------------------------------------------
+
+function _result_probe(r::AnalysisResult, kind, args)
+    if kind == 'V'
+        get_node(n) = n == "0" ? zeros(eltype(valtype(r.vectors)), length(r.scale) == 0 ? 1 : length(r.scale)) :
+            haskey(r.vectors, "v($n)") ? r.vectors["v($n)"] : throw(ArgumentError("no saved voltage V($n) in $(r.name)"))
+        return length(args) == 1 ? get_node(args[1]) : get_node(args[1]) .- get_node(args[2])
+    end
+    key = "i($(args[1]))"
+    haskey(r.vectors, key) || throw(ArgumentError("no saved current I($(args[1])) in $(r.name)"))
+    return r.vectors[key]
+end
+
+function Base.getindex(r::AnalysisResult, expression::AbstractString)
+    key = lowercase(replace(expression, r"\s+" => ""))
+    haskey(r.vectors, key) && return copy(r.vectors[key])
+    env = _SpiceEnv(name -> throw(ArgumentError("unknown name '$name' in result expression")),
+        (k, a) -> _result_probe(r, k, a), Dict{String,_SpiceFunction}())
+    value = _spice_eval(_spice_parse_expression(expression), env)
+    return value isa AbstractArray ? collect(value) : value
+end
+Base.keys(r::AnalysisResult) = copy(r.names)
+
+# --- options ------------------------------------------------------------------
+
+const _SPICE_METHODS = Dict("trap" => :trapezoidal, "trapezoidal" => :trapezoidal, "gear" => :bdf2,
+    "bdf2" => :bdf2, "euler" => :backward_euler, "be" => :backward_euler, "trbdf2" => :trbdf2,
+    "modtrap" => :trapezoidal)
+const _SPICE_IGNORED_OPTIONS = Set(["plotwinsize", "numdgt", "nomarch", "measdgt", "noopiter",
+    "plotreltol", "plotvntol", "plotabstol"])
+
+"""`.options` → solver keywords (`dc`, `tran`) plus TD `method`/`maxstep`."""
+function _spice_options_cards(deck, scope)
+    dc, tran = Dict{Symbol,Any}(), Dict{Symbol,Any}()
+    method, maxstep = nothing, nothing
+    for card in deck.cards
+        _spice_directive(card.tokens) in (".options", ".option", ".opt", ".opts") || continue
+        _spice_located(card) do
+            tokens = card.tokens[2:end]
+            i = 1
+            while i <= length(tokens)
+                key = lowercase(tokens[i])
+                if i + 2 <= length(tokens) && tokens[i+1] == "="
+                    text = tokens[i+2]
+                    i += 3
+                else
+                    key in _SPICE_IGNORED_OPTIONS || throw(ArgumentError("unsupported .options flag '$key'"))
+                    i += 1
+                    continue
+                end
+                if key == "method"
+                    m = get(_SPICE_METHODS, lowercase(text), nothing)
+                    m === nothing && throw(ArgumentError("unsupported integration method '$text'"))
+                    method = m
+                elseif key in _SPICE_IGNORED_OPTIONS
+                    continue
+                elseif key in ("temp", "tnom")
+                    _spice_value(text, scope) == 27 || throw(ArgumentError("$key must be 27 °C (temperature scaling is unsupported)"))
+                else
+                    value = _spice_value(text, scope)
+                    if key in ("reltol", "abstol", "vntol")
+                        dc[Symbol(key)] = value
+                        tran[Symbol(key)] = value
+                    elseif key in ("chgtol", "trtol")
+                        tran[Symbol(key)] = value
+                    elseif key == "gmin"
+                        dc[:gmin_min] = value
+                    elseif key == "itl1"
+                        dc[:maxiter] = round(Int, value)
+                    elseif key == "itl4"
+                        tran[:maxiter] = round(Int, value)
+                    elseif key == "maxstep"
+                        maxstep = value
+                    else
+                        throw(ArgumentError("unsupported .options parameter '$key'"))
+                    end
+                end
+            end
+        end
+    end
+    return (; dc, tran, method, maxstep)
+end
+
+# --- sweeps -------------------------------------------------------------------
+
+function _spice_sweep_values(kind, start, stop, increment)
+    if kind == "lin"
+        increment == 0 && throw(ArgumentError("sweep increment must be nonzero"))
+        count = (stop - start) / increment
+        count >= -1e-9 || throw(ArgumentError("sweep increment points away from the stop value"))
+        n = floor(Int, count + 1e-9)
+        n <= 10_000_000 || throw(ArgumentError("sweep has too many points"))
+        values = [start + k * increment for k in 0:n]
+        abs(values[end] - stop) > 1e-9 * max(abs(stop), abs(increment)) && push!(values, stop)
+        values[end] = abs(values[end] - stop) <= 1e-9 * max(abs(stop), abs(increment)) ? stop : values[end]
+        return values
+    end
+    kind in ("dec", "oct") || throw(ArgumentError("unknown sweep type '$kind'"))
+    points = round(Int, increment)
+    points >= 1 && points == increment || throw(ArgumentError("$kind sweeps need a positive integer point count"))
+    start > 0 && stop > 0 || throw(ArgumentError("$kind sweeps need positive start and stop values"))
+    base = kind == "dec" ? 10.0 : 2.0
+    span = log(base, stop / start) * points
+    n = floor(Int, abs(span) + 1e-9)
+    n <= 10_000_000 || throw(ArgumentError("sweep has too many points"))
+    return [start * base^(sign(span) * k / points) for k in 0:n]
+end
+
+"""`.step` cards → nested sweep points (first card varies fastest)."""
+function _spice_steps(deck, scope)
+    sweeps = Tuple{Symbol,String,Vector{Float64}}[]
+    for card in deck.cards
+        _spice_directive(card.tokens) == ".step" || continue
+        _spice_located(card) do
+            t = card.tokens[2:end]
+            i, kind = 1, "lin"
+            if i <= length(t) && lowercase(t[i]) in ("lin", "dec", "oct")
+                kind = lowercase(t[i]); i += 1
+            end
+            i <= length(t) || throw(ArgumentError(".step requires a parameter or source"))
+            head = lowercase(t[i])
+            target, name = if head == "param"
+                i + 1 <= length(t) || throw(ArgumentError(".step param requires a name"))
+                i += 2
+                (:param, lowercase(t[i-1]))
+            elseif head == "temp"
+                throw(ArgumentError(".step temp is unsupported (temperature scaling)"))
+            elseif head[1] in ('v', 'i')
+                i += 1
+                (:source, head)
+            else
+                throw(ArgumentError(".step target must be 'param name' or a V/I source"))
+            end
+            if i <= length(t) && lowercase(t[i]) in ("lin", "dec", "oct")
+                kind = lowercase(t[i]); i += 1
+            end
+            rest = t[i:end]
+            values = if !isempty(rest) && lowercase(rest[1]) == "list"
+                length(rest) >= 2 || throw(ArgumentError(".step list requires values"))
+                [_spice_value(x, scope) for x in rest[2:end]]
+            else
+                length(rest) == 3 || throw(ArgumentError(".step syntax: .step [lin|dec|oct] param name start stop increment"))
+                _spice_sweep_values(kind, (_spice_value(x, scope) for x in rest)...)
+            end
+            any(s -> s[2] == name, sweeps) && throw(ArgumentError(".step sweeps '$name' twice"))
+            push!(sweeps, (target, name, values))
+        end
+    end
+    isempty(sweeps) && return [(Dict{String,Float64}(), Dict{String,Float64}())]
+    points = Tuple{Dict{String,Float64},Dict{String,Float64}}[]
+    for index in CartesianIndices(Tuple(length(s[3]) for s in sweeps))
+        parameters, sources = Dict{String,Float64}(), Dict{String,Float64}()
+        for (k, (target, name, values)) in enumerate(sweeps)
+            (target == :param ? parameters : sources)[name] = values[index[k]]
+        end
+        push!(points, (parameters, sources))
+    end
+    return points
+end
+
+# --- circuit helpers ------------------------------------------------------------
+
+_spice_display(node::AbstractString) = "V($node)"
+_spice_element_display(name::AbstractString) = "I($(uppercase(name)))"
+
+function _spice_device_currents(compiled, sc)
+    compiled isa CompiledNonlinearCircuit || return Pair{String,Int}[]
+    lookup = Dict(d.instance => d.name for d in sc.devices)
+    result = Pair{String,Int}[]
+    for b in compiled.blocks
+        hasproperty(b, :current) && hasproperty(b, :instance) || continue
+        name = get(lookup, b.instance.name, nothing)
+        name === nothing || push!(result, name => b.current)
+    end
+    return result
+end
+
+function _spice_vector_set(compiled, sc, state::AbstractMatrix{T}, currents::Dict) where {T}
+    lazy = any(v -> v isa Function, values(currents))
+    names, vectors = String[], lazy ? _LazyVectors{T}() : Dict{String,Vector{T}}()
+    for (k, node) in enumerate(compiled.nodes)
+        push!(names, _spice_display(node))
+        vectors["v($node)"] = vec(state[k, :])
+    end
+    for e in compiled.netlist.elements
+        e.kind == :K && continue
+        haskey(currents, e.name) || continue
+        push!(names, _spice_element_display(e.name))
+        current = currents[e.name]
+        if current isa Function
+            vectors.pending["i($(e.name))"] = current
+        else
+            vectors["i($(e.name))"] = convert(Vector{T}, current)
+        end
+    end
+    for (name, row) in _spice_device_currents(compiled, sc)
+        push!(names, _spice_element_display(name))
+        vectors["i($name)"] = vec(state[row, :])
+    end
+    return names, vectors
+end
+
+"""Element currents from states (columns), with C currents `C*s*v` (`s = nothing`: DC, zero)."""
+function _spice_state_currents(compiled, X::AbstractMatrix{T}, sources, s) where {T}
+    currents = Dict{String,Vector{T}}()
+    for b in _transient_branches(compiled)
+        e = b.element
+        e.kind == :K && continue
+        currents[e.name] = if e.kind == :C
+            s === nothing ? zeros(T, size(X, 2)) : e.value .* s .* vec(transpose(b.incidence) * X)
+        elseif e.kind == :I
+            convert(Vector{T}, sources[e.name])
+        else
+            T[_algebraic_branch_current(b, view(X, :, k)) for k in axes(X, 2)]
+        end
+    end
+    return currents
+end
+
+"""
+Lazy variant of `_spice_state_currents`: each element current is a function that
+computes it from `X` when first requested, so large sweeps do not pay for
+currents nobody reads.
+"""
+function _spice_state_currents_lazy(compiled, X::AbstractMatrix{T}, sources, s) where {T}
+    currents = Dict{String,Function}()
+    for b in _transient_branches(compiled)
+        e = b.element
+        e.kind == :K && continue
+        currents[e.name] = if e.kind == :C
+            () -> e.value .* s .* vec(transpose(b.incidence) * X)
+        elseif e.kind == :I
+            () -> convert(Vector{T}, sources[e.name])
+        else
+            () -> T[_algebraic_branch_current(b, view(X, :, k)) for k in axes(X, 2)]
+        end
+    end
+    return currents
+end
+
+# --- analyses -------------------------------------------------------------------
+
+struct _SpiceSetup
+    deck::SpiceDeck
+    circuit::SpiceCircuit
+    compiled::Any
+    scope::_SpiceScope
+    options::NamedTuple
+    registry::Any
+    engine::Symbol
+    step::Dict{String,Float64}
+    overrides::NamedTuple
+end
+
+_spice_nonlinear(setup) = setup.compiled isa CompiledNonlinearCircuit
+
+function _spice_guess(setup)
+    isempty(setup.circuit.nodeset) && return nothing
+    c = setup.compiled
+    known = Set(c.unknown_names)
+    guess = Dict{String,Float64}()
+    for (node, value) in setup.circuit.nodeset
+        key = "v:$node"
+        key in known || throw(ArgumentError(".nodeset refers to unknown node '$node'"))
+        guess[key] = value
+    end
+    return guess
+end
+
+function _spice_dc_keywords(setup)
+    kw = Dict{Symbol,Any}(setup.options.dc)
+    merge!(kw, Dict{Symbol,Any}(pairs(setup.overrides.dc)))
+    return kw
+end
+
+function _spice_op(setup, name)
+    c = setup.compiled
+    if _spice_nonlinear(setup)
+        op = solve_dc(c; initial=_spice_guess(setup), _spice_dc_keywords(setup)...)
+        X = reshape(copy(op.state), :, 1)
+        sources = Dict(k => [v] for (k, v) in op.sources)
+        names, vectors = _spice_vector_set(c, setup.circuit, X, _spice_state_currents(c, X, sources, nothing))
+        return AnalysisResult{Float64}(name, :op, "", Float64[], names, vectors, op, setup.step)
+    end
+    result = solve_dc(c)
+    X = real.(result.state)
+    sources = Dict(k => real.(v) for (k, v) in result.sources)
+    names, vectors = _spice_vector_set(c, setup.circuit, X, _spice_state_currents(c, X, sources, nothing))
+    return AnalysisResult{Float64}(name, :op, "", Float64[], names, vectors, result, setup.step)
+end
+
+function _spice_source_names(c)
+    elements = c.netlist.elements
+    return Dict(e.name => e for e in elements if e.kind in (:V, :I))
+end
+
+function _spice_dc(setup, card, name)
+    t = card.tokens[2:end]
+    kind = "lin"
+    if !isempty(t) && lowercase(t[1]) in ("lin", "dec", "oct")
+        kind = lowercase(t[1])
+        t = t[2:end]
+    end
+    length(t) in (4, 8) || throw(ArgumentError(".dc syntax: .dc [lin|dec|oct] source start stop increment [source2 start2 stop2 increment2]"))
+    c = setup.compiled
+    sources = _spice_source_names(c)
+    sweeps = Tuple{String,Vector{Float64}}[]
+    for k in 1:4:length(t)
+        source = lowercase(t[k])
+        haskey(sources, source) || throw(ArgumentError(".dc sweeps a top-level V or I source; '$(t[k])' is not one"))
+        values = _spice_sweep_values(k == 1 ? kind : "lin", (_spice_value(x, setup.scope) for x in t[k+1:k+3])...)
+        push!(sweeps, (source, values))
+    end
+    length(sweeps) == 2 && sweeps[1][1] == sweeps[2][1] && throw(ArgumentError(".dc sweeps a source twice"))
+    inner, outer = sweeps[1], length(sweeps) == 2 ? sweeps[2] : ("", [NaN])
+    npoints = length(inner[2]) * length(outer[2])
+    m = size(c.K, 1)
+    X = zeros(m, npoints)
+    point_values = Dict(e => zeros(npoints) for e in keys(sources))
+    scale = zeros(npoints)
+    second = zeros(npoints)
+    column = 0
+    if _spice_nonlinear(setup)
+        previous = _spice_guess(setup)
+        keywords = _spice_dc_keywords(setup)
+        for o in outer[2], v in inner[2]
+            column += 1
+            overrides = Dict(inner[1] => v)
+            isempty(outer[1]) || (overrides[outer[1]] = o)
+            op = solve_dc(c; sources=overrides, initial=previous, keywords...)
+            previous = op
+            X[:, column] .= op.state
+            for (k, value) in op.sources
+                point_values[k][column] = value
+            end
+            scale[column], second[column] = v, o
+        end
+    else
+        _check_circuit_references(c, Frequency([0.0]))
+        cache = LinearSolveCache(; context="DC sweep")
+        try
+            factorize!(cache, c.K)
+        catch e
+            e isa CircuitSolveError || rethrow()
+            throw(CircuitSolveError("DC sweep circuit is singular; check floating nodes, ideal source conflicts or DC paths"))
+        end
+        rhs = zeros(m)
+        for o in outer[2], v in inner[2]
+            column += 1
+            fill!(rhs, 0.0)
+            for (key, e) in sources
+                value = key == inner[1] ? v : key == outer[1] ? o : e.dc
+                point_values[key][column] = value
+                rhs .+= c.source_stamps[key] .* value
+            end
+            solve!(view(X, :, column), cache, rhs)
+            scale[column], second[column] = v, o
+        end
+    end
+    names, vectors = _spice_vector_set(c, setup.circuit, X, _spice_state_currents(c, X, point_values, nothing))
+    if !isempty(outer[1])
+        pushfirst!(names, outer[1])
+        vectors[outer[1]] = second
+    end
+    return AnalysisResult{Float64}(name, :dc, inner[1], scale, names, vectors, nothing, setup.step)
+end
+
+function _spice_ac_frequencies(t, scope)
+    length(t) == 4 || throw(ArgumentError(".ac syntax: .ac dec|oct|lin points fstart fstop"))
+    kind = lowercase(t[1])
+    n = _spice_value(t[2], scope)
+    f1, f2 = _spice_value(t[3], scope), _spice_value(t[4], scope)
+    f1 <= f2 || throw(ArgumentError(".ac fstart must not exceed fstop"))
+    if kind == "lin"
+        n >= 1 && isinteger(n) || throw(ArgumentError(".ac lin needs a positive integer point count"))
+        return n == 1 ? [f1] : collect(range(f1, f2; length=Int(n)))
+    end
+    kind in ("dec", "oct") || throw(ArgumentError(".ac sweep type must be dec, oct or lin"))
+    return _spice_sweep_values(kind, f1, f2, n)
+end
+
+function _spice_ac(setup, card, name)
+    frequency = Frequency(_spice_ac_frequencies(card.tokens[2:end], setup.scope))
+    c = setup.compiled
+    s = 2pi * im .* frequency.hz
+    result, sources = if _spice_nonlinear(setup)
+        op = solve_dc(c; initial=_spice_guess(setup), _spice_dc_keywords(setup)...)
+        r = solve_ac(c, frequency; operating_point=op)
+        r, r.sources
+    else
+        r = solve_ac(c, frequency)
+        r, r.sources
+    end
+    X = result.state
+    names, vectors = _spice_vector_set(c, setup.circuit, X, _spice_state_currents_lazy(c, X, sources, s))
+    return AnalysisResult{ComplexF64}(name, :ac, "frequency", copy(frequency.hz), names, vectors, result, setup.step)
+end
+
+function _spice_tran_arguments(t, scope)
+    uic = any(x -> lowercase(x) == "uic", t)
+    args = filter(x -> lowercase(x) != "uic", t)
+    for x in args
+        lowercase(x) in ("startup", "steady", "nodiscard", "step", "dtmin") &&
+            throw(ArgumentError(".tran option '$x' is unsupported"))
+    end
+    values = [_spice_value(x, scope) for x in args]
+    1 <= length(values) <= 4 || throw(ArgumentError(".tran syntax: .tran tstep tstop [tstart [tmax]] [uic]"))
+    tstep, tstop = length(values) == 1 ? (0.0, values[1]) : (values[1], values[2])
+    tstart = length(values) >= 3 ? values[3] : 0.0
+    tmax = length(values) == 4 ? values[4] : nothing
+    tstop > 0 || throw(ArgumentError(".tran tstop must be positive"))
+    tstep >= 0 || throw(ArgumentError(".tran tstep must be nonnegative"))
+    0 <= tstart < tstop || throw(ArgumentError(".tran tstart must lie in [0, tstop)"))
+    tmax === nothing || tmax > 0 || throw(ArgumentError(".tran tmax must be positive"))
+    return (; tstep, tstop, tstart, tmax, uic)
+end
+
+"""Output grid: multiples of `step` up to `tstop`, plus `tstart` and `tstop`."""
+function _spice_time_grid(step, tstart, tstop)
+    n = floor(Int, tstop / step + 1e-9)
+    n <= 50_000_000 || throw(ArgumentError(".tran has too many output points; increase tstep"))
+    times = collect((0:n) .* step)
+    times[end] >= tstop * (1 - 1e-12) ? (times[end] = tstop) : push!(times, tstop)
+    tstart > 0 && !any(t -> abs(t - tstart) <= 1e-12 * tstop, times) && push!(times, tstart)
+    return sort!(unique!(times))
+end
+
+"""Storage initial values implied by UIC or held `.ic`/element `ic=` constraints."""
+function _spice_initial(setup, uic)
+    sc = setup.circuit
+    !uic && isempty(sc.ic) && isempty(sc.element_ic) && return nothing
+    c = setup.compiled
+    elements = sc.netlist === nothing ? NetlistElement[] : sc.netlist.elements
+    held = if uic
+        nothing
+    else
+        _spice_held_state(setup, elements)
+    end
+    value_of(name, default) = held === nothing ? default : get(held, name, default)
+    node_voltage(node) = node == "0" ? 0.0 : value_of("v:$node", get(sc.ic, node, 0.0))
+    if c isa LinearCircuit
+        initial = Dict{String,Float64}()
+        for e in elements
+            if e.kind == :C
+                initial[e.name] = get(sc.element_ic, e.name, node_voltage(e.positive) - node_voltage(e.negative))
+            elseif e.kind == :L
+                initial[e.name] = get(sc.element_ic, e.name, value_of("i:$(e.name)", 0.0))
+            end
+        end
+        return initial
+    end
+    x = zeros(length(c.unknown_names))
+    for (k, name) in enumerate(c.unknown_names)
+        if startswith(name, "v:")
+            x[k] = node_voltage(name[3:end])
+        else
+            element = startswith(name, "i:") ? name[3:end] : ""
+            x[k] = get(sc.element_ic, element, value_of(name, 0.0))
+        end
+    end
+    storage = c.storage * x
+    initial = Dict{String,Float64}(name => storage[k] for (k, name) in enumerate(c.storage_names))
+    for e in elements
+        e.kind in (:C, :L) && haskey(sc.element_ic, e.name) && (initial[e.name] = sc.element_ic[e.name])
+    end
+    return initial
+end
+
+"""DC solution with `.ic` nodes and `ic=` capacitors/inductors held (SPICE without UIC)."""
+function _spice_held_state(setup, elements)
+    sc = setup.circuit
+    held = NetlistElement[]
+    for e in elements
+        if e.kind == :C && haskey(sc.element_ic, e.name)
+            push!(held, NetlistElement("v#ic#$(e.name)", :V, e.positive, e.negative; dc=sc.element_ic[e.name]))
+        elseif e.kind == :L && haskey(sc.element_ic, e.name)
+            push!(held, NetlistElement("i#ic#$(e.name)", :I, e.positive, e.negative; dc=sc.element_ic[e.name]))
+        else
+            push!(held, e)
+        end
+    end
+    for (node, value) in sort!(collect(sc.ic))
+        push!(held, NetlistElement("v#ic#$node", :V, node, "0"; dc=value))
+    end
+    # Sources take their value at t = 0 (waveforms included), as in the transient OP.
+    held = [e.kind in (:V, :I) && e.waveform !== nothing ?
+        NetlistElement(e.name, e.kind, e.positive, e.negative; dc=e.waveform(0.0), ac=e.ac) : e for e in held]
+    circuit = SpiceCircuit(sc.title, Netlist(held; title=sc.title), sc.devices, sc.parameters,
+        Dict{String,Float64}(), Dict{String,Float64}(), sc.nodeset)
+    compiled = spice_compile(circuit; registry=setup.registry,
+        engine=setup.compiled isa CompiledNonlinearCircuit ? :nonlinear : :linear)
+    values = Dict{String,Float64}()
+    if compiled isa LinearCircuit
+        x = real.(vec(solve_dc(compiled).state))
+        for (k, node) in enumerate(compiled.nodes)
+            values["v:$node"] = x[k]
+        end
+        for (k, branch) in enumerate(compiled.branches)
+            values["i:$branch"] = x[length(compiled.nodes) + k]
+        end
+    else
+        op = solve_dc(compiled; initial=_spice_guess(setup), _spice_dc_keywords(setup)...)
+        for (k, name) in enumerate(compiled.unknown_names)
+            values[name] = op.state[k]
+        end
+    end
+    return values
+end
+
+function _spice_tran(setup, card, name)
+    a = _spice_tran_arguments(card.tokens[2:end], setup.scope)
+    c = setup.compiled
+    overrides = Dict{Symbol,Any}(pairs(setup.overrides.tran))
+    output_step = a.tstep > 0 ? a.tstep : a.tstop / 1000
+    times = _spice_time_grid(output_step, a.tstart, a.tstop)
+    method = pop!(overrides, :method, something(setup.options.method, :trapezoidal))
+    maxstep = pop!(overrides, :maxstep, something(setup.options.maxstep, a.tmax, Some(nothing)))
+    initial = pop!(overrides, :initial, _spice_initial(setup, a.uic))
+    result = if _spice_nonlinear(setup)
+        keywords = merge(Dict{Symbol,Any}(setup.options.tran), overrides)
+        # SPICE-like step floor: picosecond junction modes must not hit the solver's
+        # default minstep (1e-9 * maxstep) on millisecond decks.
+        haskey(keywords, :minstep) || (keywords[:minstep] = 1e-14 * a.tstop)
+        guess = _spice_guess(setup)
+        guess === nothing || (keywords[:guess] = guess)
+        solve_transient(c, times; method, maxstep, initial, keywords...)
+    else
+        method in (:trapezoidal, :backward_euler) || throw(ArgumentError(
+            "the linear engine integrates with trap/euler; use engine=:nonlinear for method $(method)"))
+        extra = setdiff(keys(setup.options.tran), (:maxiter,))
+        isempty(extra) || throw(ArgumentError(
+            "the linear engine is not tolerance controlled ($(join(extra, ", ")) have no effect); " *
+            "refine tstep/tmax or use engine=:nonlinear"))
+        solve_transient(c, times; method, maxstep, initial, overrides...)
+    end
+    keep = findall(t -> t >= a.tstart * (1 - 1e-12), result.time)
+    X = result.state[:, keep]
+    currents = Dict(k => v[keep] for (k, v) in result.currents)
+    names, vectors = _spice_vector_set(c, setup.circuit, X, currents)
+    return AnalysisResult{Float64}(name, :tran, "time", result.time[keep], names, vectors, result, setup.step)
+end
+
+const _SPICE_ANALYSES = Dict(".op" => :op, ".dc" => :dc, ".ac" => :ac, ".tran" => :tran)
+const _SPICE_CONTROL = Set([".options", ".option", ".opt", ".opts", ".ic", ".nodeset", ".step",
+    ".meas", ".measure", ".save", ".probe", ".print", ".plot", ".port", ".backanno", ".temp", ".end"])
+
+function _spice_check_directives(deck)
+    for card in deck.cards
+        d = _spice_directive(card.tokens)
+        startswith(d, ".") || continue
+        haskey(_SPICE_ANALYSES, d) || d in _SPICE_CONTROL ||
+            throw(_spice_error(card, "unsupported directive $(card.tokens[1])"))
+        d == ".temp" && _spice_located(card) do
+            length(card.tokens) == 2 && _spice_value(card.tokens[2], _SpiceScope()) == 27 ||
+                throw(ArgumentError(".temp supports only 27 °C (no temperature scaling)"))
+        end
+    end
+end
+
+function _spice_save(deck)
+    saved = String[]
+    for card in deck.cards
+        _spice_directive(card.tokens) in (".save", ".probe", ".print", ".plot") || continue
+        text = join(card.tokens[2:end], " ")
+        text = replace(text, r"(?i)^\s*(tran|ac|dc|op)\b" => "")
+        _spice_located(card) do
+            for m in eachmatch(r"(?i)\b([vi])\s*\(\s*([^()]*?)\s*\)|(\S+)", text)
+                if m.captures[1] !== nothing
+                    args = [strip(x) for x in split(m.captures[2], ' ') if !isempty(strip(x))]
+                    push!(saved, lowercase(m.captures[1]) * "(" * join(lowercase.(args), ",") * ")")
+                elseif lowercase(m.captures[3]) == "all"
+                    push!(saved, "all")
+                else
+                    push!(saved, "v(" * _node_name(m.captures[3]) * ")")
+                end
+            end
+        end
+    end
+    return saved
+end
+
+function _spice_apply_save(r::AnalysisResult{T}, saved) where {T}
+    (isempty(saved) || "all" in saved) && return r
+    names, vectors = String[], Dict{String,Vector{T}}()
+    for key in saved
+        haskey(r.vectors, key) || continue
+        index = findfirst(n -> lowercase(replace(n, r"\s+" => "")) == key, r.names)
+        push!(names, index === nothing ? key : r.names[index])
+        vectors[key] = r.vectors[key]
+    end
+    # Keep sweep companion vectors (nested .dc).
+    for n in r.names
+        k = lowercase(n)
+        !occursin('(', k) && haskey(r.vectors, k) && !haskey(vectors, k) && (pushfirst!(names, n); vectors[k] = r.vectors[k])
+    end
+    return AnalysisResult{T}(r.name, r.kind, r.scale_name, r.scale, names, vectors, r.solution, r.step)
+end
+
+"""
+    run_netlist(path_or_text; parameters=Dict(), registry=nothing, engine=:auto,
+                dc=(;), tran=(;)) -> NetlistRun
+
+Parse (`read_spice`/`parse_spice`), elaborate and simulate a SPICE deck,
+executing `.op`, `.dc`, `.ac` and `.tran` in deck order for every `.step` point,
+then evaluating `.meas`. Linear decks use the exact linear engines (`solve_dc`,
+`solve_ac`, fixed-grid `solve_transient` with steps at the `.tran` output step,
+bounded by `tmax`); decks with devices, or `engine=:nonlinear`, use the nonlinear
+DC/AC and adaptive TD solvers with `.options` tolerances. `parameters` override
+`.param` values; `dc`/`tran` keyword tuples override solver settings (e.g.
+`tran=(; reltol=1e-6)`). Results are named `op`, `dc`, `ac`, `tran` (`tran2`, ...
+for repeats); see `NetlistRun` and `AnalysisResult`.
+Named/vector `xtol_abs`, `signal_magnitudes` and `tolerance_fraction` in `dc`
+or `tran`, and `residual_abstol` in `tran`, select the nonlinear engine when
+`engine=:auto`, including for otherwise linear decks.
+"""
+function run_netlist(source::Union{AbstractString,SpiceDeck}; parameters=Dict(), registry=nothing,
+                     engine::Symbol=:auto, dc=NamedTuple(), tran=NamedTuple())
+    deck = source isa SpiceDeck ? source : _spice_deck(source)
+    _spice_check_directives(deck)
+    base_scope = _spice_global_scope(deck, parameters)
+    points = _spice_steps(deck, base_scope)
+    analyses = [card for card in deck.cards if haskey(_SPICE_ANALYSES, _spice_directive(card.tokens))]
+    isempty(analyses) && throw(ArgumentError("deck has no analysis directive (.op, .dc, .ac or .tran)"))
+    measures = _spice_measures(deck)
+    saved = _spice_save(deck)
+    results = AnalysisResult[]
+    steps = Dict{String,Float64}[]
+    measurements = Dict{String,Vector{Any}}(m.name => Any[] for m in measures)
+    errors = Dict{String,Vector{String}}(m.name => String[] for m in measures)
+    first_circuit, first_compiled = nothing, nothing
+    registry = registry === nothing ? load_model_catalog() : registry
+    engine in (:auto, :linear, :nonlinear) || throw(ArgumentError("engine must be :auto, :linear or :nonlinear"))
+    deck_options = _spice_options_cards(deck, base_scope)
+    signal_tolerance_keys = (:xtol_abs, :signal_magnitudes, :tolerance_fraction)
+    tolerance_keys = (:reltol, :abstol, :vntol, :chgtol, :trtol, :adaptive,
+        signal_tolerance_keys..., :residual_abstol)
+    if engine == :auto && (!(something(get(tran, :method, nothing), deck_options.method, :trapezoidal) in
+            (:trapezoidal, :backward_euler)) || any(k -> haskey(deck_options.tran, k), tolerance_keys) ||
+            any(k -> haskey(tran, k), tolerance_keys) ||
+            any(k -> haskey(dc, k), signal_tolerance_keys))
+        # Tolerance-controlled or BDF integration is only available in the adaptive engine.
+        engine = :nonlinear
+    end
+    for (step_parameters, step_sources) in points
+        merged = merge(Dict{String,Any}(lowercase(string(k)) => v for (k, v) in parameters), step_parameters)
+        sc = spice_circuit(deck; parameters=merged, sources=step_sources)
+        # `.options gmin` also sets the junction GMIN of
+        # SPICE devices whose model card does not set it (SPICE semantics).
+        haskey(deck_options.dc, :gmin_min) && _spice_device_gmin!(sc.devices, deck_options.dc[:gmin_min], registry)
+        compiled = spice_compile(sc; registry, engine)
+        scope = _spice_global_scope(deck, merged)
+        step = merge(Dict{String,Float64}(step_parameters), step_sources)
+        setup = _SpiceSetup(deck, sc, compiled, scope, _spice_options_cards(deck, scope), registry, engine,
+            step, (; dc, tran))
+        if first_circuit === nothing
+            first_circuit, first_compiled = sc, compiled
+        end
+        push!(steps, step)
+        counts = Dict{Symbol,Int}()
+        step_results = AnalysisResult[]
+        for card in analyses
+            kind = _SPICE_ANALYSES[_spice_directive(card.tokens)]
+            counts[kind] = get(counts, kind, 0) + 1
+            name = counts[kind] == 1 ? string(kind) : "$(kind)$(counts[kind])"
+                result = _spice_located(card) do
+                if kind == :op
+                    length(card.tokens) == 1 || throw(ArgumentError(".op takes no arguments"))
+                    _spice_op(setup, name)
+                elseif kind == :dc
+                    _spice_dc(setup, card, name)
+                elseif kind == :ac
+                    _spice_ac(setup, card, name)
+                else
+                    _spice_tran(setup, card, name)
+                end
+            end
+            push!(step_results, result)
+        end
+        values = _spice_evaluate_measures(measures, step_results, scope)
+        for m in measures
+            value, message = values[m.name]
+            push!(measurements[m.name], value)
+            push!(errors[m.name], message)
+        end
+        append!(results, [_spice_apply_save(r, saved) for r in step_results])
+    end
+    return NetlistRun(deck.title, deck, first_circuit, first_compiled, steps, results, measurements, errors)
+end
