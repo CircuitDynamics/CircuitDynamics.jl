@@ -233,7 +233,12 @@ instances. Unregistered device ids raise `ArgumentError` naming the id; D lines
 fall back to `nonlinear.diode` (IS, N, CJO→capacitance, TT) when `spice.diode`
 is not registered.
 """
-function spice_compile(circuit::SpiceCircuit; registry=nothing, engine::Symbol=:auto)
+spice_compile(circuit::SpiceCircuit; registry=nothing, engine::Symbol=:auto) =
+    _spice_compile(circuit, registry, engine, nothing)
+
+# `instances`: the instances of `circuit.devices` from an earlier compile of
+# the same devices (the `.ic` hold circuit of `run_netlist`), or `nothing`.
+function _spice_compile(circuit::SpiceCircuit, registry, engine::Symbol, instances)
     engine in (:auto, :linear, :nonlinear) || throw(ArgumentError("engine must be :auto, :linear or :nonlinear"))
     if isempty(circuit.devices) && engine != :nonlinear
         circuit.netlist === nothing && throw(ArgumentError("SPICE circuit has no elements"))
@@ -241,6 +246,7 @@ function spice_compile(circuit::SpiceCircuit; registry=nothing, engine::Symbol=:
     end
     engine == :linear && throw(ArgumentError("circuit has nonlinear devices; the linear engine cannot simulate it"))
     registry = registry === nothing ? _default_model_catalog() : registry
-    instances = [_spice_model_instance(registry, d) for d in circuit.devices]
+    instances === nothing && (instances = _spice_instances(registry, circuit))
     return compile_nonlinear(ModelAssembly(registry, circuit.netlist; instances))
 end
+_spice_instances(registry, circuit::SpiceCircuit) = [_spice_model_instance(registry, d) for d in circuit.devices]

@@ -384,6 +384,7 @@ struct _SpiceSetup
     engine::Symbol
     step::Dict{String,Float64}
     overrides::NamedTuple
+    instances::Any          # device instances of `circuit` (reused by the `.ic` hold circuit)
 end
 
 _spice_nonlinear(setup) = setup.compiled isa CompiledNonlinearCircuit
@@ -623,8 +624,8 @@ function _spice_held_state(setup, elements)
         NetlistElement(e.name, e.kind, e.positive, e.negative; dc=e.waveform(0.0), ac=e.ac) : e for e in held]
     circuit = SpiceCircuit(sc.title, Netlist(held; title=sc.title), sc.devices, sc.parameters,
         Dict{String,Float64}(), Dict{String,Float64}(), sc.nodeset)
-    compiled = spice_compile(circuit; registry=setup.registry,
-        engine=setup.compiled isa CompiledNonlinearCircuit ? :nonlinear : :linear)
+    compiled = _spice_compile(circuit, setup.registry,
+        setup.compiled isa CompiledNonlinearCircuit ? :nonlinear : :linear, setup.instances)
     values = Dict{String,Float64}()
     if compiled isa LinearCircuit
         x = real.(vec(solve_dc(compiled).state))
@@ -919,7 +920,8 @@ function run_netlist(source::Union{AbstractString,SpiceDeck}; parameters=Dict(),
         # `.options gmin` also sets the junction GMIN of
         # SPICE devices whose model card does not set it (SPICE semantics).
         haskey(deck_options.dc, :gmin_min) && _spice_device_gmin!(sc.devices, deck_options.dc[:gmin_min], registry)
-        compiled = spice_compile(sc; registry, engine)
+        instances = !isempty(sc.devices) && engine != :linear ? _spice_instances(registry, sc) : nothing
+        compiled = _spice_compile(sc, registry, engine, instances)
         # Output-driven optimization of the compiled circuit for the saved and
         # measured vectors (`optimize_for_selection`); vector names are unchanged.
         if optimize !== :none
@@ -930,7 +932,7 @@ function run_netlist(source::Union{AbstractString,SpiceDeck}; parameters=Dict(),
         scope = _spice_global_scope(deck, merged)
         step = merge(Dict{String,Float64}(step_parameters), step_sources)
         setup = _SpiceSetup(deck, sc, compiled, scope, _spice_options_cards(deck, scope), registry, engine,
-            step, (; dc, tran, saved))
+            step, (; dc, tran, saved), instances)
         if first_circuit === nothing
             first_circuit, first_compiled = sc, compiled
         end
