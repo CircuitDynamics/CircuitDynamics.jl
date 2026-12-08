@@ -163,10 +163,11 @@ stated; the [Performance](https://www.itstorque.com/CircuitDynamics.jl/stable/pe
 page states the full methodology.
 
 - **Against LTspice, at matched accuracy:** faster on linear interconnect
-  (1.9–3.8× on RC ladders of 10² to 10⁵ sections, up to 38× on 2-D RC meshes)
+  (2.4–3.8× on RC ladders of 10² to 10⁵ sections, up to 38× on 2-D RC meshes)
   and on CMOS ring oscillators and inverter chains from about ten stages
-  (1.4–2.4×); 3–10× slower on small device circuits that LTspice completes in a
-  few milliseconds. See the
+  (1.1–2.4×); on small device circuits that LTspice completes in a few
+  milliseconds, at parity or faster on six of eight decks (1.0–2.1×) and slower
+  on two (0.34× and 0.76×). See the
   [comparison with LTspice](https://www.itstorque.com/CircuitDynamics.jl/stable/benchmarks/).
 - **AC sweep of a 1000-section LC ladder** (351 points): 48 ms, against 66 ms
   for scikit-rf and 143 ms logged by LTspice.
