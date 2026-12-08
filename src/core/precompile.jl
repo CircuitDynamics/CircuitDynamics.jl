@@ -140,6 +140,31 @@ end
 const _PRECOMPILE_WORKLOADS = (_precompile_workload, _precompile_devices, _precompile_multitone,
     _precompile_prima, _precompile_sweep, _precompile_extra_decks)
 
+# User code (scripts, the REPL, app/circuitdynamics-sim.jl) calls the public
+# functions through run-time dispatch, but the workloads call them from inside
+# functions, where small entry methods (keyword-argument wrappers, forwarding
+# methods) are inlined and never compiled on their own; each then costs a JIT
+# compilation in every fresh session. Compile the concrete public
+# specializations the workloads used, and the file-path entry points, as
+# standalone methods.
+function _precompile_entry_points()
+    isdefined(Base, :specializations) || return nothing
+    for name in names(@__MODULE__)
+        f = getfield(@__MODULE__, name)
+        f isa Function || continue
+        for m in methods(f)
+            m.module === (@__MODULE__) || continue
+            for mi in collect(Base.specializations(m))
+                mi isa Core.MethodInstance && isconcretetype(mi.specTypes) && precompile(mi.specTypes)
+            end
+        end
+    end
+    for f in (run_netlist, read_netlist, read_spice, parse_netlist, parse_spice, spice_circuit)
+        precompile(f, (String,))
+    end
+    return nothing
+end
+
 @setup_workload begin
     @compile_workload begin
         # Never let a workload failure (e.g. an API change elsewhere)
@@ -149,6 +174,10 @@ const _PRECOMPILE_WORKLOADS = (_precompile_workload, _precompile_devices, _preco
                 workload()
             catch
             end
+        end
+        try
+            _precompile_entry_points()
+        catch
         end
     end
 end

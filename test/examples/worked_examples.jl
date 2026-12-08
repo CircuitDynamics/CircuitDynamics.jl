@@ -80,6 +80,7 @@ end
     for workload in CircuitDynamics._PRECOMPILE_WORKLOADS
         @test workload() === nothing
     end
+    @test CircuitDynamics._precompile_entry_points() === nothing
 end
 
 # Every ```julia block of the README runs as written (fresh module each).
