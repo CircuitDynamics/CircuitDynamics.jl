@@ -2051,6 +2051,16 @@ function _td_events_initial!(E,crun;kwargs...)
 end
 
 # Unknowns from which `threaded=:auto` computes output samples on several tasks.
+function _td_merge_steps(out_t,out_x,out_work,out_rate,step_t,step_x,step_work,step_rate,rate_outputs::Bool)
+    T = vcat(out_t,step_t); Xs = vcat(out_x,step_x); W = vcat(out_work,step_work)
+    Rs = vcat(out_rate,step_rate)
+    keep = Int[]
+    for k in sortperm(T)
+        (isempty(keep) || !_td_close(T[keep[end]],T[k])) && push!(keep,k)
+    end
+    return T[keep],Xs[keep],W[keep],rate_outputs ? Rs[keep] : Rs
+end
+
 const _TD_THREADED_MIN_UNKNOWNS = 2048
 function _td_thread_plan(threaded,ev,n)
     threaded isa Bool && return (threaded,threaded)
@@ -2145,7 +2155,7 @@ function _td_integrate(c,w,laws,t,x_init,user_breaks,options)
     rbuf = zeros(n)
     step_work = save_steps ? [0.0] : Float64[]
     work = 0.0
-    power = track ? _nl_power(ew,x0,S.values) : 0.0
+    power = track ? _nl_power(ew,x0,S.values)::Float64 : 0.0
     track && _nl_nc_start!(ew,x0)
     next_out = 2
     accepted,rejected,attempts = 0,0,0
@@ -2166,8 +2176,8 @@ function _td_integrate(c,w,laws,t,x_init,user_breaks,options)
         if track
             if partial
                 _nl_rhs!(S.b,S.values,laws,τ)
-                p = _nl_power(ew,x,S.values)
-                push!(out_work,work + (τ-S.ts[1])*(power+p)/2 - _nl_nc_work!(ew,x,false))
+                p = _nl_power(ew,x,S.values)::Float64
+                push!(out_work,work + (τ-S.ts[1])*(power+p)/2 - _nl_nc_work!(ew,x,false)::Float64)
             else
                 push!(out_work,work)
             end
@@ -2314,8 +2324,8 @@ function _td_integrate(c,w,laws,t,x_init,user_breaks,options)
         end
         if track
             _nl_rhs!(S.b,S.values,laws,tnew)
-            p = _nl_power(ew,S.x,S.values)
-            work += (tnew-current)*(power+p)/2 - _nl_nc_work!(ew,S.x,true)
+            p = _nl_power(ew,S.x,S.values)::Float64
+            work += (tnew-current)*(power+p)/2 - _nl_nc_work!(ew,S.x,true)::Float64
             power = p
         end
         _td_accept!(S,tnew)
@@ -2405,20 +2415,11 @@ function _td_integrate(c,w,laws,t,x_init,user_breaks,options)
         next_out += 1
     end
 
-    # Merge saved steps with requested outputs.
-    if save_steps
-        T = vcat(out_t,step_t); Xs = vcat(out_x,step_x); W = vcat(out_work,step_work)
-        Rs = vcat(out_rate,step_rate)
-        order_index = sortperm(T)
-        keep = Int[]
-        for k in order_index
-            (isempty(keep) || !_td_close(T[keep[end]],T[k])) && push!(keep,k)
-        end
-        T,Xs,W = T[keep],Xs[keep],W[keep]
-        rate_outputs && (Rs = Rs[keep])
-    else
-        T,Xs,W,Rs = out_t,out_x,out_work,out_rate
-    end
+    # Merge saved steps with requested outputs (one assignment each: `T` and
+    # `W` are captured by the lazy-output closures and must not be boxed).
+    T,Xs,W,Rs = save_steps ?
+        _td_merge_steps(out_t,out_x,out_work,out_rate,step_t,step_x,step_work,step_rate,rate_outputs) :
+        (out_t,out_x,out_work,out_rate)
 
     # States and sources now; rates, currents and energies on demand.
     nt = length(T)
