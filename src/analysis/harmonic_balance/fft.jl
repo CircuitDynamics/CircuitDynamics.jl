@@ -623,6 +623,21 @@ harmonic conversion blocks computed from the FFT of their sample series
 """
 function _hb_assemble(e::_HBEngine)
     e.jacobian_ready || throw(ArgumentError("HB assembly requires a Jacobian evaluation"))
+    return _hb_assemble_snapshot(e)
+end
+
+# Snapshot only assembly inputs: no evaluator, mutable workspace or circuit
+# state is retained by an unmaterialized result Jacobian.
+function _hb_jacobian_snapshot(e::_HBEngine)
+    e.jacobian_ready || throw(ArgumentError("HB snapshot requires a Jacobian evaluation"))
+    return (; n=e.n, m=e.m, d=e.d, ns=e.ns, dims=copy(e.dims),
+        mixing=map(copy, e.mixing), omega=copy(e.omega), varying=copy(e.varying),
+        pattern=copy(e.pattern), column=copy(e.column), DQ=copy(e.DQ), DF=copy(e.DF),
+        conv_f=similar(e.conv_f), conv_q=similar(e.conv_q), conv_plan=e.conv_plan,
+        terms=deepcopy(e.terms))
+end
+
+function _hb_assemble_snapshot(e)
     n, m, d, ns, dims = e.n, e.m, e.d, e.ns, e.dims
     nz = length(e.varying)
     nv = count(e.varying)

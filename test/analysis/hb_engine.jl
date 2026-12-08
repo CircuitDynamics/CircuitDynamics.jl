@@ -53,6 +53,131 @@ end
     rng = MersenneTwister(4404)
     cases = hbe_cases()
 
+    @testset "Lazy result Jacobians, snapshots and eager compatibility" begin
+        c = cases[1][1]
+        p = NonlinearHBProblem(c, 1000.0, 2;
+            source_spectra=Dict("v1" => hbe_spectrum(2, 0.2, 0.04)))
+        result = solve_hb(p; operating_point=:auto)
+        J = result.jacobian
+        @test J isa CircuitDynamics._HBLazyJacobian
+        @test J.cache === nothing
+        @test size(J) == (length(c.unknown_names)*5, length(c.unknown_names)*5)
+        @test eltype(J) === Float64
+        @test J.cache === nothing
+        reference = hb_jacobian(p, result.state)
+        @test J[1, 1] ≈ reference[1, 1]
+        @test J.cache isa Matrix{Float64}
+        @test J.builder === nothing
+        @test Matrix(J) ≈ reference
+        @test Matrix{Float64}(J) ≈ reference
+        @test copy(J) ≈ reference
+        @test sparse(J) ≈ reference
+        @test factorize(J) \ ones(size(J, 1)) ≈ reference \ ones(size(J, 1))
+        @test lu(J) \ ones(size(J, 1)) ≈ reference \ ones(size(J, 1))
+        @test J \ ones(size(J, 1)) ≈ reference \ ones(size(J, 1))
+        rhs = collect(1.0:size(J, 1))
+        @test J * rhs ≈ reference * rhs
+        product = similar(rhs)
+        @test mul!(product, J, rhs) ≈ reference * rhs
+        previous = copy(product)
+        @test mul!(product, J, rhs, 2.0, 3.0) ≈ 2reference*rhs + 3previous
+        owned = hb_jacobian(result)
+        owned[1, 1] += 1
+        @test J[1, 1] ≈ reference[1, 1]
+        owned = sparse(J)
+        owned[1, 1] += 1
+        @test J[1, 1] ≈ reference[1, 1]
+
+        calls = Ref(0)
+        deferred = CircuitDynamics._HBLazyJacobian(2, () -> (calls[] += 1; [2.0 0; 0 3]))
+        @test size(deferred) == (2, 2) && calls[] == 0
+        @test lu(deferred) \ ones(2) ≈ [0.5, 1/3]
+        @test calls[] == 1
+        @test copy(deferred) == [2.0 0; 0 3]
+        @test sparse(deferred) == sparse([2.0 0; 0 3])
+        @test calls[] == 1
+
+        blockproblem = NonlinearHBProblem(c, p.f0, p.harmonics;
+            source_spectra=Dict("v1" => hbe_spectrum(2, 0.2, 0.04)),
+            linear_blocks=[LinearBlock(f -> reshape([2e-3 + im*f*1e-7], 1, 1), ["a"])])
+        blockresult = solve_hb(blockproblem; operating_point=:auto)
+        blockreference = hb_jacobian(blockproblem, blockresult.state)
+        blocksnapshot = CircuitDynamics._hb_result_jacobian(blockproblem, blockresult.state;
+            dense_limit=0)
+        @test blocksnapshot.cache === nothing
+        blockresult.state .= 0
+        blockproblem.terms[1].Y[2][1, 1] += 3
+        @test sparse(blocksnapshot) ≈ blockreference
+        @test blocksnapshot.cache isa SparseMatrixCSC
+
+        state = copy(result.state)
+        snapshot = CircuitDynamics._hb_result_jacobian(p, state)
+        @test snapshot.cache === nothing
+        state .= 0
+        result.state .= 0
+        @test snapshot.cache === nothing
+        @test hb_jacobian(result) ≈ reference
+        @test copy(snapshot) ≈ reference
+        for mode in (:auto, :dense, :sparse)
+            eager = solve_hb(p; operating_point=:auto, store_jacobian=mode)
+            @test eager.jacobian isa (mode === :sparse ? SparseMatrixCSC : Matrix{Float64})
+            @test eager.jacobian ≈ reference
+            @test CircuitDynamics._hb_result_jacobian(p, eager.state; mode) ≈ reference
+        end
+        eager = solve_hb(p; operating_point=:auto, store_jacobian=:auto, dense_jacobian_limit=0)
+        @test eager.jacobian isa SparseMatrixCSC
+        matrixfree = solve_hb(p; operating_point=:auto, solver=:krylov, direct_limit=0,
+            dense_jacobian_limit=0)
+        @test matrixfree.jacobian.cache === nothing
+        @test copy(matrixfree.jacobian) isa SparseMatrixCSC
+        @test matrixfree.jacobian ≈ reference rtol=1e-6
+        for mode in (:invalid, "lazy")
+            @test_throws ArgumentError solve_hb(p; operating_point=:auto, store_jacobian=mode)
+        end
+        @test_throws ArgumentError solve_hb(p; operating_point=:auto, dense_jacobian_limit=-1)
+        @test_throws ArgumentError solve_hb(p; operating_point=:auto, backend_options=(; unsupported=true))
+
+        engine = CircuitDynamics._hb_engine(p)
+        initial = hb_coordinates(hcat(complex.(solve_dc(c).state), zeros(ComplexF64, length(c.unknown_names), 2)))
+        run = CircuitDynamics._hb_drive!(engine, initial; solver=:direct, continuation=:none,
+            tolerance=1e-10, maxiter=80, max_backtracks=40)
+        CircuitDynamics._hb_direct_solve!(similar(initial), engine, run.linear, ones(length(initial)))
+        factorizations = run.linear.direct.factorizations
+        @test CircuitDynamics._hb_check_converged!(engine, run) === nothing
+        @test run.linear.direct.factorizations == factorizations
+
+        for mode in (:lazy, :auto, :dense, :sparse)
+            @test_throws NonlinearConvergenceError solve_hb(p; operating_point=:auto,
+                store_jacobian=mode, maxiter=0, continuation=:none)
+        end
+        # A floating linear node has zero residual at the supplied initial state,
+        # but its singular derivative must still fail the converged-state check.
+        floating = hbe_diode("R1 b z 100"; parameters=Dict("saturation_current" => 1e-6,
+            "thermal_voltage" => 0.1))
+        singular = NonlinearHBProblem(floating, 1000.0, 1)
+        for mode in (:lazy, :auto, :dense, :sparse), solver in (:direct, :krylov)
+            error = try
+                solve_hb(singular; initial=zeros(ComplexF64, length(floating.unknown_names), 2),
+                    store_jacobian=mode, solver, direct_limit=solver === :direct ? 2000 : 0,
+                    continuation=:none)
+                nothing
+            catch caught
+                caught
+            end
+            @test error isa NonlinearConvergenceError
+            @test error.reason === :singular
+        end
+
+        multi = MultiToneHBProblem(c, [1000.0, 1100.0], BoxTruncation(1, 1);
+            source_spectra=Dict("v1" => Dict((0, 0) => 0.2, (1, 0) => 0.02)))
+        multires = solve_hb(multi; operating_point=:auto)
+        @test multires.jacobian isa CircuitDynamics._HBLazyJacobian
+        @test multires.jacobian.cache === nothing
+        eager = solve_hb(multi; operating_point=:auto, store_jacobian=:sparse)
+        multires.state .= 0
+        @test hb_jacobian(multires) ≈ eager.jacobian
+    end
+
     @testset "FFT residual, matrix-free J*v and sparse assembly vs reference" begin
         for (c, source, dc, amplitude) in cases, h in (0, 1, 3, 6),
                 layout in (:default, :minimal, :legacy, :odd)
@@ -139,7 +264,7 @@ end
             @test maximum(abs, direct.state - legacy) <= 1e-9 * scale
             @test maximum(abs, krylov.state - legacy) <= 1e-9 * scale
             @test maximum(abs, automatic.state - legacy) <= 1e-6 * scale
-            @test direct.jacobian isa Matrix{Float64}
+            @test direct.jacobian isa AbstractMatrix{Float64}
             @test direct.jacobian ≈ CircuitDynamics._nl_hb_evaluate(problem, hb_coordinates(direct.state))[2] rtol=1e-10
             @test maximum(abs, krylov.residual ./ c.row_scales) <= krylov.tolerance
             sparse_result = solve_hb(problem; operating_point=op, store_jacobian=:sparse)
@@ -296,7 +421,7 @@ end
         @test n == 402
         problem = NonlinearHBProblem(c, 1e8, h; source_spectra=Dict("v1" => hbe_spectrum(h, 0.5, 0.2)))
         op = solve_dc(c)
-        elapsed = @elapsed result = solve_hb(problem; operating_point=op)
+        elapsed = @elapsed result = solve_hb(problem; operating_point=op, store_jacobian=:sparse)
         dense_bytes = 8 * (n * (2h + 1))^2
         stored_bytes = 12 * nnz(result.jacobian) + 8 * (size(result.jacobian, 2) + 1)
         println("HB_SCALING n=$n H=$h samples=$(problem.samples) time=$(round(elapsed; digits=2))s ",

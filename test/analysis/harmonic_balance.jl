@@ -1,5 +1,6 @@
 using Test
 using LinearAlgebra
+using SparseArrays
 
 struct HBTanhDevice <: AbstractNonlinearDevice
     gain::Float64
@@ -73,6 +74,38 @@ function hb_test_finite_difference(problem, voltage; samples=129)
 end
 
 @testset "Native harmonic balance" begin
+    @testset "Lazy nodal Jacobian snapshots and eager storage" begin
+        problem = HBProblem(1000.0, 1, reshape([2.0, 2.0], 1, 1, 2),
+            ComplexF64[0.2 0.05]; devices=[HBBranch(PolynomialDevice([0.0, 0.0, 0.0, 1.0]), 1)])
+        workspace = HBWorkspace(problem)
+        result = solve_hb(problem; workspace)
+        @test result.jacobian isa CircuitDynamics._HBLazyJacobian
+        @test result.jacobian.cache === nothing
+        reference = hb_jacobian(problem, result.voltage)
+        original = copy(result.voltage)
+        result.voltage .= 100
+        workspace.engine.DF .= 0
+        problem.Y .= 100
+        @test result.jacobian.cache === nothing
+        @test hb_jacobian(result) ≈ reference
+        problem.Y .= 2
+        for mode in (:auto, :dense, :sparse)
+            eager = solve_hb(problem; initial=original, store_jacobian=mode)
+            @test eager.jacobian isa (mode === :sparse ? SparseMatrixCSC : Matrix{Float64})
+            @test hb_jacobian(eager) ≈ reference
+        end
+        sparse_lazy = solve_hb(problem; dense_jacobian_limit=0)
+        @test sparse_lazy.jacobian.cache === nothing
+        @test copy(sparse_lazy.jacobian) isa SparseMatrixCSC
+        @test_throws ArgumentError solve_hb(problem; store_jacobian=:invalid)
+        @test_throws ArgumentError solve_hb(problem; dense_jacobian_limit=-1)
+        singular = HBProblem(1000.0, 0, zeros(1, 1, 1), ones(1, 1))
+        for mode in (:lazy, :auto, :dense, :sparse)
+            @test_throws HBConvergenceError solve_hb(singular; store_jacobian=mode)
+            @test_throws HBConvergenceError solve_hb(problem; store_jacobian=mode, maxiter=0)
+        end
+    end
+
     @testset "Coordinates, linear DC and commensurate tones" begin
         f0, h = 1e6, 3
         y = zeros(ComplexF64, 2, 2, h+1)

@@ -1,10 +1,10 @@
 # Optional integrations
 
 ```@meta
-Description = "Use CircuitDynamics.jl circuits with Symbolics.jl for symbolic transfer functions and with SciMLBase and OrdinaryDiffEq for ODE and DAE transient solutions."
+Description = "Optional Julia integrations: Symbolics transfer functions, SciML ODE/DAE transient solutions and a JosephsonCircuits harmonic-balance backend."
 ```
 
-Two package extensions connect CircuitDynamics.jl to other Julia packages.
+Three package extensions connect CircuitDynamics.jl to other Julia packages.
 They load automatically when the corresponding package is loaded; the core
 package does not depend on them.
 
@@ -12,6 +12,11 @@ package does not depend on them.
 |---|---|---|
 | `using Symbolics` | `CircuitDynamicsSymbolicsExt` | symbolic descriptors and selected transfer functions of linear netlists |
 | `using SciMLBase` | `CircuitDynamicsSciMLBaseExt` | `ODEProblem` and `DAEProblem` formulations of linear netlists and compiled nonlinear circuits |
+| `using JosephsonCircuits` | `CircuitDynamicsJosephsonCircuitsExt` | automatic lowering of supported single-tone HB problems to the optional JosephsonCircuits solver |
+
+The [JosephsonCircuits HB backend](josephson-backend.md) uses a separately
+pinned upstream revision and an isolated test environment. Follow that guide
+for installation; the following instructions cover Symbolics and SciML.
 
 Install the optional packages in a separate environment, together with a
 development copy of CircuitDynamics.jl:

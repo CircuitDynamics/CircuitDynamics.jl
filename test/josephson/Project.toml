@@ -1,0 +1,14 @@
+[deps]
+CircuitDynamics = "f4d8e93b-706e-4e50-a216-845ac83d7f13"
+JosephsonCircuits = "23a5dba6-321f-4fcf-be1e-689e290df087"
+LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[sources]
+CircuitDynamics = {path = "../.."}
+JosephsonCircuits = {url = "https://github.com/kpobrien/JosephsonCircuits.jl", rev = "0e7bb92f174f82b434e6834dd24fedda407c3f54"}
+
+[compat]
+JosephsonCircuits = "0.5.4"
+julia = "1.11"
