@@ -130,6 +130,14 @@ serial run.
 **Harmonic balance.** A 402-unknown diode ladder with 15 harmonics solves in
 about 20 ms (see [Harmonic balance](harmonic-balance.md#Performance)).
 
+**Comparison with JosephsonCircuits.jl.** On pumped Josephson-junction
+circuits, JosephsonCircuits.jl 0.5.4 is currently 2.7–12× faster than
+CircuitDynamics.jl at matched output accuracy; on linear AC ladders the two
+are within 1.6× of each other up to 8 cells. The
+[comparison record](https://github.com/itstorque/CircuitDynamics.jl/blob/main/docs/benchmarks/josephson-circuits-comparison.md)
+gives the method, the full results and a profile of where the
+harmonic-balance time goes.
+
 **Model reduction.** PRIMA reduces a 316×316 RC mesh to an order-32 model whose
 transient runs in milliseconds (see [Model reduction](reduction.md#PRIMA-and-SPRIM)).
 
@@ -160,6 +168,7 @@ loading time (see the repository's
 | `benchmark/latency_mor.jl` | partitioned refactorization, bypass, reduced TD |
 | `benchmark/prima_mesh.jl` | PRIMA on a large RC mesh |
 | `benchmark/output_selection.jl` | output-driven pruning and PRIMA blocks |
+| `benchmark/josephson_circuits/run.jl` | budget-matched comparison with JosephsonCircuits.jl (separate environment) |
 | `app/latency.jl`, `app/latency_using.jl`, `app/latency_decks.jl` | start-up latency |
 | `test/performance/` | allocation, scaling-exponent and threading gates run by the test suite |
 
