@@ -269,28 +269,60 @@ Assembly is sparse throughout (`O(nnz log nnz)` plus the storage split).
 """
 compile_nonlinear(assembly::ModelAssembly) = _compile_nonlinear(assembly, false)
 
+# Owned copies of the assembly instances (definition/realization snapshots shared
+# through one memo); primitive-only meta instances are lowered into `elements`
+# while their data is at hand. `fast` is false when some meta instance needs the
+# general flattening path.
+function _nl_owned_instances!(elements, sources, native_multiports::Bool)
+    memo = _SnapshotMemo()
+    flattener = _MetaFlattener()
+    fast = true
+    instances = Vector{ModelInstance}(undef, length(sources))
+    for (k, m) in enumerate(sources)
+        # RF catalog multiports (power-wave state space) are lowered through their
+        # exact admittance-form LinearStateSpaceBlock.
+        instance = m.implementation isa RealMultiport && !native_multiports ? state_space_instance(m) :
+            _copy_model_instance(m, memo)
+        instances[k] = instance
+        fast && instance.implementation isa MetaComponent &&
+            (fast = _flatten_meta_fast!(elements, flattener, instance))
+    end
+    return instances, fast
+end
+
+function _nl_instances_of(instances::Vector{ModelInstance}, ::Type{T}) where {T}
+    selected = Vector{ModelInstance}(undef, count(m -> m.implementation isa T, instances))
+    k = 0
+    for m in instances
+        m.implementation isa T && (selected[k += 1] = m)
+    end
+    return selected
+end
+
 # `native_multiports=true` (linear model assemblies, `compile_models`) lowers
 # RealMultiport instances directly in their own power-wave coordinates (port
 # currents `i:<instance>.<port>`, states `<instance>.<state>`); otherwise they
 # become admittance-form LinearStateSpaceBlocks (device evaluation path).
 function _compile_nonlinear(assembly::ModelAssembly, native_multiports::Bool)
-    # RF catalog multiports (power-wave state space) are lowered through their
-    # exact admittance-form LinearStateSpaceBlock.
-    instances = [m.implementation isa RealMultiport && !native_multiports ? state_space_instance(m) :
-        _copy_model_instance(m) for m in assembly.instances]
     base = assembly.base
-    elements = base === nothing ? NetlistElement[] : copy(base.elements)
+    nmeta = count(m -> m.implementation isa MetaComponent, assembly.instances)
+    # Exact-size selections and one element buffer (instances and elements are
+    # stored inline, so `filter` and append growth copy them in full).
+    elements = base === nothing ? NetlistElement[] : sizehint!(similar(base.elements, 0), length(base.elements) + nmeta)
+    base === nothing || append!(elements, base.elements)
     ports = base === nothing ? NetlistPort[] : copy(base.ports)
-    meta = filter(m->m.implementation isa MetaComponent,instances)
-    if !isempty(meta)
-        fast = _flatten_meta_fast(meta)
-        append!(elements, fast !== nothing ? fast : flatten_netlist(HierarchicalNetlist(_meta_model_instance.(meta);
+    start = length(elements)
+    instances, fast = _nl_owned_instances!(elements, assembly.instances, native_multiports)
+    if !fast
+        resize!(elements, start)
+        append!(elements, flatten_netlist(HierarchicalNetlist(
+            _meta_model_instance.(_nl_instances_of(instances, MetaComponent));
             components=assembly.registry.components)).elements)
     end
     allunique(getfield.(elements,:name)) || throw(ArgumentError("duplicate assembled element names"))
-    models = filter(m->m.implementation isa BranchConstitutive,instances)
-    terminal = filter(m->m.implementation isa TerminalDevice,instances)
-    rf = filter(m->m.implementation isa RealMultiport,instances)
+    models = _nl_instances_of(instances, BranchConstitutive)
+    terminal = _nl_instances_of(instances, TerminalDevice)
+    rf = _nl_instances_of(instances, RealMultiport)
     _nl_time_source!(elements, terminal)
     primitive = isempty(elements) ? nothing : _nl_primitive(Netlist(elements;ports))
     nodes = primitive === nothing ? String[] : copy(primitive.nodes)
@@ -418,6 +450,7 @@ function _compile_nonlinear(assembly::ModelAssembly, native_multiports::Bool)
     U = _NLTriplets()
     ucol = 0
     sensed = nothing
+    sizehint!(devices, length(terminal))
     for instance in terminal
         if any(_is_branch_sense, instance.terminals) && sensed === nothing
             sensed = Dict{String,Int}(name => k for (k, name) in enumerate(names))

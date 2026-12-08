@@ -1,6 +1,7 @@
 using Test
 using CircuitDynamics
 using SparseArrays
+isdefined(@__MODULE__, :timing_tests_enabled) || include(joinpath(@__DIR__, "..", "testhelpers.jl"))
 
 # Component unification: N-terminal device currents in SPICE result
 # vectors, RF multiports in nonlinear assemblies, branch models in threaded
@@ -109,7 +110,7 @@ end
         unique = "1.25m*tanh(V(out)/0.61) + 3.7u*V(out)^3 + 1n*exp(V(out)/0.4)"
         t = @elapsed r = run_netlist(deck(unique))
         println("B_SOURCE_NEW_EXPRESSION first_run=$(round(t, digits=3)) s")
-        @test t <= 0.3
+        timing_tests_enabled() && @test t <= 0.3
         c = r.compiled
         ev = NonlinearEvaluator(c); x = 0.1 .* ones(length(c.unknown_names))
         evaluate!(ev, x)

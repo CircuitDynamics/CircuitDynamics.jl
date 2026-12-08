@@ -101,13 +101,11 @@ function device_currents(c::CompiledNonlinearCircuit, name, x::AbstractVector,
     _validate_nonlinear_vector(x, length(c.unknown_names), "MNA state")
     y = [j == 0 ? 0.0 : Float64(x[j]) for j in b.cols]
     v = device_values(m, y)
-    current = copy(v.f)
-    if xdot !== nothing
-        _validate_nonlinear_vector(xdot, length(c.unknown_names), "MNA derivative")
-        ydot = [j == 0 ? 0.0 : Float64(xdot[j]) for j in b.cols]
-        current .+= v.dq*ydot
-    end
-    return current[1:length(m.terminals)]
+    nt = length(m.terminals)
+    xdot === nothing && return v.f[1:nt]
+    _validate_nonlinear_vector(xdot, length(c.unknown_names), "MNA derivative")
+    ydot = [j == 0 ? 0.0 : Float64(xdot[j]) for j in b.cols]
+    return [_terminal_current(v.f, v.dq, ydot, t) for t in 1:nt]
 end
 
 """

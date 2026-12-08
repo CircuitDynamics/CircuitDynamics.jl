@@ -226,9 +226,8 @@ function _nl_terminal_currents!(out,m::TerminalDevice{N,S,L},cols,state,derivati
             derivative[j,k]), Val(L)))
         jac = _terminal_jacobian(m,y)
         _nl_jacobian_finite(jac) || _terminal_check(jac,y,m.name)
-        current = jac[2] + jac[3]*ydot
         @inbounds for t in 1:nt
-            out[t][k] = current[t]
+            out[t][k] = _terminal_current(jac[2], jac[3], ydot, t)
         end
     end
     return out

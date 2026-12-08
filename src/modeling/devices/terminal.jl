@@ -402,6 +402,19 @@ function device_values(m::TerminalDevice{N,S,L}, y) where {N,S,L}
     return (; q=Vector(q), f=Vector(f), dq=Matrix(dq), df=Matrix(df))
 end
 
+# Terminal current `f[t] + Σ_j dq[t,j]*ydot[j]` in one fixed evaluation order:
+# products summed left to right, then added to `f[t]`, without fused
+# multiply-add. Used by `device_currents` and the TD device-current pass so both
+# agree bitwise on every CPU (BLAS and StaticArrays products choose FMA and the
+# summation order per target).
+@inline function _terminal_current(f::AbstractVector, dq::AbstractMatrix, ydot::AbstractVector, t::Integer)
+    s = zero(promote_type(eltype(dq), eltype(ydot)))
+    @inbounds for j in eachindex(ydot)
+        s += dq[t,j]*ydot[j]
+    end
+    return f[t] + s
+end
+
 # ---------------------------------------------------------------------------
 # Automatic storage detection
 

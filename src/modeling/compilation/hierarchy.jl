@@ -243,8 +243,8 @@ compile_netlist(hierarchy::HierarchicalNetlist) = compile_netlist(flatten_netlis
 # body is parsed once per component and each instance is lowered directly to
 # its primitive elements, with exactly the names, nodes, values and reduction
 # flags that `flatten_netlist(HierarchicalNetlist(...))` produces (`%.17g`
-# parameter text round-trips exactly). Returns `nothing` when any instance
-# needs the general path.
+# parameter text round-trips exactly). When any instance needs the general
+# path, the compiler flattens all meta instances through it instead.
 struct _MetaTemplate
     kinds::Vector{Symbol}
     suffixes::Vector{String}               # "/<card label>"
@@ -289,28 +289,50 @@ function _meta_port_pins(component::MetaComponent, ports)
     end
 end
 
-function _flatten_meta_fast(meta)
-    templates = Dict{Tuple{String,String},Union{Nothing,Tuple{_MetaTemplate,Vector{ModelPort},Vector{Union{Nothing,Tuple{Int,Int}}}}}}()
-    elements = NetlistElement[]
-    sizehint!(elements, length(meta))
-    pinnode = String[]
-    for m in meta
-        c = m.implementation
-        entry = get!(templates, (c.name, c.body)) do
+const _MetaFastEntry = Tuple{_MetaTemplate,Vector{ModelPort},Vector{Union{Nothing,Tuple{Int,Int}}}}
+
+# Lowers meta instances one at a time (`_flatten_meta_fast!`), caching the
+# template of the last component; the compiler calls it while copying each
+# instance.
+mutable struct _MetaFlattener
+    templates::Dict{Tuple{String,String},Union{Nothing,_MetaFastEntry}}
+    pinnode::Vector{String}
+    component::Union{Nothing,MetaComponent}
+    entry::Union{Nothing,_MetaFastEntry}
+end
+_MetaFlattener() = _MetaFlattener(Dict{Tuple{String,String},Union{Nothing,_MetaFastEntry}}(), String[],
+    nothing, nothing)
+
+# Appends the primitive elements of meta instance `m` to `elements`; false (and
+# nothing appended) when the instance needs the general path.
+function _flatten_meta_fast!(elements, f::_MetaFlattener, m::ModelInstance)
+    c = m.implementation::MetaComponent
+    last = f.component
+    entry = if last !== nothing && c === last
+        f.entry
+    else
+        key = (c.name, c.body)
+        cached = get(f.templates, key, missing)
+        if cached === missing
             t = _meta_primitive_template(c)
-            t === nothing ? nothing :
+            cached = t === nothing ? nothing :
                 (t, m.definition.ports, Vector{Union{Nothing,Tuple{Int,Int}}}(_meta_port_pins(c, m.definition.ports)))
+            f.templates[key] = cached
         end
-        entry === nothing && return nothing
-        _flatten_meta_one!(elements, pinnode, m, c, entry...) || return nothing
+        f.component, f.entry = c, cached
+        cached
     end
-    return elements
+    entry === nothing && return false
+    start = length(elements)
+    _flatten_meta_one!(elements, f.pinnode, m, c, entry...) && return true
+    resize!(elements, start)
+    return false
 end
 
 function _flatten_meta_one!(elements, pinnode::Vector{String}, m::ModelInstance, c::MetaComponent,
                             template::_MetaTemplate, ports::Vector{ModelPort},
                             pins::Vector{Union{Nothing,Tuple{Int,Int}}})
-    m.definition.ports == ports || return false
+    m.definition.ports === ports || m.definition.ports == ports || return false
     length(m.parameters) >= length(c.parameters) || return false
     resize!(pinnode, length(c.pins)); fill!(pinnode, "")
     for k in eachindex(m.ports)

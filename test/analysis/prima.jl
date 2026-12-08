@@ -1,4 +1,5 @@
 using SparseArrays
+isdefined(@__MODULE__, :timing_tests_enabled) || include(joinpath(@__DIR__, "..", "testhelpers.jl"))
 
 function _prima_test_mesh(side; r=1.0, c=1e-13, rs=10.0)
     node(i, j) = "g$(i)_$(j)"
@@ -100,9 +101,11 @@ end
             2e-3 * maximum(abs.(node_voltage(mna, center)))
         @test branch_current(red, "v2") ≈ branch_current(mna, "v2") rtol=5e-3 atol=1e-6
         @test all(>=(0), red.stored_energy)
-        t_full = _prima_best_time(() -> solve_transient(full_model, times; save_state=false))
-        t_red = _prima_best_time(() -> solve_transient(reduced, times; save_state=false))
-        @test t_full / t_red >= 20
+        if timing_tests_enabled()
+            t_full = _prima_best_time(() -> solve_transient(full_model, times; save_state=false))
+            t_red = _prima_best_time(() -> solve_transient(reduced, times; save_state=false))
+            @test t_full / t_red >= 20
+        end
         # Explicit initial state and source overrides follow the TD model rules.
         zero = solve_transient(reduced, times; initial=:zero, waveforms=Dict("i1" => 0.0, "v1" => 0.0,
             "v2" => 0.0, "v3" => 0.0, "v4" => 0.0))

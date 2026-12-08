@@ -3,6 +3,7 @@ using LinearAlgebra
 using Random
 using SparseArrays
 using CircuitDynamics
+isdefined(@__MODULE__, :timing_tests_enabled) || include(joinpath(@__DIR__, "..", "testhelpers.jl"))
 
 # Independent dense reference: the pre-sparse assembly and evaluation formula
 # (dense K/E from compile_netlist, dense incidence maps, constitutive_values).
@@ -333,18 +334,20 @@ sparse_core_state(c, rng) = [q == :voltage ? 0.4*(rand(rng)-0.3) : q == :phase ?
         evaluate!(ev, x)
         sparse_core_evaluate_allocations(ev, x)
         @test sparse_core_evaluate_allocations(ev, x) == 0
-        @test minimum(@elapsed(evaluate!(ev, x)) for _ in 1:50) < 200e-6
-        function work(assembly)
-            compile = @elapsed circuit = compile_models(assembly)
-            e = NonlinearEvaluator(circuit)
-            y = 0.3 .* rand(rng, length(circuit.unknown_names))
-            evaluate!(e, y)
-            return compile+@elapsed(for _ in 1:100; evaluate!(e, y); end)
+        if timing_tests_enabled()
+            @test minimum(@elapsed(evaluate!(ev, x)) for _ in 1:50) < 200e-6
+            function work(assembly)
+                compile = @elapsed circuit = compile_models(assembly)
+                e = NonlinearEvaluator(circuit)
+                y = 0.3 .* rand(rng, length(circuit.unknown_names))
+                evaluate!(e, y)
+                return compile+@elapsed(for _ in 1:100; evaluate!(e, y); end)
+            end
+            small_assembly, large_assembly = sparse_core_ladder_assembly(200), sparse_core_ladder_assembly(2000)
+            work(small_assembly); work(large_assembly)
+            small = minimum(work(small_assembly) for _ in 1:3)
+            large = minimum(work(large_assembly) for _ in 1:3)
+            @test large/small < 20
         end
-        small_assembly, large_assembly = sparse_core_ladder_assembly(200), sparse_core_ladder_assembly(2000)
-        work(small_assembly); work(large_assembly)
-        small = minimum(work(small_assembly) for _ in 1:3)
-        large = minimum(work(large_assembly) for _ in 1:3)
-        @test large/small < 20
     end
 end

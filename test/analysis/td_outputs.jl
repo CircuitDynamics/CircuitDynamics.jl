@@ -23,17 +23,15 @@ CL p n 10u
 
 tdo_probe(r, name) = r["tran"][name]
 
-# Reference: device currents through the validated `device_values` API.
+# Reference: device currents through the validated `device_currents` API
+# (`device_values` at each stored state and derivative).
 function tdo_reference_currents(c, state, derivative)
     currents = Dict{String,Vector{Float64}}()
     for b in c.devices
         m = b.instance.implementation
         out = [zeros(size(state, 2)) for _ in m.terminals]
         for k in axes(state, 2)
-            y = [j == 0 ? 0.0 : state[j, k] for j in b.cols]
-            ydot = [j == 0 ? 0.0 : derivative[j, k] for j in b.cols]
-            v = device_values(m, y)
-            current = v.f .+ v.dq * ydot
+            current = device_currents(c, b.instance.name, state[:, k], derivative[:, k])
             for t in eachindex(out)
                 out[t][k] = current[t]
             end
@@ -98,6 +96,17 @@ end
         @test !isempty(reference)
         for (name, current) in reference
             @test sol.currents[name] == current           # bitwise identical
+        end
+        # The shared summation is `f + dq*ydot` (independent dense product, to
+        # the rounding bound of the two summation orders).
+        for b in c.devices, k in (1, size(sol.state, 2) ÷ 2, size(sol.state, 2))
+            m = b.instance.implementation
+            v = device_values(m, [j == 0 ? 0.0 : sol.state[j, k] for j in b.cols])
+            ydot = [j == 0 ? 0.0 : sol.derivative[j, k] for j in b.cols]
+            terminals = eachindex(m.terminals)
+            dense = (v.f .+ v.dq * ydot)[terminals]
+            bound = (4 * length(ydot) * eps() .* (abs.(v.f) .+ abs.(v.dq) * abs.(ydot)))[terminals]
+            @test all(abs.(device_currents(c, b.instance.name, sol.state[:, k], sol.derivative[:, k]) .- dense) .<= bound)
         end
     end
 
