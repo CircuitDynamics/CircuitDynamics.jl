@@ -149,7 +149,8 @@ end
             block = only(collect(eachmatch(pattern, read(path, String)))).captures[1]
             document = Module(Symbol("QuantumNoiseDoc", index))
             Base.include_string(document, block, path)
-            @test isdefined(document, :bath)
+            # Latest world: the bindings were created after this block started (Julia 1.12).
+            @test Base.invokelatest(isdefined, document, :bath)
         end
     end
 end
