@@ -33,6 +33,30 @@ function load_model_catalog(path=nothing; definitions=BUILTIN_MODEL_FACTORIES,
     return registry
 end
 
+# Default registry of `run_netlist` and `spice_compile` (`registry=nothing`):
+# `load_model_catalog()` validates and builds every definition (about 1 ms,
+# comparable to a whole small-deck run), so it is built once and rebuilt only
+# when the declarations or the trusted factories change. Each call gets its
+# own dictionaries; the definitions themselves are shared (registries store
+# snapshots and instances snapshot them again).
+const _DEFAULT_CATALOG = Ref{Any}(nothing)
+const _DEFAULT_CATALOG_LOCK = ReentrantLock()
+
+function _default_model_catalog()
+    registry = lock(_DEFAULT_CATALOG_LOCK) do
+        cached = _DEFAULT_CATALOG[]
+        if cached === nothing || cached.declarations != length(_CATALOG_DECLARATIONS) ||
+                cached.factories != BUILTIN_MODEL_FACTORIES
+            cached = (declarations=length(_CATALOG_DECLARATIONS), factories=copy(BUILTIN_MODEL_FACTORIES),
+                registry=load_model_catalog())
+            _DEFAULT_CATALOG[] = cached
+        end
+        cached.registry::ModelRegistry
+    end
+    return ModelRegistry(registry.schema_version, copy(registry.definitions),
+        ComponentLibrary(copy(registry.components.components)))
+end
+
 # The declared catalog as the dictionary `TOML.parse` returns for its file.
 _declared_catalog(catalog::Symbol) = Dict{String,Any}("schema_version" => 1,
     "models" => Any[Dict{String,Any}(d.fields) for d in _CATALOG_DECLARATIONS if d.catalog == catalog])

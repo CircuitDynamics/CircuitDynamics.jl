@@ -900,7 +900,7 @@ function run_netlist(source::Union{AbstractString,SpiceDeck}; parameters=Dict(),
     measurements = Dict{String,Vector{Any}}(m.name => Any[] for m in measures)
     errors = Dict{String,Vector{String}}(m.name => String[] for m in measures)
     first_circuit, first_compiled = nothing, nothing
-    registry = registry === nothing ? load_model_catalog() : registry
+    registry = registry === nothing ? _default_model_catalog() : registry
     engine in (:auto, :linear, :nonlinear) || throw(ArgumentError("engine must be :auto, :linear or :nonlinear"))
     deck_options = _spice_options_cards(deck, base_scope)
     signal_tolerance_keys = (:xtol_abs, :signal_magnitudes, :tolerance_fraction)

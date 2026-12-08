@@ -240,7 +240,7 @@ function spice_compile(circuit::SpiceCircuit; registry=nothing, engine::Symbol=:
         return compile_netlist(circuit.netlist)
     end
     engine == :linear && throw(ArgumentError("circuit has nonlinear devices; the linear engine cannot simulate it"))
-    registry = registry === nothing ? load_model_catalog() : registry
+    registry = registry === nothing ? _default_model_catalog() : registry
     instances = [_spice_model_instance(registry, d) for d in circuit.devices]
     return compile_nonlinear(ModelAssembly(registry, circuit.netlist; instances))
 end
