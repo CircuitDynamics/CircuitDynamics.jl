@@ -536,7 +536,7 @@ function hb_jacobian(problem::HBProblem, voltage; workspace=nothing)
     ws = _hb_workspace(problem, workspace)
     _hb_voltage!(ws, voltage)
     _hb_residual!(ws.residual, ws.engine, ws.x; jacobian=true)
-    return Matrix(_hb_assemble(ws.engine))
+    return Matrix(_hb_assemble!(ws.engine))
 end
 
 hb_jacobian(result::HBResult) = copy(result.jacobian)

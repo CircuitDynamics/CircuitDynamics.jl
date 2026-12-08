@@ -318,7 +318,8 @@ residual (FFTW plans built once per solve). Supply a full Fourier initial
 guess, this circuit's explicit nonlinear operating point, or
 `operating_point=:auto` (computes `solve_dc` with the spectra's DC values first).
 
-`solver=:direct` factors the sparse HB Jacobian (`LinearSolveCache`);
+`solver=:direct` factors the sparse HB Jacobian (`LinearSolveCache`; values
+refilled in place on a fixed pattern, numeric refactorization per iteration);
 `solver=:krylov` uses matrix-free Jacobian products with restarted GMRES,
 right-preconditioned by the harmonic block-diagonal time-averaged Jacobian, and
 Eisenstat–Walker inexact-Newton tolerances. `:auto` picks direct when
