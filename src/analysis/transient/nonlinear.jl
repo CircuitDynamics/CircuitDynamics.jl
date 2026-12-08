@@ -2050,17 +2050,22 @@ function _td_events_initial!(E,crun;kwargs...)
     throw(CircuitSolveError("event devices have no consistent initial mode (modes keep changing at the initial point)"))
 end
 
-# Unknowns from which `threaded=:auto` computes output samples on several tasks.
-function _td_merge_steps(out_t,out_x,out_work,out_rate,step_t,step_x,step_work,step_rate,rate_outputs::Bool)
-    T = vcat(out_t,step_t); Xs = vcat(out_x,step_x); W = vcat(out_work,step_work)
-    Rs = vcat(out_rate,step_rate)
+# Samples are stored as consecutive columns of flat vectors (`n` values each).
+_td_columns(v,n,m) = reshape(v,n,m)
+
+function _td_merge_steps(out_t,out_x,out_work,out_rate,step_t,step_x,step_work,step_rate,rate_outputs::Bool,n)
+    T = vcat(out_t,step_t); W = vcat(out_work,step_work)
     keep = Int[]
     for k in sortperm(T)
         (isempty(keep) || !_td_close(T[keep[end]],T[k])) && push!(keep,k)
     end
-    return T[keep],Xs[keep],W[keep],rate_outputs ? Rs[keep] : Rs
+    no,ns = length(out_t),length(step_t)
+    X = hcat(_td_columns(out_x,n,no),_td_columns(step_x,n,ns))[:,keep]
+    R = rate_outputs ? hcat(_td_columns(out_rate,n,no),_td_columns(step_rate,n,ns))[:,keep] : zeros(n,0)
+    return T[keep],X,W[keep],R
 end
 
+# Unknowns from which `threaded=:auto` computes output samples on several tasks.
 const _TD_THREADED_MIN_UNKNOWNS = 2048
 function _td_thread_plan(threaded,ev,n)
     threaded isa Bool && return (threaded,threaded)
@@ -2126,7 +2131,8 @@ function _td_integrate(c,w,laws,t,x_init,user_breaks,options)
     _td_accept!(S,t[1]); S.npts = 1
     S.bnorm = _td_norm(S.b,w.scales)
 
-    out_x = [copy(x0)]; out_t = [t[1]]; out_work = [0.0]
+    # States (and rates) of the samples as consecutive columns of flat vectors.
+    out_x = copy(x0); out_t = [t[1]]; out_work = [0.0]
     # Projection of dense outputs and algebraic error control (not with
     # history rates, events or delays; the check not with `:gear`, whose
     # order selection uses its own error estimates, nor `projection=:none`).
@@ -2138,10 +2144,10 @@ function _td_integrate(c,w,laws,t,x_init,user_breaks,options)
     algebraic = isempty(algebraic_unknowns) ? nothing :
         _TDAlgebraicCheck(workspace,algebraic_unknowns,n)
     step_t = save_steps ? [t[1]] : Float64[]
-    step_x = save_steps ? [copy(x0)] : Vector{Float64}[]
+    step_x = save_steps ? copy(x0) : Float64[]
     # Rates from the discrete history when the index-1 rate system is singular
     # (`history_rates`); the first sample's rate is filled once later points exist.
-    out_rate = rate_outputs ? [zeros(n)] : Vector{Float64}[]
+    out_rate = rate_outputs ? zeros(n) : Float64[]
     # Storage on source-determined nodes (`history_rates`): the source current
     # jumps with the source slope (initial point, breakpoints) and trapezoidal
     # rates ring on it, so q̇-based defects of exactly known charges land on
@@ -2150,7 +2156,7 @@ function _td_integrate(c,w,laws,t,x_init,user_breaks,options)
     # the last restart; before that the q̇-based defect is checked on storage
     # unknowns only.
     lte_atols = history_rates ? [_nl_storage_unknown(c,i) ? atols[i] : Inf for i in 1:n] : atols
-    step_rate = rate_outputs && save_steps ? [out_rate[1]] : Vector{Float64}[]
+    step_rate = rate_outputs && save_steps ? zeros(n) : Float64[]
     initial_rate_pending = rate_outputs
     rbuf = zeros(n)
     step_work = save_steps ? [0.0] : Float64[]
@@ -2171,8 +2177,8 @@ function _td_integrate(c,w,laws,t,x_init,user_breaks,options)
 
     # `work`/`power` are passed in (not captured) to keep the loop variables unboxed.
     record_output!(τ,x,partial,work,power,rate) = begin
-        push!(out_t,τ); push!(out_x,copy(x))
-        rate_outputs && push!(out_rate,copy(rate))
+        push!(out_t,τ); append!(out_x,x)
+        rate_outputs && append!(out_rate,rate)
         if track
             if partial
                 _nl_rhs!(S.b,S.values,laws,τ)
@@ -2338,7 +2344,8 @@ function _td_integrate(c,w,laws,t,x_init,user_breaks,options)
         if rate_outputs
             _td_history_rate!(rbuf,S,current)
             if initial_rate_pending && (S.npts >= 3 || restarting || current >= t[end])
-                _td_history_rate!(out_rate[1],S,t[1],S.npts)
+                _td_history_rate!(view(out_rate,1:n),S,t[1],S.npts)
+                save_steps && copyto!(step_rate,1,out_rate,1,n)
                 initial_rate_pending = false
             end
         end
@@ -2369,8 +2376,8 @@ function _td_integrate(c,w,laws,t,x_init,user_breaks,options)
             next_out += 1
         end
         if save_steps
-            push!(step_t,current); push!(step_x,copy(S.X[1])); push!(step_work,work)
-            rate_outputs && push!(step_rate,copy(rbuf))
+            push!(step_t,current); append!(step_x,S.X[1]); push!(step_work,work)
+            rate_outputs && append!(step_rate,rbuf)
         end
         if events !== nothing && !fire
             copyto!(events.g,events.gtrial); events.target = 0; events.redos = 0
@@ -2417,29 +2424,23 @@ function _td_integrate(c,w,laws,t,x_init,user_breaks,options)
 
     # Merge saved steps with requested outputs (one assignment each: `T` and
     # `W` are captured by the lazy-output closures and must not be boxed).
-    T,Xs,W,Rs = save_steps ?
-        _td_merge_steps(out_t,out_x,out_work,out_rate,step_t,step_x,step_work,step_rate,rate_outputs) :
-        (out_t,out_x,out_work,out_rate)
+    T,state,W,R = save_steps ?
+        _td_merge_steps(out_t,out_x,out_work,out_rate,step_t,step_x,step_work,step_rate,rate_outputs,n) :
+        (out_t,_td_columns(out_x,n,length(out_t)),out_work,_td_columns(out_rate,n,rate_outputs ? length(out_t) : 0))
 
     # States and sources now; rates, currents and energies on demand.
     nt = length(T)
-    state = zeros(n,nt)
     sources = zeros(length(laws),nt)
     rhs = zeros(n)
     values = zeros(length(laws))
     for k in 1:nt
-        state[:,k] .= Xs[k]
         _nl_rhs!(rhs,values,laws,T[k])
         sources[:,k] .= values
     end
     source_values = Dict(l.name=>vec(sources[j,:]) for (j,l) in enumerate(laws))
     inner = _td_inner(ev)
     derivative_of = if rate_outputs
-        D = zeros(n,nt)
-        for k in 1:nt
-            D[:,k] .= Rs[k]
-        end
-        D
+        R
     else
         () -> _td_output_rates(c,inner,laws,T,state,output_threads)
     end
