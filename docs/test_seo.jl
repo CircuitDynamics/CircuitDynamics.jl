@@ -3,7 +3,7 @@ using Documenter
 
 include(joinpath(@__DIR__, "seo.jl"))
 using .DocumentationSEO: STABLE_URL, SITE_DESCRIPTION, HTML_SIZE_LIMIT,
-    escape_xml, page_url, write_api_redirects, write_crawler_files
+    escape_xml, page_url, write_api_redirects, write_crawler_files, write_icon_links
 
 @testset "Documentation crawler output" begin
     @test page_url(STABLE_URL, "index.html") == STABLE_URL
@@ -105,3 +105,39 @@ using .DocumentationSEO: STABLE_URL, SITE_DESCRIPTION, HTML_SIZE_LIMIT,
         @test_throws r"homepage is missing" write_crawler_files(root)
     end
 end
+
+@testset "Favicon and platform icon links" begin
+    mktempdir() do build
+        favicon(prefix) = """<link href="$(prefix)assets/favicon.ico" rel="icon" type="image/x-icon" sizes="16x16 32x32"/>"""
+        page(prefix) = "<html><head><title>t</title>$(favicon(prefix))</head><body></body></html>"
+        write(joinpath(build, "index.html"), page(""))
+        mkpath(joinpath(build, "examples", "rc"))
+        write(joinpath(build, "examples", "rc", "index.html"), page("../../"))
+        mkpath(joinpath(build, "assets"))
+        write(joinpath(build, "assets", "ignored.html"), "<html><head></head></html>")
+        @test write_icon_links(build) == 2
+        home = read(joinpath(build, "index.html"), String)
+        nested = read(joinpath(build, "examples", "rc", "index.html"), String)
+        for (html, prefix) in ((home, ""), (nested, "../../"))
+            @test occursin(favicon(prefix), html)
+            @test occursin("href=\"$(prefix)assets/favicon.svg\" rel=\"icon\" type=\"image/svg+xml\"", html)
+            @test occursin("href=\"$(prefix)assets/favicon-32.png\" rel=\"icon\" type=\"image/png\" sizes=\"32x32\"", html)
+            @test occursin("href=\"$(prefix)assets/favicon-180.png\" rel=\"apple-touch-icon\"", html)
+            @test occursin("href=\"$(prefix)assets/site.webmanifest\" rel=\"manifest\"", html)
+        end
+        @test write_icon_links(build) == 0                  # idempotent
+        @test read(joinpath(build, "index.html"), String) == home
+        write(joinpath(build, "broken.html"), "<html><head><title>t</title></head></html>")
+        @test_throws r"Missing favicon link" write_icon_links(build)
+    end
+    assets = joinpath(@__DIR__, "src", "assets")
+    for file in ("favicon.ico", "favicon.svg", "favicon-32.png", "favicon-180.png", "favicon-512.png",
+                 "site.webmanifest")
+        @test isfile(joinpath(assets, file))
+    end
+    manifest = read(joinpath(assets, "site.webmanifest"), String)
+    for icon in eachmatch(r"\"src\": \"([^\"]+)\"", manifest)
+        @test isfile(joinpath(assets, icon[1]))
+    end
+end
+

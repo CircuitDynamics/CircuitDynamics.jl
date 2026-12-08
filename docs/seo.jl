@@ -97,4 +97,39 @@ function write_crawler_files(build; canonical=STABLE_URL, prettyurls=true)
     return urls
 end
 
+"""
+    write_icon_links(build)
+
+Add the scalable and platform icons next to the favicon link that Documenter
+emits on every page: an SVG icon, a 32 px PNG, the 180 px Apple touch icon and
+the web manifest. Relative paths follow the page's own favicon link, so the
+links are correct for pretty and plain URLs and at every directory depth.
+Idempotent; returns the number of pages updated.
+"""
+function write_icon_links(build)
+    updated = 0
+    for (directory, _, files) in walkdir(build), file in files
+        endswith(file, ".html") || continue
+        path = joinpath(directory, file)
+        relative = replace(relpath(path, build), '\\' => '/')
+        startswith(relative, "assets/") && continue
+        html = read(path, String)
+        occursin("assets/favicon.svg", html) && continue
+        favicon = match(r"<link\b[^>]*\bhref=\"([^\"]*)assets/favicon\.ico\"[^>]*>", html)
+        if isnothing(favicon)
+            occursin("<head", html) && error("Missing favicon link in $relative")
+            continue
+        end
+        prefix = favicon[1]
+        icons = string(favicon.match,
+            "<link href=\"", prefix, "assets/favicon.svg\" rel=\"icon\" type=\"image/svg+xml\"/>",
+            "<link href=\"", prefix, "assets/favicon-32.png\" rel=\"icon\" type=\"image/png\" sizes=\"32x32\"/>",
+            "<link href=\"", prefix, "assets/favicon-180.png\" rel=\"apple-touch-icon\" sizes=\"180x180\"/>",
+            "<link href=\"", prefix, "assets/site.webmanifest\" rel=\"manifest\"/>")
+        write(path, replace(html, favicon.match => icons; count=1))
+        updated += 1
+    end
+    return updated
+end
+
 end
