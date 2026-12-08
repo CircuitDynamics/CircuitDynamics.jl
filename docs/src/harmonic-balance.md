@@ -96,14 +96,15 @@ sparse above. To request eager storage explicitly, use
 `store_jacobian=:auto` (the same threshold), `:dense` or `:sparse`.
 
 Lazy storage does **not** make Newton or its safety checks lazy. The direct
-solver still assembles and factors sparse Jacobians for Newton steps. General
-MNA and multi-tone solves also factor the converged Jacobian when direct-sized
-(including small Krylov solves); this unavoidable singularity check is reused
-by the lazy result, with dense conversion deferred. A factorization already
-valid at exactly the converged iterate is not repeated. Large Krylov solves
-instead check preconditioner pivots and a deterministic GMRES probe, without
-assembling the full converged matrix. Their lazy results retain per-sample
-derivative snapshots until matrix access.
+solver still assembles and factors sparse Jacobians for Newton steps. Direct
+general MNA and multi-tone solves also refactor the converged Jacobian
+numerically in the Newton factorization; this singularity check is reused by
+the lazy result, with dense conversion deferred. A factorization already valid
+at exactly the converged iterate is not repeated. Krylov solves instead check
+preconditioner pivots and a deterministic GMRES probe, without assembling the
+full converged matrix; only when that check fails on a direct-sized problem
+(``n(2H + 1) \le 4 \cdot`` `direct_limit`) does a sparse factorization decide.
+Their lazy results retain per-sample derivative snapshots until matrix access.
 
 ### Initial guesses and continuation
 
