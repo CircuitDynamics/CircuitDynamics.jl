@@ -18,7 +18,7 @@ kernels that return `StaticArrays`. Devices are grouped by concrete model type;
 each group is evaluated behind a function barrier, so every kernel call is
 specialized while the evaluator type (and every solver using it) does not
 depend on the circuit's device types: the engine compiles once, not per
-device combination (TODO/17, LTspice parity recommendation 4).
+device combination (LTspice parity recommendation 4).
 """
 mutable struct NonlinearEvaluator{T<:Real,C,M<:AbstractMatrix{T}}
     circuit::C
@@ -120,10 +120,10 @@ solvers, primitive compilation and storage decompositions remain Float64.
 NonlinearEvaluator(c::CompiledNonlinearCircuit, ::Type{T}; bypass::Bool=false, bypass_reltol::Real=1e-3,
                    bypass_vntol::Real=1e-6, bypass_abstol::Real=1e-12, bypass_chgtol::Real=1e-14) where {T<:Real} =
     _nonlinear_evaluator(c, c.assembly, T, bypass,
-        _transient_real(bypass_reltol, "bypass_reltol"; minimum=0),
-        (_transient_real(bypass_vntol, "bypass_vntol"; minimum=0),
-         _transient_real(bypass_abstol, "bypass_abstol"; minimum=0),
-         _transient_real(bypass_chgtol, "bypass_chgtol"; minimum=0)))
+        _check_real(bypass_reltol, "bypass_reltol"; minimum=0),
+        (_check_real(bypass_vntol, "bypass_vntol"; minimum=0),
+         _check_real(bypass_abstol, "bypass_abstol"; minimum=0),
+         _check_real(bypass_chgtol, "bypass_chgtol"; minimum=0)))
 
 _nonlinear_evaluator(c::CompiledNonlinearCircuit, a::_NonlinearAssembly,
                      ::Type{T}=Float64, bypass::Bool=false, reltol::Float64=1e-3,

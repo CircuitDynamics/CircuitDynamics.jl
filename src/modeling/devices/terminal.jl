@@ -561,7 +561,8 @@ function _limvds(vnew::Float64, vold::Float64)
 end
 
 """Critical junction voltage `vt*log(vt/(√2*is))` used by `pnjlim`."""
-_spice_vcrit(vt::Real, is::Real) = Float64(vt)*log(Float64(vt)/(sqrt(2)*Float64(is)))
+# Limiting threshold from primal values (device parameters may carry tangents).
+_spice_vcrit(vt::Real, is::Real) = (v = Float64(_circuit_primal(vt)); v*log(v/(sqrt(2)*Float64(_circuit_primal(is)))))
 
 # ---------------------------------------------------------------------------
 # Reserved bindings: exact simulation time and branch-current sensing

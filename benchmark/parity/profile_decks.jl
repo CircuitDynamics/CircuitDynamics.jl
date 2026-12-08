@@ -22,6 +22,7 @@ const PHASES = [
     "initial operating point" => has(:solve_dc, :initialize_nonlinear, :_transient_state),
     "TD integration (incl. outputs)" => has(:_td_integrate, :_solve_linear_transient),
     "adaptive: output samples (rate solve)" => has(:_td_output_range!),
+    "adaptive: dense-output projection" => has(:_td_project_dense!),
     "adaptive: device currents" => has(:_nl_device_currents!),
     "linear: output record (currents, rate, energy)" => has(:_transient_record!),
     "result vectors (copy, names, .save)" => frames -> (:_spice_tran in frames && !(:solve_transient in frames)) ||

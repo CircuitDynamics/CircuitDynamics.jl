@@ -1,9 +1,14 @@
 # API reference
 
-The public API is grouped by topic below. Each entry retains its full docstring,
-including all documented overloads, and existing API links are unchanged.
-Start with [Defining models](models.md) or [Analyses](analyses.md) for worked usage;
-the hand-written overview with links to repository guides is in `docs/api.md`.
+```@meta
+Description = "Browse the CircuitDynamics.jl Julia API by topic: SPICE, netlists, device models, circuit solvers, RF networks, noise and model-order reduction."
+```
+
+The public API is grouped into focused reference pages below. Each entry retains
+its full docstring, including all documented overloads. Symbol links point to
+their topic page; the headings on this index preserve existing topic backlinks.
+For worked usage start with [Getting started](getting-started.md),
+[Defining models](models.md) or [Analyses](analyses.md).
 
 ```@contents
 Pages = ["api.md"]
@@ -13,171 +18,99 @@ Depth = 2
 ## SPICE decks and waveform files
 
 Read, elaborate, execute and export SPICE decks and waveform data.
+See [SPICE decks](spice.md).
 
-```@autodocs
-Modules = [CircuitDynamics]
-Order = [:macro, :type, :function, :constant]
-Private = false
-Filter = object -> api_reference_group(object) == :spice
-```
+[SPICE decks and waveform files API](api/spice.md).
 
 ## Netlists and hierarchy
 
 Construct Julia netlists, reusable components and compiled linear circuits.
 
-```@autodocs
-Modules = [CircuitDynamics]
-Order = [:macro, :type, :function, :constant]
-Private = false
-Filter = object -> api_reference_group(object) == :netlists
-```
+[Netlists and hierarchy API](api/netlists.md).
 
 ## Models, devices and assembly
 
 Define constitutive laws, instantiate catalog models and lower assemblies into
 the shared circuit DAE. See [Defining models](models.md).
 
-```@autodocs
-Modules = [CircuitDynamics]
-Order = [:macro, :type, :function, :constant]
-Private = false
-Filter = object -> api_reference_group(object) == :models
-```
+[Models, devices and assembly API](api/models.md).
 
 ## Source waveforms
 
 Time-dependent source values and their integration breakpoints.
 
-```@autodocs
-Modules = [CircuitDynamics]
-Order = [:macro, :type, :function, :constant]
-Private = false
-Filter = object -> api_reference_group(object) == :sources
-```
+[Source waveforms API](api/source-waveforms.md).
 
 ## DC and AC analyses
 
 Operating points and linear or biased small-signal frequency responses.
 See [DC](analyses.md#DC) and [AC](analyses.md#AC).
 
-```@autodocs
-Modules = [CircuitDynamics]
-Order = [:macro, :type, :function, :constant]
-Private = false
-Filter = object -> api_reference_group(object) == :dc_ac
-```
+[DC and AC analyses API](api/dc-ac.md).
 
 ## Transient analyses and events
 
 Initialization, time-domain integration, results and event-device hooks.
-See [Transient](analyses.md#Transient).
+See [Transient analysis](transient.md).
 
-```@autodocs
-Modules = [CircuitDynamics]
-Order = [:macro, :type, :function, :constant]
-Private = false
-Filter = object -> api_reference_group(object) == :transient
-```
+[Transient analyses and events API](api/transient.md).
 
 ## Harmonic balance
 
 Periodic steady-state problems, spectra, waveforms and small-signal mixing.
-See [Harmonic balance](analyses.md#Harmonic-balance).
+See [Harmonic balance](harmonic-balance.md).
 
-```@autodocs
-Modules = [CircuitDynamics]
-Order = [:macro, :type, :function, :constant]
-Private = false
-Filter = object -> api_reference_group(object) == :hb
-```
+[Harmonic balance API](api/harmonic-balance.md).
 
 ## Observables and sweeps
 
 Extract physical quantities from results and run parameter sweeps.
 
-```@autodocs
-Modules = [CircuitDynamics]
-Order = [:macro, :type, :function, :constant]
-Private = false
-Filter = object -> api_reference_group(object) == :observables
-```
+[Observables and sweeps API](api/observables.md).
 
 ## Numerical core
 
 Linear solves, nonlinear evaluation, Jacobians and Newton step limiting.
 Additional public interfaces not assigned to a topic remain visible here.
 
-```@autodocs
-Modules = [CircuitDynamics]
-Order = [:macro, :type, :function, :constant]
-Private = false
-Filter = object -> api_reference_group(object) == :core
-```
+[Numerical core API](api/numerical-core.md).
 
 ## Reduction and compiled ports
 
 Exact topology simplification, projection, reduced time-domain models and
-nonlinear LC sections. See [Reduction](analyses.md#Reduction).
+nonlinear LC sections. See [Model reduction](reduction.md).
 
-```@autodocs
-Modules = [CircuitDynamics]
-Order = [:macro, :type, :function, :constant]
-Private = false
-Filter = object -> api_reference_group(object) == :reduction
-```
+[Reduction and compiled ports API](api/reduction.md).
 
 ## RF networks and linear blocks
 
 Network data, conversions, interconnections, media and rational models.
-See [RF networks](analyses.md#RF-networks).
+See [RF networks](rf-networks.md).
 
-```@autodocs
-Modules = [CircuitDynamics]
-Order = [:macro, :type, :function, :constant]
-Private = false
-Filter = object -> api_reference_group(object) == :rf
-```
+[RF networks and linear blocks API](api/rf-networks.md).
 
 ## Noise
 
 Noise models, covariance propagation and spectral integration.
-See [Noise](analyses.md#Noise).
+See [Noise analysis](noise.md).
 
-```@autodocs
-Modules = [CircuitDynamics]
-Order = [:macro, :type, :function, :constant]
-Private = false
-Filter = object -> api_reference_group(object) == :noise
-```
+[Noise API](api/noise.md).
 
 ## Superconducting nanowires
 
 Nanowire models, hotspot dynamics and device-level simulations.
+See [Superconducting nanowires](nanowires.md).
 
-```@autodocs
-Modules = [CircuitDynamics]
-Order = [:macro, :type, :function, :constant]
-Private = false
-Filter = object -> api_reference_group(object) == :nanowires
-```
+[Superconducting nanowires API](api/nanowires.md).
 
 ## Optional integrations
 
 Symbolics and SciML interfaces; backend methods become available when the
-corresponding optional package is loaded.
+corresponding optional package is loaded. See
+[Optional integrations](integrations.md).
 
-```@autodocs
-Modules = [CircuitDynamics]
-Order = [:macro, :type, :function, :constant]
-Private = false
-Filter = object -> api_reference_group(object) == :extensions
-```
+[Optional integrations API](api/integrations.md).
 
 ## Errors
 
-```@autodocs
-Modules = [CircuitDynamics]
-Order = [:macro, :type, :function, :constant]
-Private = false
-Filter = object -> api_reference_group(object) == :errors
-```
+[Errors API](api/errors.md).

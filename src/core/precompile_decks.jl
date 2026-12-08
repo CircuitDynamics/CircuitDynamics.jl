@@ -3,7 +3,7 @@
 # Before these decks, the package workload (`precompile.jl`) covered the
 # programmatic API but not the SPICE path: in a fresh process the first
 # `run_netlist` of a deck with devices took 2–4.5 s per new device type
-# (docs/ltspice-parity.md). These decks exercise every SPICE element and
+# (docs/benchmarks/ltspice-parity.md). These decks exercise every SPICE element and
 # analysis kind that `run_netlist` dispatches on, with each device model in its
 # common internal-node variants and ordered pairs, so that code is cached in
 # the package image.

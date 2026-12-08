@@ -47,7 +47,7 @@ struct HBProblem
     source::Matrix{ComplexF64}
     devices::Vector{HBBranch}
     function HBProblem(f0, harmonics, Y, source; devices=HBBranch[])
-        f = _hb_real(f0, "f0"; minimum=0, strict=true)
+        f = _check_real(f0, "f0"; minimum=0, strict=true, bool=true)
         h = _hb_integer(harmonics, "harmonics")
         h <= (typemax(Int)-1) ÷ 8 ||
             throw(ArgumentError("harmonics is too large"))
@@ -134,7 +134,7 @@ function hb_coefficients(coordinates::AbstractVector{<:Real}, nodes, harmonics)
     h = _hb_integer(harmonics, "harmonics")
     length(coordinates) == big(n)*(2big(h)+1) ||
         throw(DimensionMismatch("coordinate vector length must be nodes*(2harmonics+1)"))
-    x = [_hb_real(v, "coordinates") for v in coordinates]
+    x = [_check_real(v, "coordinates"; bool=true) for v in coordinates]
     coefficients = Matrix{ComplexF64}(undef, n, h+1)
     for node in 1:n
         coefficients[node, 1] = x[node]
@@ -418,11 +418,11 @@ function solve_hb(problem::HBProblem; initial=nothing, workspace=nothing,
                   atol=1e-10, rtol=1e-8, maxiter=80, max_backtracks=40, armijo=1e-4,
                   solver=:auto, direct_limit=2000, gmres_memory=50, gmres_itmax=500,
                   continuation=:none, continuation_steps=200, threads=:auto)
-    absolute = _hb_real(atol, "atol"; minimum=0)
-    relative = _hb_real(rtol, "rtol"; minimum=0)
+    absolute = _check_real(atol, "atol"; minimum=0, bool=true)
+    relative = _check_real(rtol, "rtol"; minimum=0, bool=true)
     iterations = _hb_integer(maxiter, "maxiter")
     backtracks = _hb_integer(max_backtracks, "max_backtracks")
-    decrease = _hb_real(armijo, "armijo"; minimum=0, strict=true)
+    decrease = _check_real(armijo, "armijo"; minimum=0, strict=true, bool=true)
     decrease < 1 || throw(ArgumentError("armijo must be less than one"))
     ws = _hb_workspace(problem, workspace; threads)
     tolerance = absolute + relative*norm(ws.source, Inf)
@@ -502,9 +502,9 @@ Evaluate the physical real voltage at a vector of times in seconds.
 Returns a node-by-time real matrix.
 """
 function hb_waveform(coefficients::AbstractMatrix{<:Number}, f0, times::AbstractVector{<:Real})
-    f = _hb_real(f0, "f0"; minimum=0, strict=true)
+    f = _check_real(f0, "f0"; minimum=0, strict=true, bool=true)
     hb_coordinates(coefficients)
-    time = [_hb_real(t, "times") for t in times]
+    time = [_check_real(t, "times"; bool=true) for t in times]
     n, columns = size(coefficients)
     waveform = zeros(n, length(time))
     for j in eachindex(time), node in 1:n

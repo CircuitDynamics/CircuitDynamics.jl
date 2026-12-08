@@ -275,7 +275,7 @@ compile_nonlinear(assembly::ModelAssembly) = _compile_nonlinear(assembly, false)
 # become admittance-form LinearStateSpaceBlocks (device evaluation path).
 function _compile_nonlinear(assembly::ModelAssembly, native_multiports::Bool)
     # RF catalog multiports (power-wave state space) are lowered through their
-    # exact admittance-form LinearStateSpaceBlock (TODO/17 step 3).
+    # exact admittance-form LinearStateSpaceBlock.
     instances = [m.implementation isa RealMultiport && !native_multiports ? state_space_instance(m) :
         _copy_model_instance(m) for m in assembly.instances]
     base = assembly.base
@@ -787,7 +787,7 @@ end
 `dynamic` (`n×r`) is an orthonormal basis of the row space of the physical
 storage matrix; `differential` (`r×n`) and `algebraic` (`(n-r)×n`) are left
 bases of the range and left null space of the row/column-scaled `dq0`, divided
-by the row scales. Rank tolerances equal those of the former global dense SVD;
+by the row scales. Rank tolerances equal those of a global dense SVD;
 mismatched ranks raise `CircuitSolveError`.
 """
 function _nl_spaces(storage::SparseMatrixCSC{Float64,Int}, dq::SparseMatrixCSC{Float64,Int};

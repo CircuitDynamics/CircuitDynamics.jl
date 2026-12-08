@@ -8,9 +8,9 @@ julia --startup-file=no --project=. app/circuitdynamics-sim.jl circuit.cir --tra
 julia --startup-file=no --project=. app/circuitdynamics-sim.jl circuit.cir --ac=1e3,1e9,201 --output=ac.csv
 ```
 
-When `run_netlist` is available, a plain
-`circuitdynamics-sim circuit.cir` executes the deck's own directives (`.op/.dc/.ac/.tran/
-.step/...`) instead; `--tran`/`--ac` always use the explicit linear analyses
+Without `--tran` or `--ac`, `circuitdynamics-sim circuit.cir` executes the
+deck's own directives (`.op`, `.dc`, `.ac`, `.tran`, `.step`, …) through
+`run_netlist`; `--tran` and `--ac` run the explicit linear analyses shown
 above. `--time` reports the simulation wall time after loading on stderr. Exit
 status: 0 success, 1 usage error, 2 simulation error.
 
@@ -18,13 +18,15 @@ status: 0 success, 1 usage error, 2 simulation error.
 
 `CircuitDynamics` ships a PrecompileTools workload (`src/core/precompile.jl`), so a fresh
 process loads in about 1.5 s (`app/latency_using.jl` breaks it down) and the first DC/AC/TD/HB solve of a small circuit
-takes milliseconds (`julia --project=. app/latency.jl` measures both; numbers
-in `docs/performance.md`). SPICE decks are covered by a second workload of
-representative decks (`src/core/precompile_decks.jl`, one deck per common
-device-model variant); `julia --project=. app/latency_decks.jl` times the first
-and second `run_netlist` of the LTspice-parity decks in a fresh process
-(numbers and the remaining per-device-combination compile cost in
-`docs/ltspice-parity.md`). For LTspice-like start-up of a command-line tool,
+takes milliseconds (`julia --project=. app/latency.jl` measures both). SPICE
+decks are covered by a second workload of representative decks
+(`src/core/precompile_decks.jl`, one deck per common device-model variant);
+`julia --project=. app/latency_decks.jl` times the first and second
+`run_netlist` of the LTspice benchmark decks in a fresh process. The measured
+figures are in [`docs/benchmarks/ltspice-parity.md`](../docs/benchmarks/ltspice-parity.md)
+(cold-start table) and summarized on the
+[Performance](https://www.itstorque.com/CircuitDynamics.jl/stable/performance/)
+page of the manual. For LTspice-like start-up of a command-line tool,
 bake the package and the CLI into a custom sysimage with
 [PackageCompiler.jl](https://github.com/JuliaLang/PackageCompiler.jl).
 PackageCompiler is **not** a dependency of CircuitDynamics; install it in a separate
@@ -40,15 +42,14 @@ julia --project=. -e '
         precompile_execution_file="app/precompile_app.jl")'
 ```
 
-(`circuitdynamics-sim.dylib` on macOS and `circuitdynamics-sim.dll` on Windows are equally fine
-names.) Then run the CLI with the sysimage:
+(On macOS and Windows the conventional extensions are `.dylib` and `.dll`.) Then run the CLI with the sysimage:
 
 ```sh
 julia -J circuitdynamics-sim.so --startup-file=no --project=. app/circuitdynamics-sim.jl circuit.cir --time
 ```
 
-`using CircuitDynamics` is then essentially free and the first solve runs native code
-compiled into the image. Rebuild the sysimage after updating CircuitDynamics; a stale
-image silently runs the old code. A relocatable executable (`create_app`)
+`using CircuitDynamics` then takes negligible time and the first solve runs
+native code compiled into the image. Rebuild the system image after updating
+CircuitDynamics; a stale image runs the old code without warning. A relocatable executable (`create_app`)
 additionally needs a small wrapper package defining `julia_main()::Cint` that
 calls `main(ARGS)` from `circuitdynamics-sim.jl`; the sysimage route above avoids that.

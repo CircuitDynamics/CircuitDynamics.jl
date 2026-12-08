@@ -19,7 +19,7 @@ Only commensurate perturbations within the retained harmonics are represented.
 function hb_small_signal(result::HBResult, forcing::AbstractVector{<:Real})
     length(forcing) == size(result.jacobian, 1) ||
         throw(DimensionMismatch("forcing coordinate length does not match the Jacobian"))
-    rhs = [_hb_real(v, "forcing") for v in forcing]
+    rhs = [_check_real(v, "forcing"; bool=true) for v in forcing]
     response = _hb_linearization(result) \ rhs
     all(isfinite, response) || throw(DomainError(response, "small-signal response is not finite"))
     return response

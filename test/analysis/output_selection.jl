@@ -303,4 +303,141 @@ end
         t_small = minimum(@elapsed(solve_transient(block, mesh_times; adaptive=false)) for _ in 1:3)
         @test t_full / t_small >= 5
     end
+
+    @testset "save + optimize in solve_transient and run_netlist" begin
+        # Linear engine: same grid, same equations → bitwise/round-off.
+        netlist = _sel_buffer_load(200)
+        circuit = compile_netlist(netlist)
+        times = range(0, 20e-9; length=101)
+        save = ["V(a)", "I(r1)"]
+        reference = solve_transient(circuit, times; save)
+        exact = solve_transient(circuit, times; save, optimize=:exact)
+        @test exact isa SelectedResult
+        @test exact.reconstruction.report.optimized_unknowns == 3
+        @test _sel_rel(node_voltage(reference, "a"), node_voltage(exact, "a")) <= 1e-12
+        @test _sel_rel(branch_current(reference, "r1"), branch_current(exact, "r1")) <= 1e-12
+        @test exact.time == reference.time
+        @test_throws ArgumentError node_voltage(exact, "l100")
+        @test solve_transient(circuit, times; save, optimize=:none) isa TransientResult
+        @test solve_transient(circuit, times; optimize=:exact) isa TransientResult  # save=:all: nothing to optimize
+        @test_throws ArgumentError solve_transient(circuit, times; save, optimize=:fast)
+        @test_throws ArgumentError solve_transient(circuit, times; save=["V(nowhere)"], optimize=:exact)
+        @test_throws ArgumentError solve_transient(circuit, times; save, optimize=:reduced)
+        # Waveform overrides and initial storage of pruned elements are irrelevant and dropped.
+        laws = Dict("v1" => SinusoidalSource(0.5, 1e8))
+        @test _sel_rel(node_voltage(solve_transient(circuit, times; save, waveforms=laws), "a"),
+            node_voltage(solve_transient(circuit, times; save, waveforms=laws, optimize=:exact), "a")) <= 1e-12
+        init = Dict("c1" => 0.2, "cl7" => 0.5)
+        @test _sel_rel(node_voltage(solve_transient(circuit, times; save, initial=init), "a"),
+            node_voltage(solve_transient(circuit, times; save, initial=init, optimize=:exact), "a")) <= 1e-12
+
+        # :reduced on the linear engine: PRIMA block, general engine on the same fixed grid.
+        mesh, observe = selection_rc_mesh(24)
+        mesh_circuit = compile_netlist(mesh)
+        mesh_times = range(0, 10e-9; length=101)
+        msave = ["V($(observe[1]))", "V($(observe[2]))"]
+        full = solve_transient(mesh_circuit, mesh_times; save=msave)
+        reduced = solve_transient(mesh_circuit, mesh_times; save=msave, optimize=:reduced, tolerance=1e-3, bandwidth=2e9)
+        @test only(reduced.reconstruction.report.blocks).passivity == :passive
+        for node in observe
+            @test _sel_rel(node_voltage(full, node), node_voltage(reduced, node)) <= 5e-3
+        end
+        options = ReductionOptions(rtol=1e-3, atol=1e-9, bandwidth=2e9, max_order=64, validation_points=12)
+        @test _sel_rel(node_voltage(full, observe[1]),
+            node_voltage(solve_transient(mesh_circuit, mesh_times; save=msave, optimize=:reduced, tolerance=options), observe[1])) <= 5e-3
+
+        # General engine: fixed steps with tight Newton tolerances agree to round-off;
+        # adaptive runs keep error control on every retained state.
+        assembly = buffered_diode_chain(60)
+        chain = compile_nonlinear(assembly)
+        ctimes = range(0, 2e-6; length=101)
+        tight = (; adaptive=false, maxstep=1e-8, atol=1e-14, rtol=1e-13)
+        a = solve_transient(chain, ctimes; save=["V(o10)", "I(xd10)"], tight...)
+        b = solve_transient(chain, ctimes; save=["V(o10)", "I(xd10)"], optimize=:exact, tight...)
+        @test b.result isa NonlinearTransientResult
+        @test _sel_rel(node_voltage(a, "o10"), node_voltage(b, "o10")) <= 1e-12
+        @test length(b.reconstruction.report.pruned_elements) > 100
+        reference = solve_transient(chain, ctimes; save=["V(o10)"], reltol=1e-7)
+        adaptive = solve_transient(chain, ctimes; save=["V(o10)"], optimize=:exact, reltol=1e-5)
+        @test _sel_rel(node_voltage(reference, "o10"), node_voltage(adaptive, "o10")) <= 1e-3
+        state = solve_dc(chain).state
+        guess = solve_transient(chain, ctimes; save=["V(o10)"], optimize=:exact, guess=state, tight...)
+        @test _sel_rel(node_voltage(a, "o10"), node_voltage(guess, "o10")) <= 1e-12
+        @test_throws ArgumentError solve_transient(chain, ctimes; save=["V(o10)"], optimize=:reduced)
+
+        # SPICE decks: .save/.meas select, `optimize` keyword optimizes.
+        linear_deck = """
+        * buffered RC
+        V1 in 0 PULSE(0 1 1n 1n 1n 5n 20n)
+        R1 in a 50
+        C1 a 0 1p
+        E1 b 0 a 0 2
+        R2 b c 100
+        C2 c 0 1p
+        R3 c d 100
+        C3 d 0 1p
+        .tran 0.2n 20n
+        .save V(a) I(R1)
+        .end
+        """
+        r0, r1 = run_netlist(linear_deck), run_netlist(linear_deck; optimize=:exact)
+        @test r1.compiled isa LinearCircuit && size(r1.compiled.K, 1) < size(r0.compiled.K, 1)
+        @test r0.results[1].names == r1.results[1].names
+        @test r0.results[1].vectors["v(a)"] == r1.results[1].vectors["v(a)"]
+        @test r0.results[1].vectors["i(r1)"] == r1.results[1].vectors["i(r1)"]
+        diode_deck = """
+        * rectifier with a buffered monitor
+        V1 in 0 SIN(0 1 1MEG)
+        R1 in a 50
+        D1 a k DX
+        C1 k 0 10n
+        RL k 0 1k
+        E1 m 0 k 0 1
+        RM m m1 100
+        CM m1 0 1n
+        .model DX D(IS=1e-14)
+        .op
+        .tran 10n 2u
+        .save V(k) I(D1)
+        .meas tran vmax MAX V(k)
+        .end
+        """
+        tranopts = (; adaptive=false, maxstep=1e-8, atol=1e-14, rtol=1e-13)
+        d0 = run_netlist(diode_deck; tran=tranopts)
+        d1 = run_netlist(diode_deck; tran=tranopts, optimize=:exact)
+        @test length(d1.compiled.unknown_names) < length(d0.compiled.unknown_names)
+        @test d0.results[2].names == d1.results[2].names
+        @test _sel_rel(d0.results[2].vectors["v(k)"], d1.results[2].vectors["v(k)"]) <= 1e-12
+        @test _sel_rel(d0.results[2].vectors["i(d1)"], d1.results[2].vectors["i(d1)"]) <= 1e-9
+        @test d0.results[1].vectors["v(k)"] ≈ d1.results[1].vectors["v(k)"] rtol=1e-9
+        @test d0.measurements["vmax"][1] ≈ d1.measurements["vmax"][1] rtol=1e-12
+        # .meas quantities are kept even when not saved.
+        meas_only = replace(diode_deck, ".save V(k) I(D1)" => ".save I(D1)")
+        m1 = run_netlist(meas_only; tran=tranopts, optimize=:exact)
+        @test m1.measurements["vmax"][1] ≈ d0.measurements["vmax"][1] rtol=1e-12
+        @test_throws ArgumentError run_netlist(diode_deck; optimize=:reduced)
+        @test_throws ArgumentError run_netlist(diode_deck; optimize=:fast)
+    end
+
+    @testset "End-to-end speedups through save/optimize" begin
+        chain = compile_nonlinear(buffered_diode_chain(1000))
+        times = range(0, 3e-6; length=301)
+        save = ["V(o10)"]
+        full() = solve_transient(chain, times; save)
+        optimized() = solve_transient(chain, times; save, optimize=:exact)
+        full(); optimized()
+        t_full = minimum(@elapsed(full()) for _ in 1:2)
+        t_opt = minimum(@elapsed(optimized()) for _ in 1:3)
+        @test t_full / t_opt >= 10
+        mesh, observe = selection_rc_mesh(100)
+        circuit = compile_netlist(mesh)
+        long = range(0, 100e-9; length=3001)
+        msave = ["V($(observe[1]))", "V($(observe[2]))"]
+        warm = range(0, 1e-9; length=3)
+        solve_transient(circuit, warm; save=msave)
+        solve_transient(circuit, warm; save=msave, optimize=:reduced, bandwidth=2e9)
+        t_full = @elapsed solve_transient(circuit, long; save=msave)
+        t_red = @elapsed solve_transient(circuit, long; save=msave, optimize=:reduced, bandwidth=2e9)
+        @test t_full / t_red >= 1.3   # includes the PRIMA reduction itself
+    end
 end

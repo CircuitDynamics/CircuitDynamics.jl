@@ -2,7 +2,7 @@ export SubcircuitReductionOptions, SubcircuitReduction, ReducedNonlinearCircuit
 export ReducedNonlinearTransientResult, train_subcircuit_reduction, reduce_subcircuits
 export validate_subcircuit_reduction, subcircuit_snapshots, full_state
 
-# Nonlinear model-order reduction of repeated subcircuits (TODO/15 §2): POD of
+# Nonlinear model-order reduction of repeated subcircuits: POD of
 # the interior state of every instance of one subcircuit definition plus
 # energy-conserving sampling and weighting (ECSW, nonnegative cubature) of its
 # nonlinear devices, trained offline on full-order trajectories and applied to
@@ -30,8 +30,8 @@ struct SubcircuitReductionOptions
     function SubcircuitReductionOptions(; pod_rtol=1e-4, max_order=24, sampling_rtol=1e-3,
                                         max_samples=typemax(Int), hyperreduce::Bool=true,
                                         snapshot_stride=1)
-        p = _transient_real(pod_rtol, "pod_rtol"; minimum=0, strict=true)
-        s = _transient_real(sampling_rtol, "sampling_rtol"; minimum=0, strict=true)
+        p = _check_real(pod_rtol, "pod_rtol"; minimum=0, strict=true)
+        s = _check_real(sampling_rtol, "sampling_rtol"; minimum=0, strict=true)
         p < 1 && s < 1 || throw(ArgumentError("pod_rtol and sampling_rtol must be below 1"))
         new(p, _hb_integer(max_order, "max_order"; minimum=1), s,
             _hb_integer(max_samples, "max_samples"; minimum=1), hyperreduce,
@@ -729,7 +729,7 @@ end
 function _mor_rhs!(rhs, rc, names, laws, t)
     fill!(rhs, 0.0)
     for (name, law) in zip(names, laws)
-        v = _transient_real(law isa Real ? law : law(t), "source $name at $t s")
+        v = _check_real(law isa Real ? law : law(t), "source $name at $t s")
         iszero(v) && continue
         rhs .+= v .* rc.stamps[name]
     end
@@ -845,13 +845,13 @@ function solve_transient(rc::ReducedNonlinearCircuit, times; waveforms=Dict(), m
                          maxstep=nothing, minstep=nothing, breakpoints=Float64[], initial=nothing,
                          atol=1e-10, rtol=1e-8, maxiter=50, maxsteps=10_000_000, partition=nothing)
     method in (:trapezoidal, :backward_euler) || throw(ArgumentError("method must be :trapezoidal or :backward_euler"))
-    t = [_transient_real(v, "sample time"; minimum=0) for v in times]
+    t = [_check_real(v, "sample time"; minimum=0) for v in times]
     length(t) >= 2 && all(>(0), diff(t)) || throw(ArgumentError("sample times must increase strictly"))
-    limit = maxstep === nothing ? minimum(diff(t)) : _transient_real(maxstep, "maxstep"; minimum=0, strict=true)
-    floorstep = minstep === nothing ? limit / 2^20 : _transient_real(minstep, "minstep"; minimum=0, strict=true)
+    limit = maxstep === nothing ? minimum(diff(t)) : _check_real(maxstep, "maxstep"; minimum=0, strict=true)
+    floorstep = minstep === nothing ? limit / 2^20 : _check_real(minstep, "minstep"; minimum=0, strict=true)
     budget = _hb_integer(maxsteps, "maxsteps"; minimum=1)
     names, laws = _mor_laws(rc.circuit, waveforms)
-    breaks = [_transient_real(v, "breakpoint"; minimum=first(t)) for v in breakpoints]
+    breaks = [_check_real(v, "breakpoint"; minimum=first(t)) for v in breakpoints]
     for law in laws
         append!(breaks, source_breakpoints(law, first(t), last(t)))
     end

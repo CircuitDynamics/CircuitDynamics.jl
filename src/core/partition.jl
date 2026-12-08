@@ -1,5 +1,5 @@
-# Opt-in partitioned (latency-aware) factorization for `LinearSolveCache`
-# (TODO/15 §1). Included from `linsolve.jl` before `LinearSolveCache` is defined;
+# Opt-in partitioned (latency-aware) factorization for `LinearSolveCache`.
+# Included from `linsolve.jl` before `LinearSolveCache` is defined;
 # the partition object is parametric in the inner cache type `C`.
 #
 # The partition is computed on the *value pattern*: stored entries that have

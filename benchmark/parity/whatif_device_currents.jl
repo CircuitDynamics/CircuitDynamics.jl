@@ -1,4 +1,4 @@
-# What-if measurement (docs/ltspice-parity.md): the TD
+# What-if measurement (docs/benchmarks/ltspice-parity.md): the TD
 # post-processing of N-terminal device currents (`_nl_device_currents!`,
 # src/analysis/transient/nonlinear.jl) dominates warm `run_netlist` on device
 # decks. This script times the parity decks with the current implementation
@@ -105,7 +105,7 @@ function main()
             name, 1e3t0, 1e3t1, t0 / t1, dev, state_equal)
         push!(rows, (name, t0, t1))
     end
-    # Markdown table for docs/ltspice-parity.md; LTspice's median log time from
+    # Markdown table for docs/benchmarks/ltspice-parity.md; LTspice's median log time from
     # the parity runs (benchmark/parity/run.jl) when present.
     io = IOBuffer()
     println(io, "| Deck | current (ms) | proposed (ms) | speed-up | LTspice log (ms) |\n|---|---:|---:|---:|---:|")

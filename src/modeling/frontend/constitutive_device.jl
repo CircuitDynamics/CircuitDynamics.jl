@@ -1,4 +1,4 @@
-# BranchConstitutive models evaluated as TerminalDevices (TODO/17 step 1).
+# BranchConstitutive models evaluated as TerminalDevices.
 #
 # A branch model with local coordinates `[v, i, z...]` (v = v(p) - v(n), branch
 # current i, further internal coordinates z) and `R = N-1` equation rows is

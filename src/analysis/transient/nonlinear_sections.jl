@@ -30,8 +30,8 @@ struct SectionReductionOptions
     max_samples::Int
     function SectionReductionOptions(;pod_rtol=1e-4,sampling_rtol=1e-3,
                                      max_order=16,max_samples=64)
-        p = _transient_real(pod_rtol,"POD tolerance";minimum=0,strict=true)
-        s = _transient_real(sampling_rtol,"sampling tolerance";minimum=0,strict=true)
+        p = _check_real(pod_rtol,"POD tolerance";minimum=0,strict=true)
+        s = _check_real(sampling_rtol,"sampling tolerance";minimum=0,strict=true)
         p<1 && s<1 || throw(ArgumentError("section approximation tolerances must be below one"))
         new(p,s,_hb_integer(max_order,"maximum POD order";minimum=0),
             _hb_integer(max_samples,"maximum sampled branches";minimum=1))
@@ -92,7 +92,7 @@ function _section_factor(matrix)
     return (;factor,rows=scaling,columns=scaling)
 end
 
-_section_source(law,t) = _transient_real(law isa Real ? law : law(t),"section port voltage")
+_section_source(law,t) = _check_real(law isa Real ? law : law(t),"section port voltage")
 
 """
     solve_transient(section_or_chain,times; waveforms=Dict(),resistances=(50,50),
@@ -108,11 +108,11 @@ function solve_transient(model::LCSectionChain,times;waveforms=Dict(),resistance
         method=:implicit_midpoint,maxsteps=1_000_000,atol=1e-12,rtol=1e-10,maxiter=40)
     method == :implicit_midpoint ||
         throw(ArgumentError("LC sections currently support implicit_midpoint only"))
-    t = [_transient_real(v,"section sample time";minimum=0) for v in times]
+    t = [_check_real(v,"section sample time";minimum=0) for v in times]
     length(t)>=2 && all(>(0),diff(t)) ||
         throw(ArgumentError("section times must be strictly increasing"))
     length(resistances)==2 || throw(ArgumentError("provide left and right termination resistances"))
-    resistors = [_transient_real(v,"port resistance";minimum=0,strict=true) for v in resistances]
+    resistors = [_check_real(v,"port resistance";minimum=0,strict=true) for v in resistances]
     laws = _transient_overrides(waveforms,["left","right"],"section port waveform")
     drives = [get(laws,name,0.0) for name in ("left","right")]
     for law in drives
@@ -120,16 +120,16 @@ function solve_transient(model::LCSectionChain,times;waveforms=Dict(),resistance
             throw(ArgumentError("port waveforms must be real constants or callable"))
         _section_source(law,t[1])
     end
-    corners = [_transient_real(v,"section breakpoint";minimum=t[1]) for v in breakpoints]
+    corners = [_check_real(v,"section breakpoint";minimum=t[1]) for v in breakpoints]
     all(<=(last(t)),corners) || throw(ArgumentError("section breakpoints must lie inside the sample interval"))
     for law in drives
         append!(corners,source_breakpoints(law,t[1],t[end]))
     end
     events = sort!(unique(vcat(t,corners)))
     limit = maxstep===nothing ? minimum(diff(t)) :
-        _transient_real(maxstep,"section maxstep";minimum=0,strict=true)
+        _check_real(maxstep,"section maxstep";minimum=0,strict=true)
     floorstep = minstep===nothing ? limit/2^20 :
-        _transient_real(minstep,"section minstep";minimum=0,strict=true)
+        _check_real(minstep,"section minstep";minimum=0,strict=true)
     floorstep<=limit || throw(ArgumentError("section minstep exceeds maxstep"))
     budget = _hb_integer(maxsteps,"section maxsteps";minimum=1)
     n,nt = size(model.C,1),length(t)
@@ -402,8 +402,8 @@ function validate_section_reduction(reference::SectionTransientResult,candidate:
         reference.model.output_names==candidate.model.output_names &&
         size(reference.outputs)==size(candidate.outputs) ||
         throw(DimensionMismatch("section validation requires identical times and retained outputs"))
-    r = _transient_real(rtol,"waveform rtol";minimum=0)
-    a = _transient_real(atol,"waveform atol";minimum=0)
+    r = _check_real(rtol,"waveform rtol";minimum=0)
+    a = _check_real(atol,"waveform atol";minimum=0)
     a+r>0 || throw(ArgumentError("waveform validation requires positive tolerance"))
     (reference_baseline===nothing)==(candidate_baseline===nothing) ||
         throw(ArgumentError("incremental validation requires both full and reduced baseline runs"))

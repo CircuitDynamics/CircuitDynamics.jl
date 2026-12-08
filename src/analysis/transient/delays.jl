@@ -1,7 +1,7 @@
 # Ideal lossless transmission lines (`:T` netlist elements):
 # exact linear AC admittance and method-of-characteristics transient analysis.
 # Compile-time stamps (characteristic form) live in `compile_netlist`
-# (`_stamp_tline!`); see `docs/transient-events.md`.
+# (`_stamp_tline!`); see the Transient analysis page of the manual ("Ideal transmission lines").
 
 export transmission_line_block
 
@@ -122,7 +122,7 @@ function _td_wave_atols(lines, atols; defaults=nothing, vntol=1e-6)
     unchanged(p,n,b) = defaults !== nothing &&
         all(i -> i == 0 || atols[i] == defaults[i],(p,n,b))
     return [unchanged(p,n,b) ? Float64(vntol) :
-        _transient_real(voltage(p)+voltage(n)+l.z0*atols[b],
+        _check_real(voltage(p)+voltage(n)+l.z0*atols[b],
         "wave tolerance for $(l.name)";minimum=0,strict=true)
         for l in lines for (p,n,b) in ((l.p1,l.n1,l.b1),(l.p2,l.n2,l.b2))]
 end
@@ -132,7 +132,7 @@ function _TDDelays(lines::Vector{<:_TLine}, span, vntol=1e-6;
     mindelay = minimum(l.delay for l in lines)
     cap = 100_000 + 4 * length(lines) * ceil(Int, min(span / mindelay, 1e7))
     atols = unknown_atols === nothing ?
-        fill(_transient_real(vntol,"delay vntol";minimum=0,strict=true),2length(lines)) :
+        fill(_check_real(vntol,"delay vntol";minimum=0,strict=true),2length(lines)) :
         _td_wave_atols(lines,unknown_atols;defaults=default_atols,vntol)
     return _TDDelays(lines, Float64[], Float64[], Int[], mindelay, 0, cap, zeros(2length(lines)), atols)
 end

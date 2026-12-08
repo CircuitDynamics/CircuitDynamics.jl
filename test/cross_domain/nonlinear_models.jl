@@ -375,7 +375,7 @@ end
         linearregistry=load_model_catalog()
         rf=instantiate_model(linearregistry,"rf.attenuator","xrf";ports=Dict("input"=>("a","0"),"output"=>("b","0")))
         # RF multiports in nonlinear assemblies are lowered as exact state-space
-        # blocks (TODO/17 step 3; formerly rejected).
+        # blocks (formerly rejected).
         rfbase=parse_netlist("V1 s 0 DC 1\nRS s a 50\nRL b 0 50")
         rfc=compile_models(ModelAssembly(linearregistry,rfbase;instances=[a,rf]))
         explicit=compile_models(ModelAssembly(linearregistry,rfbase;instances=[a,state_space_instance(rf)]))

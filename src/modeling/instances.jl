@@ -72,10 +72,24 @@ function instantiate_model(registry::ModelRegistry, id, name; version=1, paramet
             (spec.strict_upper ? value < spec.upper : value <= spec.upper) ||
             throw(ArgumentError("parameter $(spec.name) is outside its SI bounds"))
     end
-    if !isempty(definition.terminals)
-        ports === nothing || throw(ArgumentError("$(definition.id) is an N-terminal device; bind it with terminals=[...]"))
-        return _instantiate_terminal(definition, label, values, terminals, reservoir, reduce)
-    end
+    return _instantiate(registry, definition, label, values, ports, terminals, reservoir, reduce)
+end
+
+# Shared by `instantiate_model` and `device_instance`: bind, realize, check, own.
+function _instantiate(registry, definition, label, values, ports, terminals, reservoir, reduce)
+    pairs, nodes = isempty(definition.terminals) ? (_bind_ports(definition, values, ports, terminals), String[]) :
+        (ModelPort[], _bind_terminals(definition, terminals, ports))
+    implementation = definition.factory(values)
+    _terminal_realization(implementation) == !isempty(definition.terminals) || throw(ArgumentError(
+        isempty(definition.terminals) ? "invalid trusted realization" :
+            "factory of $(definition.id) must return a TerminalDevice"))
+    implementation = _check_instance_realization(implementation, definition, pairs, values, registry, reduce)
+    return ModelInstance(label, _model_definition_snapshot(definition), copy(values), pairs, implementation,
+        _check_reservoir(definition, reservoir), reduce, nodes)
+end
+
+# Oriented port bindings (meta primitives, branch laws, RF multiports).
+function _bind_ports(definition, values, ports, terminals)
     terminals === nothing || throw(ArgumentError("$(definition.id) binds oriented ports, not terminals"))
     ports === nothing && throw(ArgumentError("bind every named oriented model port"))
     bindings = _transient_overrides(ports, [p.name for p in definition.ports], "port")
@@ -89,40 +103,61 @@ function instantiate_model(registry::ModelRegistry, id, name; version=1, paramet
         ref = spec.reference isa String ? values[spec.reference] : spec.reference
         push!(pairs, ModelPort(spec.name, string(nodes[1]), string(nodes[2]); reference=ref))
     end
-    implementation = definition.factory(values)
-    if implementation isa RealMultiport
-        (implementation.energy == definition.energy ||
-            (definition.energy == :passive && implementation.energy == :lossless)) ||
-            throw(ArgumentError("realization changes its declared energy contract"))
-        all(p -> p.reference isa Float64, pairs) || throw(ArgumentError("RF ports require fixed positive real references"))
-        [p.reference for p in pairs] == implementation.references ||
-            throw(ArgumentError("bound references disagree with realization"))
-        any(cap -> cap in (:ac, :linear_hb), definition.capabilities) && !implementation.stable &&
-            throw(ArgumentError("stationary capabilities require a certified stable realization"))
-        implementation = _copy_multiport(implementation)
-    elseif implementation isa MetaComponent
-        reduce === true && !implementation.reducible &&
-            throw(ArgumentError("implementation $(implementation.name) forbids reduction"))
-        _validate_lumped_model(implementation, registry.components, values)
-        implementation = MetaComponent(implementation.name, implementation.pins, implementation.body;
-            parameters=implementation.parameters, symbol=implementation.symbol,
-            reducible=definition.reducible && implementation.reducible)
-    elseif implementation isa BranchConstitutive
-        (implementation.energy == definition.energy ||
-            (definition.energy == :passive && implementation.energy == :lossless)) ||
-            throw(ArgumentError("constitutive energy metadata disagrees"))
-        length(pairs) == 1 || throw(ArgumentError("constitutive IR supports one branch port"))
-        implementation = _copy_constitutive(implementation)
-    else
-        throw(ArgumentError("invalid trusted realization"))
-    end
-    definition.energy in (:external, :unverified) && reservoir === nothing &&
-        throw(ArgumentError("this model requires an explicit external reservoir binding"))
-    reservoir === nothing || (reservoir isa AbstractString && !isempty(strip(reservoir))) ||
-        throw(ArgumentError("reservoir must be a nonempty identifier"))
-    snapshot = _model_definition_snapshot(definition)
-    return ModelInstance(label, snapshot, copy(values), pairs, implementation,
-        reservoir === nothing ? nothing : String(reservoir), reduce)
+    return pairs
+end
+
+# Ordered N-terminal bindings; optional trailing terminals default to ground.
+function _bind_terminals(definition, terminals, ports)
+    ports === nothing || throw(ArgumentError("$(definition.id) is an N-terminal device; bind it with terminals=[...]"))
+    terminals === nothing && throw(ArgumentError("bind the device terminals of $(definition.id) with terminals=[...]"))
+    terminals isa Union{AbstractVector,Tuple} ||
+        throw(ArgumentError("terminals must be an ordered list of node names"))
+    count = length(terminals)
+    definition.required_terminals <= count <= length(definition.terminals) ||
+        throw(ArgumentError("$(definition.id) needs $(definition.required_terminals)" *
+            (definition.required_terminals == length(definition.terminals) ? "" :
+                "-$(length(definition.terminals))") *
+            " terminals ordered as ($(join(definition.terminals, ", ")))"))
+    nodes = String[_node_name(_netlist_name(t, "device terminal binding")) for t in terminals]
+    append!(nodes, fill("0", length(definition.terminals)-count))
+    return nodes
+end
+
+# Instance-time checks and owned copy of the realization (per kind).
+_check_instance_realization(m, d, pairs, values, registry, reduce) =
+    throw(ArgumentError("invalid trusted realization"))
+
+_energy_compatible(m, d) = m.energy == d.energy || (d.energy == :passive && m.energy == :lossless)
+
+function _check_instance_realization(m::RealMultiport, d, pairs, values, registry, reduce)
+    _energy_compatible(m, d) || throw(ArgumentError("realization changes its declared energy contract"))
+    all(p -> p.reference isa Float64, pairs) || throw(ArgumentError("RF ports require fixed positive real references"))
+    [p.reference for p in pairs] == m.references ||
+        throw(ArgumentError("bound references disagree with realization"))
+    any(cap -> cap in (:ac, :linear_hb), d.capabilities) && !m.stable &&
+        throw(ArgumentError("stationary capabilities require a certified stable realization"))
+    return _copy_multiport(m)
+end
+
+function _check_instance_realization(m::MetaComponent, d, pairs, values, registry, reduce)
+    reduce === true && !m.reducible && throw(ArgumentError("implementation $(m.name) forbids reduction"))
+    _validate_lumped_model(m, registry.components, values)
+    return MetaComponent(m.name, m.pins, m.body; parameters=m.parameters, symbol=m.symbol,
+        reducible=d.reducible && m.reducible)
+end
+
+function _check_instance_realization(m::BranchConstitutive, d, pairs, values, registry, reduce)
+    _energy_compatible(m, d) || throw(ArgumentError("constitutive energy metadata disagrees"))
+    length(pairs) == 1 || throw(ArgumentError("constitutive IR supports one branch port"))
+    return _copy_constitutive(m)
+end
+
+function _check_instance_realization(m::TerminalDevice, d, pairs, values, registry, reduce)
+    reduce === true && throw(ArgumentError("N-terminal device instances cannot be reduced"))
+    length(m.terminals) == length(d.terminals) ||
+        throw(ArgumentError("realization terminal count disagrees with $(d.id)"))
+    m.energy == d.energy || throw(ArgumentError("device energy metadata disagrees with $(d.id)"))
+    return m
 end
 
 _model_definition_snapshot(definition::ModelDefinition) = ModelDefinition(Val(:snapshot), definition)
@@ -142,27 +177,3 @@ function _check_reservoir(definition, reservoir)
     return reservoir === nothing ? nothing : String(reservoir)
 end
 
-function _instantiate_terminal(definition, label, values, terminals, reservoir, reduce)
-    terminals === nothing && throw(ArgumentError("bind the device terminals of $(definition.id) with terminals=[...]"))
-    terminals isa Union{AbstractVector,Tuple} ||
-        throw(ArgumentError("terminals must be an ordered list of node names"))
-    count = length(terminals)
-    definition.required_terminals <= count <= length(definition.terminals) ||
-        throw(ArgumentError("$(definition.id) needs $(definition.required_terminals)" *
-            (definition.required_terminals == length(definition.terminals) ? "" :
-                "-$(length(definition.terminals))") *
-            " terminals ordered as ($(join(definition.terminals, ", ")))"))
-    nodes = String[_node_name(_netlist_name(t, "device terminal binding")) for t in terminals]
-    append!(nodes, fill("0", length(definition.terminals)-count))
-    reduce === true && throw(ArgumentError("N-terminal device instances cannot be reduced"))
-    implementation = definition.factory(values)
-    implementation isa TerminalDevice ||
-        throw(ArgumentError("factory of $(definition.id) must return a TerminalDevice"))
-    length(implementation.terminals) == length(definition.terminals) ||
-        throw(ArgumentError("realization terminal count disagrees with $(definition.id)"))
-    implementation.energy == definition.energy ||
-        throw(ArgumentError("device energy metadata disagrees with $(definition.id)"))
-    res = _check_reservoir(definition, reservoir)
-    return ModelInstance(label, _model_definition_snapshot(definition), copy(values), ModelPort[],
-        implementation, res, reduce, nodes)
-end

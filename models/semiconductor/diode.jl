@@ -32,12 +32,6 @@ potential `vj` and grading `m < 1`; linearly extrapolated capacitance above
     return cj0*(f1+(f3*(v-fcv)+m/(2vj)*(v*v-fcv*fcv))/f2)
 end
 
-function _spice_check(name, value; minimum=-Inf, strict=false, upper=Inf)
-    x = _transient_real(value, name; minimum, strict)
-    x < upper || throw(ArgumentError("$name must be below $upper"))
-    return x
-end
-
 # ---------------------------------------------------------------------------
 # Diode (SPICE level 1): IS, N, RS, CJO, VJ, M, TT, BV, IBV, AREA.
 
@@ -85,23 +79,35 @@ linearization). `rs > 0` adds the series resistance `rs/area` with an internal
 anode node `a_int`. Newton steps use SPICE `pnjlim` (also in breakdown).
 No temperature or noise model.
 """
-function SpiceDiode(; is=1e-14, n=1.0, rs=0.0, cjo=0.0, vj=1.0, m=0.5, tt=0.0, bv=0.0,
-                    ibv=1e-3, area=1.0, gmin=1e-12)
-    ar = _spice_check("area", area; minimum=0, strict=true)
-    csat = _spice_check("is", is; minimum=0, strict=true)*ar
-    vte = _spice_check("n", n; minimum=0, strict=true)*_SPICE_VT
-    r = _spice_check("rs", rs; minimum=0)/ar
-    p = (; is=csat, vte, rs=r, cjo=_spice_check("cjo", cjo; minimum=0)*ar,
-        vj=_spice_check("vj", vj; minimum=0, strict=true), m=_spice_check("m", m; minimum=0, upper=1),
-        tt=_spice_check("tt", tt; minimum=0), bv=_spice_check("bv", bv; minimum=0),
-        ibv=_spice_check("ibv", ibv; minimum=0, strict=true), vcrit=_spice_vcrit(vte, csat),
-        gmin=_spice_check("gmin", gmin; minimum=0))
+function SpiceDiode(; kw...)
+    v = _declared_values(_SPICE_DIODE_PARAMETERS, kw; generic=true)
+    ar = v.area
+    csat = v.is*ar
+    vte = v.n*_SPICE_VT
+    p = (; is=csat, vte, rs=v.rs/ar, cjo=v.cjo*ar, vj=v.vj, m=v.m, tt=v.tt, bv=v.bv,
+        ibv=v.ibv, vcrit=_spice_vcrit(vte, csat), gmin=v.gmin)
+    r = p.rs
     R = r > 0
     return TerminalDevice("spice.diode", ("a", "k"), _SpiceDiodeKernel{R}(); parameters=p,
         states=R ? (("a_int", :voltage),) : (), limiter=_SpiceDiodeLimiter{R}(),
         limit_pairs=(R ? (3, 2) : (1, 2),), energy=:passive)
 end
 _catalog_spice_diode(p) = SpiceDiode(; (Symbol(k) => v for (k, v) in p)...)
+
+# Declared parameters (units, defaults, bounds): read by the constructor and
+# the catalog declaration.
+const _SPICE_DIODE_PARAMETERS = (
+    is=(unit="ampere", default=1.0e-14, lower=0, strict_lower=true),
+    n=(unit="one", default=1.0, lower=0, strict_lower=true),
+    rs=(unit="ohm", default=0.0, lower=0),
+    cjo=(unit="farad", default=0.0, lower=0),
+    vj=(unit="volt", default=1.0, lower=0, strict_lower=true),
+    m=(unit="one", default=0.5, lower=0, upper=1, strict_upper=true),
+    tt=(unit="second", default=0.0, lower=0),
+    bv=(unit="volt", default=0.0, lower=0),
+    ibv=(unit="ampere", default=0.001, lower=0, strict_lower=true),
+    area=(unit="one", default=1.0, lower=0, strict_lower=true),
+    gmin=(unit="siemens", default=1.0e-12, lower=0))
 
 # Catalog declaration (generates the TOML catalog entry; see `write_model_catalog`).
 _declare_catalog!(_catalog_spice_diode, :semiconductor, "spice_diode";
@@ -110,16 +116,6 @@ _declare_catalog!(_catalog_spice_diode, :semiconductor, "spice_diode";
     capabilities=["dc", "ac", "td", "hb"],
     validity="Smooth exponential junction at 27 C; additive exponential breakdown; gmin in parallel with the junction; no temperature or noise",
     energy="passive", noise="unsupported",
-    parameters=[
-        (name="is", unit="ampere", default=1.0e-14, lower=0, strict_lower=true),
-        (name="n", unit="one", default=1.0, lower=0, strict_lower=true),
-        (name="rs", unit="ohm", default=0.0, lower=0),
-        (name="cjo", unit="farad", default=0.0, lower=0),
-        (name="vj", unit="volt", default=1.0, lower=0, strict_lower=true),
-        (name="m", unit="one", default=0.5, lower=0, upper=1, strict_upper=true),
-        (name="tt", unit="second", default=0.0, lower=0),
-        (name="bv", unit="volt", default=0.0, lower=0),
-        (name="ibv", unit="ampere", default=0.001, lower=0, strict_lower=true),
-        (name="area", unit="one", default=1.0, lower=0, strict_lower=true),
-        (name="gmin", unit="siemens", default=1.0e-12, lower=0)],
+    parameters=_parameter_table(_SPICE_DIODE_PARAMETERS),
+
     terminals=["a", "k"])

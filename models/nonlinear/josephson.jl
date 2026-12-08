@@ -9,12 +9,10 @@ Phase is an actual radian unknown, not a voltage proxy. Stationary DC/AC and
 periodic HB select the stable zero-well branch |delta|<pi/2; HB is librating only.
 TD can traverse phase wells. This is not a pumped gain/noise model.
 """
-function JosephsonJunction(; critical_current=1e-6, resistance=1000.0,
-                          capacitance=1e-12, phi_bar=REDUCED_FLUX_QUANTUM)
-    ic = _transient_real(critical_current,"critical current";minimum=0,strict=true)
-    r = _transient_real(resistance,"junction resistance";minimum=0,strict=true)
-    c = _transient_real(capacitance,"junction capacitance";minimum=0)
-    phi = _transient_real(phi_bar,"reduced flux quantum";minimum=0,strict=true)
+function JosephsonJunction(; phi_bar=REDUCED_FLUX_QUANTUM, kw...)
+    (; critical_current, resistance, capacitance) = _declared_values(_RCSJ_PARAMETERS, kw)
+    ic, r, c = critical_current, resistance, capacitance
+    phi = _check_real(phi_bar,"reduced flux quantum";minimum=0,strict=true)
     phase = ConstitutiveQuantity("phase",:phase,:radian)
     kernel = function(y)
         v,i,d = y[1],y[2],y[3]
@@ -63,6 +61,13 @@ function _branch_domain_check(::Val{:librating_phase}, kind::Symbol, m, args...)
     return nothing
 end
 
+# Declared parameters (units, defaults, bounds): read by the constructor and
+# the catalog declaration.
+const _RCSJ_PARAMETERS = (
+    critical_current=(unit="ampere", default=1.0e-6, lower=0, strict_lower=true),
+    resistance=(unit="ohm", default=1000.0, lower=0, strict_lower=true),
+    capacitance=(unit="farad", default=1.0e-12, lower=0))
+
 # Catalog declaration (generates the TOML catalog entry; see `write_model_catalog`).
 _declare_catalog!(_catalog_rcsj, :main, "rcsj";
     id="nonlinear.josephson_rcsj", version=1,
@@ -70,9 +75,7 @@ _declare_catalog!(_catalog_rcsj, :main, "rcsj";
     capabilities=["dc", "ac", "td", "hb"],
     validity="Stationary stable zero-well subcritical bias; HB librating zero-well only. TD may traverse wells. No pumped gain/noise claim.",
     energy="passive", noise="unsupported",
-    parameters=[
-        (name="critical_current", unit="ampere", default=1.0e-6, lower=0, strict_lower=true),
-        (name="resistance", unit="ohm", default=1000.0, lower=0, strict_lower=true),
-        (name="capacitance", unit="farad", default=1.0e-12, lower=0)],
+    parameters=_parameter_table(_RCSJ_PARAMETERS),
+
     ports=[
         (name="branch", positive="p", negative="n")])

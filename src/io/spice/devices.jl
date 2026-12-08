@@ -169,8 +169,32 @@ function _spice_behavioral_instance(registry, device::SpiceDevice)
         device.terminals; parameters=device.parameters)
 end
 
+# `X… <registered.id>` lines: nodes bind the definition's terminals (devices)
+# or its ports as consecutive (positive, negative) pairs, in declared order;
+# the newest registered version is used and active/unverified models get the
+# instance as their energy reservoir.
+function _spice_registered_instance(registry, device::SpiceDevice)
+    version = maximum(key[2] for key in keys(registry.definitions) if key[1] == device.id)
+    definition = registry.definitions[(device.id, version)]
+    nodes = device.terminals
+    reservoir = definition.energy in (:external, :unverified) ? device.instance : nothing
+    if isempty(definition.terminals)
+        length(nodes) == 2length(definition.ports) || throw(ArgumentError(
+            "$(device.name): model '$(device.id)' has $(length(definition.ports)) ports " *
+            "($(2length(definition.ports)) nodes), the X line connects $(length(nodes))"))
+        ports = Dict(p.name => (nodes[2k-1], nodes[2k]) for (k, p) in enumerate(definition.ports))
+        return instantiate_model(registry, device.id, device.instance; version,
+            parameters=device.parameters, ports, reservoir)
+    end
+    return instantiate_model(registry, device.id, device.instance; version,
+        parameters=device.parameters, terminals=nodes, reservoir)
+end
+
 function _spice_model_instance(registry, device::SpiceDevice)
     device.id == "behavioral" && return _spice_behavioral_instance(registry, device)
+    if _registry_has(registry, device.id) && device.name[1] == 'x'
+        return _spice_registered_instance(registry, device)
+    end
     if _registry_has(registry, device.id)
         return instantiate_model(registry, device.id, device.instance;
             parameters=device.parameters, terminals=device.terminals)
@@ -193,6 +217,8 @@ function _spice_model_instance(registry, device::SpiceDevice)
         return instantiate_model(registry, "nonlinear.diode", device.instance; parameters,
             ports=Dict("branch" => (device.terminals[1], device.terminals[2])))
     end
+    device.name[1] == 'x' && throw(ArgumentError("X instance $(device.name): '$(device.id)' is neither a " *
+        "subcircuit nor a registered model id (pass registry= to run_netlist/spice_compile)"))
     throw(ArgumentError("SPICE device $(device.name) (model $(device.model)) requires model id '$(device.id)', " *
         "which is not registered in the model registry (SPICE devices)"))
 end

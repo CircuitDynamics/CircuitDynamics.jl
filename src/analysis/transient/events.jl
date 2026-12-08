@@ -4,7 +4,7 @@
 # functions below (defaults: no events). Modes live in a mutable object inside
 # the device parameters; the TD engine runs on a private `deepcopy` of the
 # circuit, so the caller's circuit (and DC/AC/HB on it) never sees TD modes.
-# See `docs/transient-events.md`.
+# See the Transient analysis page of the manual ("Events and event devices").
 
 export event_times
 export event_count, event_device, event_guards!, event_apply!, event_initialize!, event_freeze!,

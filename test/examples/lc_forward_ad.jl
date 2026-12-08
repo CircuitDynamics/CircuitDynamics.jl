@@ -66,7 +66,7 @@ include(joinpath(@__DIR__, "..", "..", "examples", "experiments", "lc_forward_ad
     end
 
     @testset "Executable documentation snippets" begin
-        doc_path = joinpath(@__DIR__, "..", "..", "docs", "src", "examples.md")
+        doc_path = joinpath(@__DIR__, "..", "..", "docs", "src", "examples", "lc-forward-ad.md")
         text = read(doc_path, String)
         blocks = [m.captures[1] for m in eachmatch(r"```@example lc_ad\n(.*?)```"s, text)]
         @test length(blocks) == 4

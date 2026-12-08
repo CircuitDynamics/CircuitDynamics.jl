@@ -147,7 +147,7 @@ function _load_model_catalog(data; definitions=BUILTIN_MODEL_FACTORIES)
                 throw(ArgumentError("required_terminals must be an integer"))
             all(cap -> cap isa AbstractString, entry["capabilities"]) ||
                 throw(ArgumentError("capabilities must be named strings"))
-            _register_terminal_definition!(registry, ModelDefinition(entry["id"], entry["version"], factory;
+            register_model!(registry, ModelDefinition(entry["id"], entry["version"], factory;
                 description=entry["description"], parameters, capabilities=entry["capabilities"],
                 validity=entry["validity"], energy=Symbol(entry["energy"]), noise=Symbol(entry["noise"]),
                 terminals=entry["terminals"], required_terminals=required))

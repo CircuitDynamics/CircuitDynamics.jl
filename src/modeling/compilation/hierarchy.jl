@@ -6,111 +6,231 @@ Internal nodes are `xinstance:node`; internal elements are `r:xinstance/rname`
 (with the actual kind prefix). Ground is global; external pins map positionally.
 Unknown definitions, cyclic hierarchy/parameters, pin mismatches and unsupported
 primitive models fail explicitly. Symbol metadata never changes simulation.
+
+Meta components and `.subckt` share one elaboration path: the hierarchical
+language (R/L/C/V/I elements, X instances of library components, `.param`,
+top-level `.port`/`.title`/`.end`, arithmetic `+ - * / ^` parameter
+expressions) is checked here and then elaborated by the SPICE subcircuit
+elaborator (`spice_circuit`), which also expands SPICE decks.
 """
 function flatten_netlist(hierarchy::HierarchicalNetlist; maxdepth=32, maxelements=100_000)
     depth_limit = _hb_integer(maxdepth, "maxdepth"; minimum=1)
     element_limit = _hb_integer(maxelements, "maxelements"; minimum=1)
-    elements, ports = NetlistElement[], NetlistPort[]
+    deck, title, declared, paths = _meta_spice_deck(hierarchy)
+    for name in keys(hierarchy.parameters)
+        name in declared || throw(ArgumentError("parameter override names must be declared by the circuit/component"))
+    end
+    circuit = _meta_located() do
+        spice_circuit(deck; parameters=hierarchy.parameters, maxdepth=depth_limit, maxelements=element_limit)
+    end
+    circuit.netlist === nothing && throw(ArgumentError("hierarchical netlist has no elements"))
+    for (path, requested) in hierarchy.reduction_overrides
+        model = _meta_instance_model(paths, path)
+        component = model === nothing ? nothing : hierarchy.components.components[model]
+        requested === true && component !== nothing && !component.reducible &&
+            throw(ArgumentError("component '$(component.name)' forbids reduction; instance cannot override eligibility"))
+    end
+    elements = [_meta_reduction_flag(e, hierarchy, paths) for e in circuit.netlist.elements]
+    ports = [NetlistPort(p.name, _node_name(lowercase(p.positive)), _node_name(lowercase(p.negative)); z0=p.z0)
+        for p in circuit.netlist.ports]
+    return Netlist(elements; ports, title)
+end
+
+# SPICE locations `file:line: msg` read as the hierarchical `context line N: msg`.
+function _meta_located(f)
+    try
+        return f()
+    catch error
+        error isa ArgumentError || rethrow()
+        m = match(r"^(top level|component [^:]+):(\d+): (.*)$"s, error.msg)
+        m === nothing && rethrow()
+        throw(ArgumentError("$(m.captures[1]) line $(m.captures[2]): $(m.captures[3])"))
+    end
+end
+
+const _META_EXPRESSION_OPERATORS = ("+", "-", "*", "/", "^", "neg")
+
+# Hierarchical parameter expressions are arithmetic only (no functions,
+# comparisons, ternaries or probes; those need the SPICE frontend).
+function _meta_check_expression(text)
+    tree = _spice_parse_expression(_spice_unwrap(text))
+    check(e) = if e isa _SCall
+        e.name in _META_EXPRESSION_OPERATORS || throw(ArgumentError(
+            "hierarchical parameter expressions support + - * / ^ and parentheses only; " *
+            "'$(e.name)' needs the SPICE frontend (parse_spice)"))
+        foreach(check, e.args)
+    elseif !(e isa _SNum || e isa _SVar)
+        throw(ArgumentError("unsupported hierarchical parameter expression '$text'"))
+    end
+    check(tree)
+    return nothing
+end
+
+_meta_identifier(token) = occursin(r"^[A-Za-z_][A-Za-z0-9_]*$", token)
+
+# A value token in SPICE form: bare parameter names become `{name}`.
+function _meta_value(token)
+    _meta_check_expression(token)
+    return _meta_identifier(token) ? "{$token}" : token
+end
+
+function _meta_source_tokens(tokens)
+    out = String[]
+    for token in tokens
+        upper = uppercase(token)
+        if upper in ("DC", "AC", "PULSE")
+            push!(out, token)
+        elseif startswith(upper, "PULSE")
+            m = match(r"(?i)^PULSE\((.*)\)$", token)
+            m === nothing && throw(ArgumentError("invalid PULSE expression"))
+            arguments = _meta_tokens(replace(m.captures[1], ',' => ' '))
+            length(arguments) == 7 || throw(ArgumentError("PULSE requires seven arguments"))
+            push!(out, "PULSE(" * join(_meta_value.(arguments), " ") * ")")
+        elseif startswith(token, "(")
+            m = match(r"^\((.*)\)$", token)
+            m === nothing && throw(ArgumentError("invalid PULSE expression"))
+            arguments = _meta_tokens(replace(m.captures[1], ',' => ' '))
+            length(arguments) == 7 || throw(ArgumentError("PULSE requires seven arguments"))
+            push!(out, "(" * join(_meta_value.(arguments), " ") * ")")
+        else
+            push!(out, _meta_value(token))
+        end
+    end
+    return out
+end
+
+function _meta_assignment_tokens(assignments)
+    return ["$k={$(v)}" for (k, v) in sort!(collect(assignments); by=first)]
+end
+
+# One hierarchical card (meta tokens) checked and rewritten as SPICE text.
+function _meta_spice_card(tokens, top::Bool, library, title)
+    label = lowercase(first(tokens))
+    if label == ".param"
+        assignments = _meta_assignments(tokens[2:end])
+        isempty(assignments) && throw(ArgumentError(".param requires at least one assignment"))
+        foreach(_meta_check_expression, values(assignments))
+        return join([".param"; _meta_assignment_tokens(assignments)], " ")
+    elseif top && label == ".end"
+        length(tokens) == 1 || throw(ArgumentError(".end takes no arguments"))
+        return nothing
+    elseif top && label == ".title"
+        length(tokens) >= 2 && isempty(title[]) ||
+            throw(ArgumentError(".title requires text and may appear only once"))
+        title[] = join(tokens[2:end], " ")
+        return nothing
+    elseif top && label == ".port"
+        length(tokens) in (4, 5) || throw(ArgumentError("invalid .port declaration"))
+        _meta_name(tokens[2], "port name"); _meta_name(tokens[3], "node"); _meta_name(tokens[4], "node")
+        return join([tokens[1:4]; length(tokens) == 5 ? [_meta_value(tokens[5])] : String[]], " ")
+    elseif label == ".end"
+        throw(ArgumentError(".end is not allowed inside a meta-component body"))
+    elseif startswith(label, ".")
+        throw(ArgumentError("unsupported hierarchical directive '$label'"))
+    end
+    _meta_name(label, "element/instance name")
+    if startswith(label, "x")
+        header, parameters = _meta_declaration(tokens[2:end], "X instance")
+        length(header) >= 2 || throw(ArgumentError("X instance requires terminals and a model name"))
+        model = lowercase(last(header))
+        haskey(library.components, model) ||
+            throw(ArgumentError("unresolved meta-component '$model'; define its circuit before simulation"))
+        foreach(n -> _meta_name(n, "node"), header[1:end-1])
+        foreach(_meta_check_expression, values(parameters))
+        return join([tokens[1]; header; _meta_assignment_tokens(parameters)], " ")
+    end
+    kind = Symbol(uppercase(string(first(label))))
+    kind in (:R, :L, :C, :V, :I) ||
+        throw(ArgumentError("unsupported primitive '$label'; use a defined X component for composite models"))
+    length(tokens) >= 4 || throw(ArgumentError("primitive requires terminals and a value"))
+    _meta_name(tokens[2], "node"); _meta_name(tokens[3], "node")
+    if kind in (:R, :L, :C)
+        length(tokens) == 4 || throw(ArgumentError("$kind requires exactly one value"))
+        return join([tokens[1:3]; _meta_value(tokens[4])], " ")
+    end
+    return join([tokens[1:3]; _meta_source_tokens(tokens[4:end])], " ")
+end
+
+"""
+The hierarchical netlist as a `SpiceDeck` (validated hierarchical language,
+locations `top level`/`component <name>` with the source line numbers), its
+title, the declared top-level parameters and the instance path → component
+map of every reachable X instance.
+"""
+function _meta_spice_deck(h::HierarchicalNetlist)
+    library = h.components
     title = Ref("")
-    # Bodies shared by many instances (catalog primitives) are parsed once.
-    parsed = Dict{String,Any}()
-    function expand(body, defaults, parent, overrides, pinmap, path, stack, allowed)
-        cards, tokenized, bodydefaults = get!(parsed, body) do
-            c = _meta_cards(body)
-            t = map(c) do (line, content)
-                try
-                    _meta_tokens(content)
-                catch error
-                    error isa ArgumentError || rethrow()
-                    error
-                end
-            end
-            (c, t, Dict{Any,Any}())
-        end
-        resolved = get!(() -> _meta_defaults(cards, defaults), bodydefaults, defaults)
-        scope = _parameter_scope(resolved, parent, overrides)
-        seen, ended = Set{String}(), false
-        node(label) = begin
-            name = _node_name(_meta_name(label, "node"))
-            name == "0" ? "0" : get(pinmap, name, isempty(path) ? name : "$path:$name")
-        end
-        value(token) = _scalar_value(token, name -> haskey(scope, name) ? scope[name] :
-            name == "pi" ? Float64(pi) : throw(ArgumentError("undefined parameter '$name'")))
-        for (index, (line, content)) in enumerate(cards)
+    cards = SpiceCard[]
+    declared = Set{String}()
+    reachable, pending = Set{String}(), String[]
+    children = Dict{String,Dict{String,String}}()   # body → X label → model
+    addcard(text, file, line) = append!(cards, [SpiceCard(_spice_card_tokens(text), file, line)])
+    function body!(text, file, top, key)
+        instances = get!(children, key, Dict{String,String}())
+        for (line, content) in _meta_cards(text)
             try
-                tokens = tokenized[index]
-                tokens isa Exception && throw(tokens)
-                label = lowercase(first(tokens))
-                ended && throw(ArgumentError("data after .end"))
-                if label == ".param"
-                    continue
-                elseif label == ".end"
-                    isempty(path) || throw(ArgumentError(".end is not allowed inside a meta-component body"))
-                    length(tokens) == 1 || throw(ArgumentError(".end takes no arguments"))
-                    ended = true
-                    continue
-                elseif label == ".title" && isempty(path)
-                    length(tokens) >= 2 && isempty(title[]) ||
-                        throw(ArgumentError(".title requires text and may appear only once"))
-                    title[] = join(tokens[2:end], " ")
-                    continue
-                elseif label == ".port" && isempty(path)
-                    length(tokens) in (4, 5) || throw(ArgumentError("invalid .port declaration"))
-                    push!(ports, NetlistPort(tokens[2], node(tokens[3]), node(tokens[4]);
-                        z0=length(tokens) == 5 ? value(tokens[5]) : 50))
-                    continue
-                elseif startswith(label, ".")
-                    throw(ArgumentError("unsupported hierarchical directive '$label'"))
-                end
-                _meta_name(label, "element/instance name")
-                label in seen && throw(ArgumentError("duplicate element/instance '$label'"))
-                push!(seen, label)
-                if startswith(label, "x")
-                    header, parameters = _meta_declaration(tokens[2:end], "X instance")
-                    length(header) >= 2 || throw(ArgumentError("X instance requires terminals and a model name"))
-                    model = lowercase(last(header))
-                    component = get(hierarchy.components.components, model, nothing)
-                    component === nothing && throw(ArgumentError("unresolved meta-component '$model'; define its circuit before simulation"))
-                    length(header)-1 == length(component.pins) ||
-                        throw(ArgumentError("component '$model' expects $(length(component.pins)) pins, got $(length(header)-1)"))
-                    model in stack && throw(ArgumentError("recursive component hierarchy: $(join(vcat(stack, [model]), " -> "))"))
-                    length(stack) < depth_limit || throw(ArgumentError("component hierarchy exceeds maxdepth"))
-                    connections = Dict(pin => node(actual) for (pin, actual) in zip(component.pins, header[1:end-1]))
-                    instance_path = isempty(path) ? label : "$path/$label"
-                    requested = get(hierarchy.reduction_overrides, instance_path, nothing)
-                    requested === true && !component.reducible &&
-                        throw(ArgumentError("component '$model' forbids reduction; instance cannot override eligibility"))
-                    expand(component.body, component.parameters, scope, parameters, connections,
-                           instance_path, vcat(stack, [model]),
-                           allowed && component.reducible && requested !== false)
-                else
-                    kind = Symbol(uppercase(string(first(label))))
-                    kind in (:R, :L, :C, :V, :I) ||
-                        throw(ArgumentError("unsupported primitive '$label'; use a defined X component for composite models"))
-                    length(tokens) >= 4 || throw(ArgumentError("primitive requires terminals and a value"))
-                    name = isempty(path) ? label : "$(lowercase(string(kind))):$path/$label"
-                    positive, negative = node(tokens[2]), node(tokens[3])
-                    element = if kind in (:R, :L, :C)
-                        length(tokens) == 4 || throw(ArgumentError("$kind requires exactly one value"))
-                        NetlistElement(name, kind, positive, negative; value=value(tokens[4]), reducible=allowed)
-                    else
-                        expanded = vcat([name, positive, negative], _expanded_source(tokens[4:end], scope))
-                        dc, ac, waveform = _netlist_source(expanded)
-                        NetlistElement(name, kind, positive, negative; dc, ac, waveform)
-                    end
-                    length(elements) < element_limit || throw(ArgumentError("expanded circuit exceeds maxelements"))
-                    push!(elements, element)
+                tokens = _meta_tokens(content)
+                lowercase(first(tokens)) == ".param" && top &&
+                    union!(declared, keys(_meta_assignments(tokens[2:end])))
+                card = _meta_spice_card(tokens, top, library, title)
+                card === nothing || addcard(card, file, line)
+                if startswith(lowercase(first(tokens)), "x")
+                    model = lowercase(last(first(_meta_declaration(tokens[2:end], "X instance"))))
+                    instances[lowercase(first(tokens))] = model
+                    model in reachable || (push!(reachable, model); push!(pending, model))
                 end
             catch error
                 error isa ArgumentError || rethrow()
-                context = isempty(path) ? "top level" : path
-                throw(ArgumentError("$context line $line: $(error.msg)"))
+                throw(ArgumentError("$file line $line: $(error.msg)"))
             end
         end
     end
-    expand(hierarchy.body, Dict{String,String}(), Dict{String,Float64}(),
-           hierarchy.parameters, Dict{String,String}(), "", String[], true)
-    return Netlist(elements; ports, title=title[])
+    body!(h.body, "top level", true, "")
+    while !isempty(pending)
+        name = pop!(pending)
+        component = library.components[name]
+        file = "component $name"
+        defaults = _meta_assignment_tokens(component.parameters)
+        addcard(join([".subckt"; component.name; component.pins;
+            isempty(defaults) ? String[] : ["params:"; defaults]], " "), file, 0)
+        foreach(_meta_check_expression, values(component.parameters))
+        body!(component.body, file, false, name)
+        addcard(".ends $(component.name)", file, 0)
+    end
+    deck = _meta_located(() -> _spice_structure("", "hierarchical netlist", cards))
+    return deck, title[], declared, children
+end
+
+# Instance path → component name of the X instances enclosing `path` (from the
+# per-body X lists; elaboration has already rejected cycles and depth).
+function _meta_instance_model(children, path)
+    key = ""
+    for segment in split(path, '/')
+        key = get(get(children, key, Dict{String,String}()), segment, nothing)
+        key === nothing && return nothing
+    end
+    return key
+end
+
+# Passive primitives inside components are reducible only if every enclosing
+# component allows it and no instance on the path is retained
+# (`reduction=false`); `reduction=true` cannot override a component.
+function _meta_reduction_flag(e::NetlistElement, h, paths)
+    e.kind in (:R, :L, :C) || return e
+    m = match(r"^[a-z]:(.*)/[^/]+$", e.name)
+    m === nothing && return e
+    segments = split(m.captures[1], '/')
+    allowed = true
+    for k in eachindex(segments)
+        path = join(segments[1:k], "/")
+        component = h.components.components[_meta_instance_model(paths, path)]
+        requested = get(h.reduction_overrides, path, nothing)
+        requested === true && !component.reducible &&
+            throw(ArgumentError("component '$(component.name)' forbids reduction; instance cannot override eligibility"))
+        allowed &= component.reducible && requested !== false
+    end
+    allowed == e.reducible && return e
+    return NetlistElement(e.name, e.kind, e.positive, e.negative; value=e.value, reducible=allowed)
 end
 
 flatten_netlist(netlist::Netlist; kwargs...) =

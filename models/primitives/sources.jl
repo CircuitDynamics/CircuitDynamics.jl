@@ -85,10 +85,10 @@ struct SinusoidalSource
     phase::Float64
     offset::Float64
     function SinusoidalSource(amplitude, frequency; phase=0, offset=0)
-        a = _transient_real(amplitude, "source amplitude")
-        f = _transient_real(frequency, "source frequency"; minimum=0)
-        p = _transient_real(phase, "source phase")
-        o = _transient_real(offset, "source offset")
+        a = _check_real(amplitude, "source amplitude")
+        f = _check_real(frequency, "source frequency"; minimum=0)
+        p = _check_real(phase, "source phase")
+        o = _check_real(offset, "source offset")
         isfinite(2pi*f) && isfinite(a*(2pi*f)) || throw(ArgumentError("sinusoidal source rate overflowed"))
         new(a, f, p, o)
     end
@@ -147,8 +147,8 @@ struct PWLSource
     function PWLSource(times::AbstractVector, values::AbstractVector; repeat::Bool=false)
         length(times) == length(values) >= 2 ||
             throw(ArgumentError("PWL needs at least two (time, value) pairs of equal length"))
-        t = [_transient_real(v, "PWL time"; minimum=0) for v in times]
-        v = [_transient_real(x, "PWL value") for x in values]
+        t = [_check_real(v, "PWL time"; minimum=0) for v in times]
+        v = [_check_real(x, "PWL value") for x in values]
         all(>(0), diff(t)) || throw(ArgumentError("PWL times must increase strictly"))
         all(isfinite, diff(v) ./ diff(t)) || throw(ArgumentError("PWL slopes overflowed"))
         repeat && v[1] != v[end] &&
@@ -210,11 +210,11 @@ struct ExpSource
     td2::Float64
     tau2::Float64
     function ExpSource(v1::Real, v2::Real, td1::Real, tau1::Real, td2::Real, tau2::Real)
-        a, b = _transient_real(v1, "EXP v1"), _transient_real(v2, "EXP v2")
-        d1 = _transient_real(td1, "EXP td1"; minimum=0)
-        d2 = _transient_real(td2, "EXP td2"; minimum=d1)
-        t1 = _transient_real(tau1, "EXP tau1"; minimum=0, strict=true)
-        t2 = _transient_real(tau2, "EXP tau2"; minimum=0, strict=true)
+        a, b = _check_real(v1, "EXP v1"), _check_real(v2, "EXP v2")
+        d1 = _check_real(td1, "EXP td1"; minimum=0)
+        d2 = _check_real(td2, "EXP td2"; minimum=d1)
+        t1 = _check_real(tau1, "EXP tau1"; minimum=0, strict=true)
+        t2 = _check_real(tau2, "EXP tau2"; minimum=0, strict=true)
         new(a, b, d1, t1, d2, t2)
     end
 end
@@ -252,10 +252,10 @@ struct SFFMSource
     index::Float64
     signal::Float64
     function SFFMSource(offset::Real, amplitude::Real, carrier::Real, index::Real, signal::Real)
-        values = (_transient_real(offset, "SFFM offset"), _transient_real(amplitude, "SFFM amplitude"),
-            _transient_real(carrier, "SFFM carrier frequency"; minimum=0),
-            _transient_real(index, "SFFM modulation index"),
-            _transient_real(signal, "SFFM signal frequency"; minimum=0))
+        values = (_check_real(offset, "SFFM offset"), _check_real(amplitude, "SFFM amplitude"),
+            _check_real(carrier, "SFFM carrier frequency"; minimum=0),
+            _check_real(index, "SFFM modulation index"),
+            _check_real(signal, "SFFM signal frequency"; minimum=0))
         isfinite(values[2] * 2pi * (values[3] + abs(values[4]) * values[5])) ||
             throw(ArgumentError("SFFM rate overflowed"))
         new(values...)

@@ -97,7 +97,7 @@ block's explicit DC policy. Out-of-band, singular or nonfinite requests are
 `ArgumentError`s; the DC admittance must be real.
 """
 function block_admittance(b::LinearBlock, f::Real)
-    x = _hb_real(f, "linear block frequency"; minimum=0)
+    x = _check_real(f, "linear block frequency"; minimum=0, bool=true)
     Y = if iszero(x) && b.dc isa Matrix{Float64}
         ComplexF64.(b.dc)
     else

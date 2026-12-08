@@ -59,10 +59,10 @@ function NonlinearHBProblem(c::CompiledNonlinearCircuit,f0,harmonics;
         source_spectra=Dict(),samples=nothing,oversample=2,winding=0,linear_blocks=[])
     _nl_capability(c,:hb)
     winding == 0 || throw(ArgumentError("periodic phase HB supports librating states only; winding is unsupported"))
-    f = _transient_real(f0,"fundamental frequency";minimum=0,strict=true)
+    f = _check_real(f0,"fundamental frequency";minimum=0,strict=true)
     h = _hb_integer(harmonics,"harmonics")
     ns = if samples === nothing
-        factor = _transient_real(oversample,"HB oversample";minimum=1)
+        factor = _check_real(oversample,"HB oversample";minimum=1)
         _hb_fft_size(ceil(Int,factor*(2h+1)))
     else
         _hb_integer(samples,"collocation samples";minimum=max(1,4h+1))
@@ -259,8 +259,8 @@ function _hb_truncated_problem(p::NonlinearHBProblem, hs::Int)
 end
 
 function _hb_newton_options(atol, rtol, maxiter, max_backtracks, reference)
-    a = _transient_real(atol,"Newton atol";minimum=0)
-    r = _transient_real(rtol,"Newton rtol";minimum=0)
+    a = _check_real(atol,"Newton atol";minimum=0)
+    r = _check_real(rtol,"Newton rtol";minimum=0)
     tolerance = a+r*max(1.0,reference)
     tolerance>0 && isfinite(tolerance) || throw(ArgumentError("Newton tolerance must be finite and positive"))
     return (; tolerance, maxiter=_hb_integer(maxiter,"maxiter"),
@@ -344,7 +344,7 @@ function solve_hb(p::NonlinearHBProblem;initial=nothing,operating_point=nothing,
 end
 hb_jacobian(r::NonlinearHBResult) = copy(r.jacobian)
 function hb_waveform(r::NonlinearHBResult,times)
-    t = [_transient_real(v,"HB reconstruction time") for v in times]
+    t = [_check_real(v,"HB reconstruction time") for v in times]
     x = repeat(real.(r.state[:,1]),1,length(t))
     for k in 1:r.problem.harmonics
         x .+= 2real.(r.state[:,k+1]*transpose(exp.(2π*im*k*r.f0.*t)))

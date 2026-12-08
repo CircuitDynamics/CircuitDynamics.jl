@@ -1,4 +1,4 @@
-# Wave-3 latency / reduction measurements (TODO/15). Run:
+# Latency / reduction measurements. Run:
 #
 #     OPENBLAS_NUM_THREADS=1 julia --project=. benchmark/latency_mor.jl
 #

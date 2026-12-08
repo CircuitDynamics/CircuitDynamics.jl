@@ -1,13 +1,15 @@
 # Architecture
 
+```@meta
+Description = "How CircuitDynamics.jl compiles SPICE netlists and device equations into a sparse modified-nodal DAE shared by DC, AC, transient, and harmonic-balance solvers."
+```
+
 CircuitDynamics.jl separates three concerns: **authoring** (how a device or circuit
-is described), the **IR** (one compiled, solver-neutral circuit) and the
-**solvers**. Keeping them apart is what lets a device be written once and used in
-every analysis.
+is described), the **intermediate representation** (IR: one compiled,
+solver-neutral circuit) and the **solvers**. Keeping them apart lets a device be
+written once and used in every analysis.
 
 ![Pipeline from authoring through the IR to the solvers](assets/pipeline.svg)
-
-*Diagram generated from TikZ (`docs/diagrams/build.jl`).*
 
 ## Model definitions
 
@@ -78,21 +80,24 @@ stepping, source stepping and pseudo-transient continuation.
 operating point, threaded over frequency. AC amplitudes are peak values.
 
 **Transient** ([`solve_transient`](@ref)). Implicit stepping on the original
-``q`` (not a re-derived capacitance), with trapezoidal, backward Euler, BDF2 and
-TR-BDF2, adaptive local-truncation-error control, predictors, breakpoints from
-source edges, `.ic` consistency, and Jacobian reuse. Purely linear decks use exact
-fixed-step linear engines.
+``q`` (not a re-derived capacitance), with trapezoidal, backward Euler, BDF2,
+TR-BDF2 and variable-order BDF, adaptive local-truncation-error control,
+predictors, breakpoints from source edges, event location, `.ic` consistency
+and Jacobian reuse. Purely linear decks use exact fixed-step linear engines.
+See [Transient analysis](transient.md).
 
 **Harmonic balance** ([`solve_hb`](@ref)). Periodic steady state with the time
 derivative taken in the Fourier domain: the residual is the Fourier derivative of
 the evaluated ``q`` plus the evaluated ``f``. Single-tone
 ([`NonlinearHBProblem`](@ref)) and multi-tone ([`MultiToneHBProblem`](@ref)),
 solved with GMRES and a block preconditioner or sparse direct factorization, with
-continuation. Positive-frequency coefficients are half-peak.
+continuation. Positive-frequency coefficients are half-peak. See
+[Harmonic balance](harmonic-balance.md).
 
 **Noise and reduction.** Thermal, shot and flicker network noise with covariance
-propagation and noise figure; exact topology simplification and PRIMA/SPRIM
-reduction with passivity checks.
+propagation and noise figure ([Noise analysis](noise.md)); output-driven
+pruning, exact topology simplification and PRIMA/SPRIM reduction with
+passivity checks ([Model reduction](reduction.md)).
 
 ### Linear algebra and failure policy
 
@@ -114,6 +119,7 @@ factorization. Failures raise typed errors ([`CircuitSolveError`](@ref),
 | `src/rf` | RF linear blocks, vector fitting |
 | `models/` | device implementations and versioned catalogs |
 
-More depth: the repository's `docs/` folder contains the component-definition and
-lowering guide, the model-language design note, and solver, harmonic-balance and
-performance write-ups.
+[Speeding up simulations](optimization.md#From-input-to-solver:-the-pipeline-and-its-IR)
+follows the same pipeline in terms of the data each stage produces. The design
+records behind this architecture are kept in the repository under
+[`docs/design/`](https://github.com/itstorque/CircuitDynamics.jl/tree/main/docs/design).

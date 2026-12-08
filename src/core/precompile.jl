@@ -2,7 +2,7 @@
 # tiny linear, diode and nonlinear-capacitor circuits, SPICE decks with
 # MOS/BJT/diode devices through `run_netlist`, multi-tone HB with a linear
 # block, PRIMA and `sweep`, so the first analysis in a fresh session runs from
-# cached native code. See docs/performance.md for the measured
+# cached native code. See docs/benchmarks/performance-record.md for the measured
 # precompile/`using`/first-solve latencies and app/README.md for a sysimage.
 
 const _PRECOMPILE_NETLIST = """

@@ -8,6 +8,12 @@ Circuit authors do not write GPU kernels or repeat model equations.
 The main CircuitDynamics package and its dependencies are unchanged. KernelAbstractions
 belongs to this helper; Metal and CUDA are optional package extensions.
 
+For circuit authoring and the CPU solvers, see the
+[CircuitDynamics.jl circuit simulation documentation](https://www.itstorque.com/CircuitDynamics.jl/stable/)
+and the [GPU companion guide](https://www.itstorque.com/CircuitDynamics.jl/stable/companions/#CircuitDynamicsGPU.jl).
+The [development documentation](https://www.itstorque.com/CircuitDynamics.jl/dev/)
+tracks unreleased changes.
+
 ## Installation and use
 
 In your own Julia environment:

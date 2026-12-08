@@ -19,7 +19,7 @@ function _nl_static_sources(c,overrides,field)
     result = Dict{String,Float64}()
     for e in elements
         value = get(values,e.name,getfield(e,field))
-        result[e.name] = _transient_real(value,"DC source $(e.name)")
+        result[e.name] = _check_real(value,"DC source $(e.name)")
     end
     return result
 end
@@ -36,11 +36,11 @@ function _nl_guess(c,initial)
     initial isa NonlinearOperatingPoint && (initial = initial.state)
     if initial isa AbstractDict
         values = _transient_overrides(initial,c.unknown_names,"unknown")
-        return [_transient_real(get(values,name,0.0),"initial $name") for name in c.unknown_names]
+        return [_check_real(get(values,name,0.0),"initial $name") for name in c.unknown_names]
     end
     initial isa AbstractVector{<:Real} && length(initial)==length(c.unknown_names) ||
         throw(DimensionMismatch("initial guess must be a full real MNA vector or named unknown mapping"))
-    return [_transient_real(v,"initial guess") for v in initial]
+    return [_check_real(v,"initial guess") for v in initial]
 end
 function _nl_stationary_branch(c,x)
     for b in c.blocks

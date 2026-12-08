@@ -41,7 +41,7 @@ struct MovingBoundaryNanowire
                  :bath_temperature, :critical_current_density, :critical_current_correction,
                  :thermal_conductivity, :volumetric_heat_capacity, :interface_conductance,
                  :regularizer)
-        checked = map((v,n) -> _nw_number(v, string(n); positive=true), values, names)
+        checked = map((v,n) -> _check_real(v, string(n); minimum=0, strict=true, bool=true), values, names)
         checked[6] < checked[5] ||
             throw(ArgumentError("bath_temperature must be below critical_temperature"))
         candidate = new(checked...)
@@ -64,7 +64,7 @@ struct MovingBoundaryState
     function MovingBoundaryState(mode::Symbol=:superconducting, resistance::Real=0)
         mode in (:superconducting, :normal) ||
             throw(ArgumentError("moving-boundary mode must be :superconducting or :normal"))
-        new(mode, _nw_number(resistance, "moving-boundary resistance"))
+        new(mode, _check_real(resistance, "moving-boundary resistance"; bool=true))
     end
 end
 
@@ -95,10 +95,10 @@ after a numerical resistance update. Photon current belongs only to the
 synthetic switching condition, not to this growth rate or thermal deposition.
 """
 function moving_boundary_rate(m::MovingBoundaryNanowire, current::Real)
-    I = _nw_number(current, "current")
+    I = _check_real(current, "current"; bool=true)
     c = _mb_rate_constants(m)
     isfinite(c.psi*(I/c.isw)^2) || throw(ArgumentError("moving-boundary normalized current overflowed"))
-    return _nw_number(_mb_rate_law(c, I), "moving-boundary resistance rate")
+    return _check_real(_mb_rate_law(c, I), "moving-boundary resistance rate"; bool=true)
 end
 
 # Constants of the rate law and the law itself, generic in the current's number
@@ -113,6 +113,14 @@ end
     root = _dvalue(d) > 0 ? sqrt(d) : zero(d)   # sqrt(max(u-1, 0)) without a NaN derivative
     return c.prefactor*(u-2)/(root + c.delta)
 end
+# Mode conditions shared by the reference helpers below and the hotspot event
+# device guards (`event_guards!`): switching when positive in the
+# superconducting mode, retrapping when positive in the normal mode.
+@inline _mb_switch_guard(I, photon, isw, gain) = abs(I) - isw + gain*abs(photon)
+@inline _mb_retrap_guard(I, ihs) = ihs - abs(I)
+# Bound projection of a normal-domain resistance.
+_mb_project(R, rnormal) = clamp(R, 0.0, rnormal)
+
 function _moving_boundary_check(m, state)
     s = moving_boundary_scales(m)
     0 <= state.resistance <= s.Rnormal ||
@@ -125,7 +133,7 @@ end
 function moving_boundary_derivative(m::MovingBoundaryNanowire,
                                     state::MovingBoundaryState, current::Real)
     _moving_boundary_check(m, state)
-    I = _nw_number(current, "current")
+    I = _check_real(current, "current"; bool=true)
     return state.mode == :superconducting ? 0.0 : moving_boundary_rate(m, I)
 end
 
@@ -142,12 +150,12 @@ function moving_boundary_transition(m::MovingBoundaryNanowire,
                                     state::MovingBoundaryState, current::Real;
                                     photon_current=0)
     s = _moving_boundary_check(m, state)
-    I, Iph = _nw_number(current, "current"), _nw_number(photon_current, "photon_current")
+    I, Iph = _check_real(current, "current"; bool=true), _check_real(photon_current, "photon_current"; bool=true)
     if state.mode == :superconducting
-        trigger = _nw_number(abs(I)-s.Isw+10abs(Iph), "moving-boundary switching trigger")
+        trigger = _check_real(_mb_switch_guard(I, Iph, s.Isw, 10), "moving-boundary switching trigger"; bool=true)
         trigger > 0 && return (; state=MovingBoundaryState(:normal,0),
                                 event=:switch, resistance_correction=0.0)
-    elseif abs(I) < s.Ihs
+    elseif _mb_retrap_guard(I, s.Ihs) > 0
         return (; state=MovingBoundaryState(), event=:retrap,
                   resistance_correction=-state.resistance)
     end
@@ -165,8 +173,7 @@ or current clamp or a thermal energy-balance model.
 """
 function moving_boundary_correct(m::MovingBoundaryNanowire, trial::MovingBoundaryState)
     s = moving_boundary_scales(m)
-    resistance = trial.mode == :superconducting ? 0.0 :
-                 clamp(trial.resistance, 0.0, s.Rnormal)
+    resistance = trial.mode == :superconducting ? 0.0 : _mb_project(trial.resistance, s.Rnormal)
     correction = resistance-trial.resistance
     return (; state=MovingBoundaryState(trial.mode,resistance),
               corrected=correction != 0, resistance_correction=correction)

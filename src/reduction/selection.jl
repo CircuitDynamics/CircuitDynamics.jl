@@ -450,7 +450,7 @@ function _selection_options(tolerance, bandwidth)
     if tolerance isa NamedTuple
         return ReductionOptions(; bandwidth, tolerance...)
     end
-    rtol = tolerance === nothing ? 1e-3 : _transient_real(tolerance, "reduction tolerance"; minimum=0, strict=true)
+    rtol = tolerance === nothing ? 1e-3 : _check_real(tolerance, "reduction tolerance"; minimum=0, strict=true)
     return ReductionOptions(; rtol, atol=1e-9, bandwidth, max_order=96, validation_points=16)
 end
 
@@ -524,12 +524,16 @@ Levels:
   reduction fails validation is kept exact and listed under `report.unreduced`.
 
 Unknown selected names raise `ArgumentError`. Nothing pruned means the input is
-returned unchanged (bitwise identical results).
+returned unchanged (bitwise identical results). `pin_nodes`/`pin_elements` are
+protected from simplification and PRIMA (e.g. nodes and storage elements named
+by initial conditions) without seeding the influence cone, so pins that cannot
+influence the selection are still pruned.
 """
 function optimize_for_selection(input, keep_nodes, keep_elements; level::Symbol=:exact,
                                 tolerance=nothing, bandwidth=nothing, condense::Bool=true,
                                 fill_budget::Real=0.5, max_degree::Integer=8,
-                                min_internal::Integer=_SELECTION_PRIMA_MIN_INTERNAL)
+                                min_internal::Integer=_SELECTION_PRIMA_MIN_INTERNAL,
+                                pin_nodes=String[], pin_elements=String[])
     level in (:none, :exact, :reduced) || throw(ArgumentError("optimize level must be :none, :exact or :reduced"))
     keep_nodes = String[_node_name(n) for n in keep_nodes]
     keep_elements = String[lowercase(string(e)) for e in keep_elements]
@@ -582,7 +586,8 @@ function optimize_for_selection(input, keep_nodes, keep_elements; level::Symbol=
     # Exact keep-set simplification (+ condensation of unobserved resistor-only nodes).
     simplification = nothing
     if base !== nothing
-        pins, names = _selection_pins(elements, instances, keep_nodes, keep_elements)
+        pins, names = _selection_pins(elements, instances, vcat(keep_nodes, pin_nodes),
+            vcat(keep_elements, pin_elements))
         simplified, map = simplify_netlist(base; keep=vcat(collect(pins), collect(names)),
             condense, max_degree, fill_budget, strict_keep=false)
         if map.report.simplified_elements != map.report.original_elements ||
@@ -593,7 +598,8 @@ function optimize_for_selection(input, keep_nodes, keep_elements; level::Symbol=
     # Optional PRIMA port blocks on unobserved linear subnetworks.
     blocks, unreduced, reduced_nodes = NamedTuple[], NamedTuple[], Set{String}()
     if level == :reduced && base !== nothing
-        pins, _ = _selection_pins(base.elements, instances, keep_nodes, keep_elements)
+        pins, _ = _selection_pins(base.elements, instances, vcat(keep_nodes, pin_nodes),
+            vcat(keep_elements, pin_elements))
         for port in base.ports
             push!(pins, port.positive, port.negative)
         end

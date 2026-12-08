@@ -56,7 +56,7 @@ end
     qgd += p.cgd*vgd
     qgb += p.cgb*vgb
     qbd, qbs = p.cbd*vbd, p.cbs*vbs
-    ibd, ibs = p.is*expm1(vbd/p.vt)+p.gmin*vbd, p.is*expm1(vbs/p.vt)+p.gmin*vbs
+    ibd, ibs = _shockley_current(p.is, p.vt, vbd)+p.gmin*vbd, _shockley_current(p.is, p.vt, vbs)+p.gmin*vbs
     ird = HD ? (y[1]-y[di])/p.rd : zero(ids)
     irs = HS ? (y[3]-y[si])/p.rs : zero(ids)
     z = zero(ids)+zero(qgs)+zero(qgd)+zero(qgb)+zero(qbd)+zero(ird)+zero(ibd)
@@ -114,22 +114,15 @@ Temperature and noise are not modelled. With
 `tox > 0` and zero overlap capacitances the gate charge Jacobian loses rank in
 cutoff; give overlap capacitances for transient analysis from such states.
 """
-function SpiceMOSFET(; polarity::Symbol=:nmos, vto=0.0, kp=2e-5, gamma=0.0, phi=0.6, lambda=0.0,
-                     rd=0.0, rs=0.0, cbd=0.0, cbs=0.0, cgso=0.0, cgdo=0.0, cgbo=0.0, tox=0.0,
-                     w=100e-6, l=100e-6, m=1.0, gmin=1e-12)
+function SpiceMOSFET(; polarity::Symbol=:nmos, kw...)
     polarity in (:nmos, :pmos) || throw(ArgumentError("MOSFET polarity must be :nmos or :pmos"))
-    nonneg(name, v) = _spice_check(name, v; minimum=0)
-    pos(name, v) = _spice_check(name, v; minimum=0, strict=true)
-    W, Lg, M = pos("w", w), pos("l", l), pos("m", m)
-    t = nonneg("tox", tox)
+    v = _declared_values(_SPICE_MOS_PARAMETERS, kw; generic=true)
+    W, Lg, M, t, ph = v.w, v.l, v.m, v.tox, v.phi
     pol = polarity == :nmos ? 1.0 : -1.0
-    ph = pos("phi", phi)
-    p = (; pol, vth0=pol*_spice_check("vto", vto), beta=pos("kp", kp)*W/Lg*M,
-        gamma=nonneg("gamma", gamma), phi=ph, sqphi=sqrt(ph), lambda=nonneg("lambda", lambda),
-        rd=nonneg("rd", rd)/M, rs=nonneg("rs", rs)/M, cbd=nonneg("cbd", cbd)*M,
-        cbs=nonneg("cbs", cbs)*M, cgs=nonneg("cgso", cgso)*W*M, cgd=nonneg("cgdo", cgdo)*W*M,
-        cgb=nonneg("cgbo", cgbo)*Lg*M, cox=t > 0 ? _EPS_OX/t*W*Lg*M : 0.0,
-        vt=_SPICE_VT, is=1e-14*M, vcrit=_spice_vcrit(_SPICE_VT, 1e-14*M), gmin=nonneg("gmin", gmin))
+    p = (; pol, vth0=pol*v.vto, beta=v.kp*W/Lg*M, gamma=v.gamma, phi=ph, sqphi=sqrt(ph),
+        lambda=v.lambda, rd=v.rd/M, rs=v.rs/M, cbd=v.cbd*M, cbs=v.cbs*M, cgs=v.cgso*W*M,
+        cgd=v.cgdo*W*M, cgb=v.cgbo*Lg*M, cox=t > 0 ? _EPS_OX/t*W*Lg*M : 0.0,
+        vt=_SPICE_VT, is=1e-14*M, vcrit=_spice_vcrit(_SPICE_VT, 1e-14*M), gmin=v.gmin)
     HD, HS = p.rd > 0, p.rs > 0
     k = _SpiceMOSKernel{HD,HS}()
     states = Tuple((name, :voltage) for (name, present) in (("d_int", HD), ("s_int", HS)) if present)
@@ -140,6 +133,27 @@ end
 _catalog_spice_nmos(p) = SpiceMOSFET(; polarity=:nmos, (Symbol(k) => v for (k, v) in p)...)
 _catalog_spice_pmos(p) = SpiceMOSFET(; polarity=:pmos, (Symbol(k) => v for (k, v) in p)...)
 
+# Declared parameters (units, defaults, bounds): read by the constructor and
+# the catalog declaration.
+const _SPICE_MOS_PARAMETERS = (
+    vto=(unit="volt", default=0.0),
+    kp=(unit="ampere_per_volt_squared", default=2.0e-5, lower=0, strict_lower=true),
+    gamma=(unit="sqrt_volt", default=0.0, lower=0),
+    phi=(unit="volt", default=0.6, lower=0, strict_lower=true),
+    lambda=(unit="per_volt", default=0.0, lower=0),
+    rd=(unit="ohm", default=0.0, lower=0),
+    rs=(unit="ohm", default=0.0, lower=0),
+    cbd=(unit="farad", default=0.0, lower=0),
+    cbs=(unit="farad", default=0.0, lower=0),
+    cgso=(unit="farad_per_meter", default=0.0, lower=0),
+    cgdo=(unit="farad_per_meter", default=0.0, lower=0),
+    cgbo=(unit="farad_per_meter", default=0.0, lower=0),
+    tox=(unit="meter", default=0.0, lower=0),
+    w=(unit="meter", default=0.0001, lower=0, strict_lower=true),
+    l=(unit="meter", default=0.0001, lower=0, strict_lower=true),
+    m=(unit="one", default=1.0, lower=0, strict_lower=true),
+    gmin=(unit="siemens", default=1.0e-12, lower=0))
+
 # Catalog declaration (generates the TOML catalog entry; see `write_model_catalog`).
 _declare_catalog!(_catalog_spice_nmos, :semiconductor, "spice_nmos";
     id="spice.nmos", version=1,
@@ -147,24 +161,8 @@ _declare_catalog!(_catalog_spice_nmos, :semiconductor, "spice_nmos";
     capabilities=["dc", "ac", "td", "hb"],
     validity="Level-1 square law; charge-conserving Meyer-type gate charges; bulk junction diodes with SPICE default IS and gmin; no temperature or noise",
     energy="passive", noise="unsupported",
-    parameters=[
-        (name="vto", unit="volt", default=0.0),
-        (name="kp", unit="ampere_per_volt_squared", default=2.0e-5, lower=0, strict_lower=true),
-        (name="gamma", unit="sqrt_volt", default=0.0, lower=0),
-        (name="phi", unit="volt", default=0.6, lower=0, strict_lower=true),
-        (name="lambda", unit="per_volt", default=0.0, lower=0),
-        (name="rd", unit="ohm", default=0.0, lower=0),
-        (name="rs", unit="ohm", default=0.0, lower=0),
-        (name="cbd", unit="farad", default=0.0, lower=0),
-        (name="cbs", unit="farad", default=0.0, lower=0),
-        (name="cgso", unit="farad_per_meter", default=0.0, lower=0),
-        (name="cgdo", unit="farad_per_meter", default=0.0, lower=0),
-        (name="cgbo", unit="farad_per_meter", default=0.0, lower=0),
-        (name="tox", unit="meter", default=0.0, lower=0),
-        (name="w", unit="meter", default=0.0001, lower=0, strict_lower=true),
-        (name="l", unit="meter", default=0.0001, lower=0, strict_lower=true),
-        (name="m", unit="one", default=1.0, lower=0, strict_lower=true),
-        (name="gmin", unit="siemens", default=1.0e-12, lower=0)],
+    parameters=_parameter_table(_SPICE_MOS_PARAMETERS),
+
     terminals=["d", "g", "s", "b"])
 
 _declare_catalog!(_catalog_spice_pmos, :semiconductor, "spice_pmos";
@@ -173,22 +171,6 @@ _declare_catalog!(_catalog_spice_pmos, :semiconductor, "spice_pmos";
     capabilities=["dc", "ac", "td", "hb"],
     validity="Level-1 square law; charge-conserving Meyer-type gate charges; bulk junction diodes with SPICE default IS and gmin; no temperature or noise",
     energy="passive", noise="unsupported",
-    parameters=[
-        (name="vto", unit="volt", default=0.0),
-        (name="kp", unit="ampere_per_volt_squared", default=2.0e-5, lower=0, strict_lower=true),
-        (name="gamma", unit="sqrt_volt", default=0.0, lower=0),
-        (name="phi", unit="volt", default=0.6, lower=0, strict_lower=true),
-        (name="lambda", unit="per_volt", default=0.0, lower=0),
-        (name="rd", unit="ohm", default=0.0, lower=0),
-        (name="rs", unit="ohm", default=0.0, lower=0),
-        (name="cbd", unit="farad", default=0.0, lower=0),
-        (name="cbs", unit="farad", default=0.0, lower=0),
-        (name="cgso", unit="farad_per_meter", default=0.0, lower=0),
-        (name="cgdo", unit="farad_per_meter", default=0.0, lower=0),
-        (name="cgbo", unit="farad_per_meter", default=0.0, lower=0),
-        (name="tox", unit="meter", default=0.0, lower=0),
-        (name="w", unit="meter", default=0.0001, lower=0, strict_lower=true),
-        (name="l", unit="meter", default=0.0001, lower=0, strict_lower=true),
-        (name="m", unit="one", default=1.0, lower=0, strict_lower=true),
-        (name="gmin", unit="siemens", default=1.0e-12, lower=0)],
+    parameters=_parameter_table(_SPICE_MOS_PARAMETERS),
+
     terminals=["d", "g", "s", "b"])

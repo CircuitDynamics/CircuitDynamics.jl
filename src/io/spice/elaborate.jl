@@ -47,6 +47,9 @@ mutable struct _SpiceContext
     maxelements::Int
     source_overrides::Dict{String,Float64}
     used_overrides::Set{String}
+    # Per-subcircuit element names and whether the body declares local
+    # .model/.func cards (computed once, not per instance).
+    bodies::Dict{String,Tuple{Set{String},Bool}}
 end
 
 const _SPICE_WAVEFORM_KEYWORDS = ("PULSE", "SIN", "SINE", "EXP", "PWL", "SFFM")
@@ -124,7 +127,7 @@ function spice_circuit(deck::SpiceDeck; parameters=Dict(), sources=Dict(),
     timing = _spice_timing(deck, scope)
     overrides = Dict{String,Float64}(lowercase(string(k)) => Float64(v) for (k, v) in sources)
     ctx = _SpiceContext(deck, NetlistElement{Float64}[], SpiceDevice[], Dict{String,Float64}(), Set{String}(),
-        timing, maxdepth, maxelements, overrides, Set{String}())
+        timing, maxdepth, maxelements, overrides, Set{String}(), Dict{String,Tuple{Set{String},Bool}}())
     element_cards = [c for c in deck.cards if !startswith(_spice_directive(c.tokens), ".")]
     models = Dict{String,Tuple{SpiceCard,_SpiceScope}}(name => (card, scope) for (name, card) in deck.models)
     local_names = Set(lowercase(c.tokens[1]) for c in element_cards)
@@ -246,6 +249,20 @@ function _spice_instance!(ctx, card, scope, path, node, stack, models)
     length(header) >= 2 || throw(ArgumentError("X instance requires nodes and a subcircuit name"))
     model = lowercase(header[end])
     sub = get(ctx.deck.subcircuits, model, nothing)
+    if sub === nothing && occursin('.', model)
+        # `X<name> nodes… <registered.id> [name=value …]`: a registered catalog
+        # or `@device` model, resolved against the registry by `spice_compile`.
+        label = lowercase(t[1])
+        name = isempty(path) ? label : "$(label[1]):$path/$label"
+        parameters = Dict{String,Float64}()
+        for (key, text) in _spice_assignments(t[split_at:end]; context="X instance parameters")
+            haskey(parameters, key) && throw(ArgumentError("duplicate parameter '$key'"))
+            parameters[key] = _spice_parameter_value(text, scope)
+        end
+        _spice_add_device!(ctx, SpiceDevice(name, _spice_instance_name(name), model, model,
+            [node(x) for x in header[1:end-1]], parameters, "", :none))
+        return nothing
+    end
     sub === nothing && throw(ArgumentError("unknown subcircuit '$(header[end])'"))
     length(header) - 1 == length(sub.pins) ||
         throw(ArgumentError("subcircuit '$model' has $(length(sub.pins)) pins, instance $(t[1]) connects $(length(header)-1)"))
@@ -264,8 +281,12 @@ function _spice_instance!(ctx, card, scope, path, node, stack, models)
     label = lowercase(t[1])
     instance_path = isempty(path) ? label : "$path/$label"
     pinmap = Dict(pin => node(actual) for (pin, actual) in zip(sub.pins, header[1:end-1]))
-    names = Set(lowercase(c.tokens[1]) for c in sub.body if !startswith(_spice_directive(c.tokens), "."))
-    _spice_expand!(ctx, sub.body, inner, instance_path, pinmap, copy(models), names, vcat(stack, [model]))
+    names, local_models = get!(ctx.bodies, model) do
+        (Set(lowercase(c.tokens[1]) for c in sub.body if !startswith(_spice_directive(c.tokens), ".")),
+         any(c -> _spice_directive(c.tokens) in (".model", ".func"), sub.body))
+    end
+    _spice_expand!(ctx, sub.body, inner, instance_path, pinmap, local_models ? copy(models) : models,
+        names, vcat(stack, [model]))
     return nothing
 end
 

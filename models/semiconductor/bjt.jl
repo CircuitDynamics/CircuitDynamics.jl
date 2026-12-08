@@ -13,10 +13,10 @@ struct _SpiceBJTKernel{HC,HB,HE} end
 
 @inline function _bjt_currents(vbe, vbc, p)
     vt = p.vt
-    cbe = p.is*expm1(vbe/(p.nf*vt))
-    cbc = p.is*expm1(vbc/(p.nr*vt))
-    cben = p.ise > 0 ? p.ise*expm1(vbe/(p.ne*vt)) : zero(cbe)
-    cbcn = p.isc > 0 ? p.isc*expm1(vbc/(p.nc*vt)) : zero(cbc)
+    cbe = _shockley_current(p.is, p.nf*vt, vbe)
+    cbc = _shockley_current(p.is, p.nr*vt, vbc)
+    cben = p.ise > 0 ? _shockley_current(p.ise, p.ne*vt, vbe) : zero(cbe)
+    cbcn = p.isc > 0 ? _shockley_current(p.isc, p.nc*vt, vbc) : zero(cbc)
     q1 = 1/(1-p.ivaf*vbc-p.ivar*vbe)
     q2 = p.iikf*cbe+p.iikr*cbc
     qb = q1*(1+sqrt(1+4q2))/2
@@ -75,25 +75,17 @@ parallel conductances). Series `rb/re/rc` (constant, divided by `area`) add inte
 steps limit `vbe`, `vbc` with SPICE `pnjlim`. No substrate junction, no
 quasi-saturation, temperature or noise; the substrate terminal is inert.
 """
-function SpiceBJT(; polarity::Symbol=:npn, is=1e-16, bf=100.0, br=1.0, nf=1.0, nr=1.0,
-                  vaf=0.0, var=0.0, ikf=0.0, ikr=0.0, ise=0.0, ne=1.5, isc=0.0, nc=2.0,
-                  rb=0.0, re=0.0, rc=0.0, cje=0.0, vje=0.75, mje=0.33, cjc=0.0, vjc=0.75,
-                  mjc=0.33, tf=0.0, tr=0.0, area=1.0, gmin=1e-12)
+function SpiceBJT(; polarity::Symbol=:npn, kw...)
     polarity in (:npn, :pnp) || throw(ArgumentError("BJT polarity must be :npn or :pnp"))
-    ar = _spice_check("area", area; minimum=0, strict=true)
-    pos(name, v) = _spice_check(name, v; minimum=0, strict=true)
-    nonneg(name, v) = _spice_check(name, v; minimum=0)
-    csat = pos("is", is)*ar
-    p = (; pol=polarity == :npn ? 1.0 : -1.0, vt=_SPICE_VT, is=csat, bf=pos("bf", bf),
-        br=pos("br", br), nf=pos("nf", nf), nr=pos("nr", nr),
-        ivaf=_spice_inverse(nonneg("vaf", vaf)), ivar=_spice_inverse(nonneg("var", var)),
-        iikf=_spice_inverse(nonneg("ikf", ikf)*ar), iikr=_spice_inverse(nonneg("ikr", ikr)*ar),
-        ise=nonneg("ise", ise)*ar, ne=pos("ne", ne), isc=nonneg("isc", isc)*ar, nc=pos("nc", nc),
-        rb=nonneg("rb", rb)/ar, re=nonneg("re", re)/ar, rc=nonneg("rc", rc)/ar,
-        cje=nonneg("cje", cje)*ar, vje=pos("vje", vje), mje=_spice_check("mje", mje; minimum=0, upper=1),
-        cjc=nonneg("cjc", cjc)*ar, vjc=pos("vjc", vjc), mjc=_spice_check("mjc", mjc; minimum=0, upper=1),
-        tf=nonneg("tf", tf), tr=nonneg("tr", tr), vcrit=_spice_vcrit(_SPICE_VT, csat),
-        gmin=nonneg("gmin", gmin))
+    v = _declared_values(_SPICE_BJT_PARAMETERS, kw; generic=true)
+    ar = v.area
+    csat = v.is*ar
+    p = (; pol=polarity == :npn ? 1.0 : -1.0, vt=_SPICE_VT, is=csat, bf=v.bf, br=v.br, nf=v.nf,
+        nr=v.nr, ivaf=_spice_inverse(v.vaf), ivar=_spice_inverse(v.var),
+        iikf=_spice_inverse(v.ikf*ar), iikr=_spice_inverse(v.ikr*ar), ise=v.ise*ar, ne=v.ne,
+        isc=v.isc*ar, nc=v.nc, rb=v.rb/ar, re=v.re/ar, rc=v.rc/ar, cje=v.cje*ar, vje=v.vje,
+        mje=v.mje, cjc=v.cjc*ar, vjc=v.vjc, mjc=v.mjc, tf=v.tf, tr=v.tr,
+        vcrit=_spice_vcrit(_SPICE_VT, csat), gmin=v.gmin)
     HC, HB, HE = p.rc > 0, p.rb > 0, p.re > 0
     k = _SpiceBJTKernel{HC,HB,HE}()
     states = Tuple((name, :voltage) for (name, present) in
@@ -106,6 +98,36 @@ end
 _catalog_spice_npn(p) = SpiceBJT(; polarity=:npn, (Symbol(k) => v for (k, v) in p)...)
 _catalog_spice_pnp(p) = SpiceBJT(; polarity=:pnp, (Symbol(k) => v for (k, v) in p)...)
 
+# Declared parameters (units, defaults, bounds): read by the constructor and
+# the catalog declaration.
+const _SPICE_BJT_PARAMETERS = (
+    is=(unit="ampere", default=1.0e-16, lower=0, strict_lower=true),
+    bf=(unit="one", default=100.0, lower=0, strict_lower=true),
+    br=(unit="one", default=1.0, lower=0, strict_lower=true),
+    nf=(unit="one", default=1.0, lower=0, strict_lower=true),
+    nr=(unit="one", default=1.0, lower=0, strict_lower=true),
+    vaf=(unit="volt", default=0.0, lower=0),
+    var=(unit="volt", default=0.0, lower=0),
+    ikf=(unit="ampere", default=0.0, lower=0),
+    ikr=(unit="ampere", default=0.0, lower=0),
+    ise=(unit="ampere", default=0.0, lower=0),
+    ne=(unit="one", default=1.5, lower=0, strict_lower=true),
+    isc=(unit="ampere", default=0.0, lower=0),
+    nc=(unit="one", default=2.0, lower=0, strict_lower=true),
+    rb=(unit="ohm", default=0.0, lower=0),
+    re=(unit="ohm", default=0.0, lower=0),
+    rc=(unit="ohm", default=0.0, lower=0),
+    cje=(unit="farad", default=0.0, lower=0),
+    vje=(unit="volt", default=0.75, lower=0, strict_lower=true),
+    mje=(unit="one", default=0.33, lower=0, upper=1, strict_upper=true),
+    cjc=(unit="farad", default=0.0, lower=0),
+    vjc=(unit="volt", default=0.75, lower=0, strict_lower=true),
+    mjc=(unit="one", default=0.33, lower=0, upper=1, strict_upper=true),
+    tf=(unit="second", default=0.0, lower=0),
+    tr=(unit="second", default=0.0, lower=0),
+    area=(unit="one", default=1.0, lower=0, strict_lower=true),
+    gmin=(unit="siemens", default=1.0e-12, lower=0))
+
 # Catalog declaration (generates the TOML catalog entry; see `write_model_catalog`).
 _declare_catalog!(_catalog_spice_npn, :semiconductor, "spice_npn";
     id="spice.npn", version=1,
@@ -113,33 +135,8 @@ _declare_catalog!(_catalog_spice_npn, :semiconductor, "spice_npn";
     capabilities=["dc", "ac", "td", "hb"],
     validity="Gummel-Poon DC/charge subset at 27 C; gmin across b-e and b-c; no substrate junction, quasi-saturation, temperature or noise",
     energy="passive", noise="unsupported",
-    parameters=[
-        (name="is", unit="ampere", default=1.0e-16, lower=0, strict_lower=true),
-        (name="bf", unit="one", default=100.0, lower=0, strict_lower=true),
-        (name="br", unit="one", default=1.0, lower=0, strict_lower=true),
-        (name="nf", unit="one", default=1.0, lower=0, strict_lower=true),
-        (name="nr", unit="one", default=1.0, lower=0, strict_lower=true),
-        (name="vaf", unit="volt", default=0.0, lower=0),
-        (name="var", unit="volt", default=0.0, lower=0),
-        (name="ikf", unit="ampere", default=0.0, lower=0),
-        (name="ikr", unit="ampere", default=0.0, lower=0),
-        (name="ise", unit="ampere", default=0.0, lower=0),
-        (name="ne", unit="one", default=1.5, lower=0, strict_lower=true),
-        (name="isc", unit="ampere", default=0.0, lower=0),
-        (name="nc", unit="one", default=2.0, lower=0, strict_lower=true),
-        (name="rb", unit="ohm", default=0.0, lower=0),
-        (name="re", unit="ohm", default=0.0, lower=0),
-        (name="rc", unit="ohm", default=0.0, lower=0),
-        (name="cje", unit="farad", default=0.0, lower=0),
-        (name="vje", unit="volt", default=0.75, lower=0, strict_lower=true),
-        (name="mje", unit="one", default=0.33, lower=0, upper=1, strict_upper=true),
-        (name="cjc", unit="farad", default=0.0, lower=0),
-        (name="vjc", unit="volt", default=0.75, lower=0, strict_lower=true),
-        (name="mjc", unit="one", default=0.33, lower=0, upper=1, strict_upper=true),
-        (name="tf", unit="second", default=0.0, lower=0),
-        (name="tr", unit="second", default=0.0, lower=0),
-        (name="area", unit="one", default=1.0, lower=0, strict_lower=true),
-        (name="gmin", unit="siemens", default=1.0e-12, lower=0)],
+    parameters=_parameter_table(_SPICE_BJT_PARAMETERS),
+
     terminals=["c", "b", "e", "s"],
     required_terminals=3)
 
@@ -149,32 +146,7 @@ _declare_catalog!(_catalog_spice_pnp, :semiconductor, "spice_pnp";
     capabilities=["dc", "ac", "td", "hb"],
     validity="Gummel-Poon DC/charge subset at 27 C; gmin across b-e and b-c; no substrate junction, quasi-saturation, temperature or noise",
     energy="passive", noise="unsupported",
-    parameters=[
-        (name="is", unit="ampere", default=1.0e-16, lower=0, strict_lower=true),
-        (name="bf", unit="one", default=100.0, lower=0, strict_lower=true),
-        (name="br", unit="one", default=1.0, lower=0, strict_lower=true),
-        (name="nf", unit="one", default=1.0, lower=0, strict_lower=true),
-        (name="nr", unit="one", default=1.0, lower=0, strict_lower=true),
-        (name="vaf", unit="volt", default=0.0, lower=0),
-        (name="var", unit="volt", default=0.0, lower=0),
-        (name="ikf", unit="ampere", default=0.0, lower=0),
-        (name="ikr", unit="ampere", default=0.0, lower=0),
-        (name="ise", unit="ampere", default=0.0, lower=0),
-        (name="ne", unit="one", default=1.5, lower=0, strict_lower=true),
-        (name="isc", unit="ampere", default=0.0, lower=0),
-        (name="nc", unit="one", default=2.0, lower=0, strict_lower=true),
-        (name="rb", unit="ohm", default=0.0, lower=0),
-        (name="re", unit="ohm", default=0.0, lower=0),
-        (name="rc", unit="ohm", default=0.0, lower=0),
-        (name="cje", unit="farad", default=0.0, lower=0),
-        (name="vje", unit="volt", default=0.75, lower=0, strict_lower=true),
-        (name="mje", unit="one", default=0.33, lower=0, upper=1, strict_upper=true),
-        (name="cjc", unit="farad", default=0.0, lower=0),
-        (name="vjc", unit="volt", default=0.75, lower=0, strict_lower=true),
-        (name="mjc", unit="one", default=0.33, lower=0, upper=1, strict_upper=true),
-        (name="tf", unit="second", default=0.0, lower=0),
-        (name="tr", unit="second", default=0.0, lower=0),
-        (name="area", unit="one", default=1.0, lower=0, strict_lower=true),
-        (name="gmin", unit="siemens", default=1.0e-12, lower=0)],
+    parameters=_parameter_table(_SPICE_BJT_PARAMETERS),
+
     terminals=["c", "b", "e", "s"],
     required_terminals=3)

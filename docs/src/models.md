@@ -1,7 +1,18 @@
 # Defining models
 
-There are four ways to put a circuit into CircuitDynamics.jl. All of them end in
-the same compiled IR (see [Architecture](architecture.md)).
+```@meta
+Description = "Define Julia circuit models with SPICE decks, netlists, the model catalog, and custom device equations for shared DC, AC, transient, and harmonic-balance analysis."
+```
+
+A circuit enters CircuitDynamics.jl in one of four ways, all of which end in
+the same compiled representation (see [Architecture](architecture.md)):
+
+| Input | Use for | Guide |
+|---|---|---|
+| SPICE decks | existing LTspice/ngspice netlists with `.model` devices and analysis directives | [SPICE decks](spice.md) |
+| Julia netlists and meta-components | circuits built or generated in Julia, reusable hierarchy | [Julia netlists](netlists.md) |
+| `@device` and current–charge laws | new device equations with internal states | [Devices](devices.md), [constitutive-model tutorial](examples/constitutive-model.md) |
+| The model catalog | versioned RLC, RF, nonlinear and SPICE models with SI-unit parameters | [Model catalog](catalog.md) |
 
 ## SPICE decks
 
@@ -25,15 +36,15 @@ CL out 0 10f
 .meas tran tphl TRIG V(in) VAL=0.9 RISE=1 TARG V(out) VAL=0.9 FALL=1
 .end""")
 
-(vout_op = run["op"]["V(out)"], tphl = measurement(run, "tphl"))
+(vout_op = only(run["op"]["V(out)"]), tphl = measurement(run, "tphl"))
 ```
 
 Supported cards: R/L/C/V/I, E/G/F/H/K, `X` subcircuits with parameters, D/Q/M/J/S/W/B
 devices, `.param`, `.func`, `.include`, `.lib`, `.model`, `.op/.dc/.ac/.tran`, `.ic`,
 `.nodeset`, `.options`, `.step`, `.meas`, `.save`, PULSE/SIN/EXP/PWL/SFFM sources,
-and LTspice `.raw` files ([`read_raw`](@ref), [`write_raw`](@ref)). SPICE
-coverage limits (27 °C only, MOSFET level 1, no `.noise`/`.tf`) are listed in the
-repository README.
+and LTspice `.raw` files ([`read_raw`](@ref), [`write_raw`](@ref)). The
+[SPICE decks](spice.md#Limitations) page lists the coverage limits (nominal
+temperature only, MOSFET level 1, no `.noise` or `.tf`).
 
 ## Julia netlists and hierarchy
 
@@ -52,15 +63,14 @@ ac = solve_ac(rc, Frequency(1, 100, 11; unit=:MHz))
 round.(20log10.(abs.(node_voltage(ac, "out"))); digits=2)
 ```
 
-A meta-component or subcircuit says *"connect these supported elements this way"*;
-it does not add constitutive equations and does not by itself make a new device
-law.
+A meta-component or subcircuit connects supported elements; it does not add
+constitutive equations. New device laws are written with `@device` (below).
 
 ## `@device`: constitutive equations with internal states
 
-`@device` authors an N-terminal device by its branch laws. `Q(...)` declares stored
-charge/flux and `I(...)` declares current. Derivatives come from ForwardDiff, so
-you do not write Jacobians.
+`@device` defines an N-terminal device by its branch laws. `Q(...)` declares
+stored charge or flux and `I(...)` declares current. Jacobians are computed by
+automatic differentiation (ForwardDiff).
 
 ```@example models
 @device LeakyIntegrator(in, out; tau=1e-6, g=1e-3) energy=:external begin
@@ -84,7 +94,8 @@ current/charge laws ([`CurrentChargeLaw`](@ref), [`compile_current_charge`](@ref
 and the polynomial syntax [`@poly`](@ref) expand to the same constructor.
 [`TerminalDevice`](@ref) is the underlying type for built-ins such as
 [`SpiceDiode`](@ref), [`SpiceBJT`](@ref), [`SpiceMOSFET`](@ref) and
-[`SpiceJFET`](@ref).
+[`SpiceJFET`](@ref). [Devices](devices.md) describes the device interface,
+Newton limiting, linear folding and the SPICE models in detail.
 
 ## The versioned model catalog
 
@@ -103,4 +114,5 @@ model_ids(registry)[1:min(end, 8)]
 
 Catalog instance names begin with `x`. Instances plus a topology form a
 [`ModelAssembly`](@ref), which [`compile_models`](@ref) (linear/catalog) or
-[`compile_nonlinear`](@ref) lowers to the IR.
+[`compile_nonlinear`](@ref) lowers to the IR. [Model catalog](catalog.md) lists
+every shipped model.

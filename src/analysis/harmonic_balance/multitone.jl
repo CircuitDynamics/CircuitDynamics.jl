@@ -80,7 +80,7 @@ function MultiToneHBProblem(c::CompiledNonlinearCircuit, tones::AbstractVector,
     _nl_capability(c, :hb)
     k = length(tones)
     k >= 1 || throw(ArgumentError("multi-tone HB needs at least one tone"))
-    f = [_transient_real(v, "tone frequency"; minimum=0, strict=true) for v in tones]
+    f = [_check_real(v, "tone frequency"; minimum=0, strict=true) for v in tones]
     allunique(f) || throw(ArgumentError("multi-tone HB tones must be distinct"))
     for b in c.blocks
         _branch_multitone_check(b.instance.implementation)
@@ -102,7 +102,7 @@ function MultiToneHBProblem(c::CompiledNonlinearCircuit, tones::AbstractVector,
     end
     mixing = sort!(collect(keys(retained)); by=m -> (retained[m], m))
     dims = if samples === nothing
-        factor = _transient_real(oversample, "HB oversample"; minimum=1)
+        factor = _check_real(oversample, "HB oversample"; minimum=1)
         [_hb_fft_size(ceil(Int, factor * (2h + 1))) for h in orders]
     else
         length(samples) == k || throw(DimensionMismatch("samples needs one grid size per tone"))
@@ -235,7 +235,7 @@ end
 
 """Reconstruct all MNA unknowns at `times` (rows: unknowns, columns: times)."""
 function hb_waveform(r::MultiToneHBResult, times)
-    t = [_transient_real(v, "HB reconstruction time") for v in times]
+    t = [_check_real(v, "HB reconstruction time") for v in times]
     x = repeat(real.(r.state[:, 1]), 1, length(t))
     for (j, f) in enumerate(r.problem.frequency)
         j == 1 && continue

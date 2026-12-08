@@ -19,7 +19,7 @@ end
 # (`method=:gear`, orders 1–5) integrates with `reltol`, `abstol` and `vntol`
 # scaled by `_NW_TOL_SCALE` (calibrated so every existing accuracy and
 # energy-balance test holds; at the default and tight tolerances it is
-# faster than the former integrator, see docs/nanowires.md).
+# faster than the former integrator, see the Superconducting nanowires page of the manual).
 const _NW_TOL_SCALE = 5e-6
 # Absolute current tolerance: tighter values reach the round-off of the
 # thermal rows during sub-picosecond pulses.
@@ -31,14 +31,14 @@ function _nw_simulate(d, times, photons, gate_pulses; initial=nothing,
     t = Float64.(collect(times))
     length(t) >= 2 && all(isfinite, t) && first(t) >= 0 && all(>(0), diff(t)) ||
         throw(ArgumentError("times must contain at least two finite, increasing, nonnegative samples"))
-    rtol = _nw_number(rtol, "rtol"; positive=true)
+    rtol = _check_real(rtol, "rtol"; minimum=0, strict=true, bool=true)
     rtol < 1 || throw(ArgumentError("rtol must be below one"))
-    ai = _nw_number(atol_current, "atol_current"; positive=true)
-    at = _nw_number(atol_temperature, "atol_temperature"; positive=true)
-    lo = _nw_number(minstep, "minstep"; nonnegative=true)
+    ai = _check_real(atol_current, "atol_current"; minimum=0, strict=true, bool=true)
+    at = _check_real(atol_temperature, "atol_temperature"; minimum=0, strict=true, bool=true)
+    lo = _check_real(minstep, "minstep"; minimum=0, bool=true)
     maxsteps isa Integer && maxsteps > 0 ||
         throw(ArgumentError("maxsteps must be a positive integer"))
-    cap = maxstep === nothing ? (last(t)-first(t))/50 : _nw_number(maxstep, "maxstep"; positive=true)
+    cap = maxstep === nothing ? (last(t)-first(t))/50 : _check_real(maxstep, "maxstep"; minimum=0, strict=true, bool=true)
     lo <= cap || throw(ArgumentError("minstep must not exceed maxstep"))
     for pulses in photons
         all(p -> p isa EnergyPulse, pulses) || throw(ArgumentError("photons must contain EnergyPulse objects"))
@@ -137,13 +137,13 @@ integrals) in a netlist with the bias source, load and thermal capacitance,
 integrated by the adaptive TD engine (`solve_transient`, variable-order BDF
 `method=:gear`, orders 1–5) with local-error tolerances `reltol =
 max(5e-6*rtol, 1e-12)`, `1e-4*atol_current`, `5e-6*atol_temperature`
-(`trtol = 1`; the tolerances keep the accuracy they had with the former
-fourth-order RK4 integrator; temperatures as rises above the bath), `maxstep`
+(`trtol = 1`; calibrated against tight fourth-order reference solutions;
+temperatures as rises above the bath), `maxstep`
 (default span/50), `minstep` (`0`: engine default), `maxsteps`. Photon
 energy is deposited exactly (the thermal storage includes the deposited
 energy), also for pulses shorter than a step. The work integrals are
 device states, integrated with the same formula. Failures raise
-`NanowireIntegrationError`. See `docs/transient-events.md`.
+`NanowireIntegrationError`. See [Superconducting nanowires](https://www.itstorque.com/CircuitDynamics.jl/stable/nanowires/).
 """
 function simulate_snspd(d::SNSPD, times; photons=EnergyPulse[], kwargs...)
     return _nw_simulate(d, times, (collect(photons),), CurrentPulse[]; kwargs...)

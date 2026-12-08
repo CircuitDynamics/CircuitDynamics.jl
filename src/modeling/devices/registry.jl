@@ -1,30 +1,5 @@
 export register_device!, device_instance, device_currents, behavioral_instance
 
-function _check_terminal_definition(definition::ModelDefinition)
-    isempty(definition.terminals) &&
-        throw(ArgumentError("N-terminal device definitions must declare terminals"))
-    defaults = Dict(p.name => p.default for p in definition.parameters)
-    implementation = definition.factory(defaults)
-    implementation isa TerminalDevice ||
-        throw(ArgumentError("device factories must return a TerminalDevice"))
-    length(implementation.terminals) == length(definition.terminals) ||
-        throw(DimensionMismatch("definition terminals disagree with the device realization"))
-    implementation.energy == definition.energy ||
-        throw(ArgumentError("device energy metadata disagrees with the definition"))
-    definition.reducible && throw(ArgumentError("N-terminal devices are never reducible"))
-    :linear_hb in definition.capabilities && throw(ArgumentError("nonlinear devices cannot promise linear_hb"))
-    return implementation
-end
-
-"""Register a validated N-terminal device definition (factory returns a `TerminalDevice`)."""
-function _register_terminal_definition!(registry::ModelRegistry, definition::ModelDefinition)
-    key = (definition.id, definition.version)
-    haskey(registry.definitions, key) && throw(ArgumentError("duplicate model ID/version $key"))
-    _check_terminal_definition(definition)
-    registry.definitions[key] = _model_definition_snapshot(definition)
-    return registry
-end
-
 """
     register_device!(registry, template::DeviceTemplate; id, version=1,
                      capabilities=[:dc, :ac, :td, :hb], description, validity,
@@ -66,7 +41,7 @@ function register_device!(registry::ModelRegistry, template::DeviceTemplate; id,
     factory = p -> template(; (names[k] => v for (k, v) in p)...)
     definition = ModelDefinition(id, version, factory; description, parameters=params,
         capabilities, validity, energy, terminals=template.terminals, required_terminals)
-    return _register_terminal_definition!(registry, definition)
+    return register_model!(registry, definition)
 end
 
 function register_device!(registry::ModelRegistry, factory::Function; id, terminals,
@@ -76,7 +51,7 @@ function register_device!(registry::ModelRegistry, factory::Function; id, termin
                           required_terminals=nothing)
     definition = ModelDefinition(id, version, factory; description, parameters,
         capabilities, validity, energy, terminals, required_terminals)
-    return _register_terminal_definition!(registry, definition)
+    return register_model!(registry, definition)
 end
 
 """
@@ -102,8 +77,8 @@ function device_instance(device::TerminalDevice, name; terminals=_device_default
     definition = ModelDefinition(id, 1, _ -> device; description="Concrete device $(device.name)",
         capabilities, validity="Concrete device realization supplied by the caller",
         energy=device.energy, terminals=collect(device.terminals))
-    _check_terminal_definition(definition)
-    return _instantiate_terminal(definition, label, Dict{String,Float64}(), terminals, reservoir, nothing)
+    _check_model_definition(definition)
+    return _instantiate(nothing, definition, label, Dict{String,Float64}(), nothing, terminals, reservoir, nothing)
 end
 
 """
@@ -195,7 +170,7 @@ parameter of every SPICE junction device whose model card does not set it
 (only for ids registered in `registry`, so fallback models are untouched).
 """
 function _spice_device_gmin!(devices, gmin, registry)
-    g = _transient_real(gmin, "gmin"; minimum=0)
+    g = _check_real(gmin, "gmin"; minimum=0)
     for d in devices
         d.id in _SPICE_GMIN_IDS || continue
         registry isa ModelRegistry && any(k -> first(k) == d.id, keys(registry.definitions)) || continue

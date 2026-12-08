@@ -34,18 +34,23 @@ Kinetic flux law with separate geometric and kinetic inductances:
 Ldiff=Lgeo+Lkin*(1+(i/Istar)^2), flux=(Lgeo+Lkin)*i+Lkin*i^3/(3Istar²).
 Energy is (Lgeo+Lkin)*i²/2+Lkin*i⁴/(4Istar²), so dE/di=i*Ldiff.
 """
-function KineticInductor(; geometric_inductance=1e-9, kinetic_inductance=1e-9,
-                         current_scale=1e-3)
-    lg = _transient_real(geometric_inductance,"geometric inductance";minimum=0)
-    lk = _transient_real(kinetic_inductance,"kinetic inductance";minimum=0)
+function KineticInductor(; kw...)
+    v = _declared_values(_KINETIC_INDUCTOR_PARAMETERS, kw)
+    lg, lk, star = v.geometric_inductance, v.kinetic_inductance, v.current_scale
     lg+lk>0 && isfinite(lg+lk) || throw(ArgumentError("total inductance must be positive and finite"))
-    star = _transient_real(current_scale,"current scale";minimum=0,strict=true)
     kernel = _KineticInductorKernel(lg,lk,star)
     return BranchConstitutive([_nl_v(),_nl_i()],[_nl_v()],[_nl_flux()],[2],kernel;
         energy_kernel=y->(lg+lk)*y[2]^2/2+lk*y[2]^2*(y[2]/star)^2/4,energy=:lossless)
 end
 _catalog_kinetic_inductor(p) = KineticInductor(geometric_inductance=p["geometric_inductance"],
     kinetic_inductance=p["kinetic_inductance"],current_scale=p["current_scale"])
+
+# Declared parameters (units, defaults, bounds): read by the constructor and
+# the catalog declaration.
+const _KINETIC_INDUCTOR_PARAMETERS = (
+    geometric_inductance=(unit="henry", default=1.0e-9, lower=0),
+    kinetic_inductance=(unit="henry", default=1.0e-9, lower=0),
+    current_scale=(unit="ampere", default=0.001, lower=0, strict_lower=true))
 
 # Catalog declaration (generates the TOML catalog entry; see `write_model_catalog`).
 _declare_catalog!(_catalog_kinetic_inductor, :main, "kinetic_inductor";
@@ -54,9 +59,7 @@ _declare_catalog!(_catalog_kinetic_inductor, :main, "kinetic_inductor";
     capabilities=["dc", "ac", "td", "hb"],
     validity="Smooth cubic flux approximation, finite coordinates; not a distributed KTWPA or a heating model.",
     energy="lossless", noise="unsupported",
-    parameters=[
-        (name="geometric_inductance", unit="henry", default=1.0e-9, lower=0),
-        (name="kinetic_inductance", unit="henry", default=1.0e-9, lower=0),
-        (name="current_scale", unit="ampere", default=0.001, lower=0, strict_lower=true)],
+    parameters=_parameter_table(_KINETIC_INDUCTOR_PARAMETERS),
+
     ports=[
         (name="branch", positive="p", negative="n")])

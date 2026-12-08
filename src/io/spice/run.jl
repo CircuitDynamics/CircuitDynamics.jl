@@ -3,41 +3,7 @@
 
 export NetlistRun, AnalysisResult, run_netlist, measurement
 
-"""
-Saved vectors whose values are computed on first access. `pending` maps a key to
-a zero-argument function; the result is cached in `values`. Behaves as an
-`AbstractDict`, so `keys`, `haskey` and `length` never trigger computation;
-iterating the pairs computes every pending vector.
-"""
-struct _LazyVectors{T} <: AbstractDict{String,Vector{T}}
-    values::Dict{String,Vector{T}}
-    pending::Dict{String,Function}
-end
-_LazyVectors{T}() where {T} = _LazyVectors{T}(Dict{String,Vector{T}}(), Dict{String,Function}())
-
-Base.length(d::_LazyVectors) = length(d.values) + length(d.pending)
-Base.haskey(d::_LazyVectors, key::AbstractString) = haskey(d.values, key) || haskey(d.pending, key)
-Base.keys(d::_LazyVectors) = Iterators.flatten((keys(d.values), keys(d.pending)))
-function Base.getindex(d::_LazyVectors{T}, key::AbstractString) where {T}
-    haskey(d.values, key) && return d.values[key]
-    compute = pop!(d.pending, key)   # KeyError for unknown keys
-    return d.values[key] = convert(Vector{T}, compute())
-end
-Base.get(d::_LazyVectors, key::AbstractString, default) = haskey(d, key) ? d[key] : default
-function Base.setindex!(d::_LazyVectors, value, key::AbstractString)
-    delete!(d.pending, key)
-    d.values[key] = value
-end
-function Base.delete!(d::_LazyVectors, key::AbstractString)
-    delete!(d.values, key); delete!(d.pending, key)
-    return d
-end
-function Base.iterate(d::_LazyVectors, state...)
-    for key in collect(keys(d.pending))
-        d[key]
-    end
-    return iterate(d.values, state...)
-end
+# `_LazyVectors` (lazily computed result vectors): src/core/lazy_vectors.jl.
 
 """
 One analysis of a `NetlistRun`: `kind` is `:op`, `:dc`, `:ac` or `:tran`; `scale`
@@ -170,7 +136,7 @@ function _spice_options_cards(deck, scope)
                     m = get(_SPICE_METHODS, lowercase(text), nothing)
                     m === nothing && throw(ArgumentError("unsupported integration method '$text'"))
                     method = m
-                    # [wave3/td-engine] SPICE gear defaults to maxord = 2 (ngspice).
+                    # SPICE gear defaults to maxord = 2 (ngspice).
                     m === :gear && (tran[:maxorder] = get(tran, :maxorder, 2))
                 elseif key in _SPICE_IGNORED_OPTIONS
                     continue
@@ -189,7 +155,7 @@ function _spice_options_cards(deck, scope)
                         dc[:maxiter] = round(Int, value)
                     elseif key == "itl4"
                         tran[:maxiter] = round(Int, value)
-                    elseif key == "maxord"   # [wave3/td-engine] variable-order gear
+                    elseif key == "maxord"   # variable-order gear
                         tran[:maxorder] = round(Int, value)
                     elseif key == "maxstep"
                         maxstep = value
@@ -297,8 +263,8 @@ function _spice_device_currents(compiled, sc)
     return result
 end
 
-function _spice_vector_set(compiled, sc, state::AbstractMatrix{T}, currents::Dict) where {T}
-    lazy = any(v -> v isa Function, values(currents))
+function _spice_vector_set(compiled, sc, state::AbstractMatrix{T}, currents::Dict; lazy::Bool=false) where {T}
+    lazy = lazy || any(v -> v isa Function, values(currents))
     names, vectors = String[], lazy ? _LazyVectors{T}() : Dict{String,Vector{T}}()
     for (k, node) in enumerate(compiled.nodes)
         push!(names, _spice_display(node))
@@ -323,7 +289,7 @@ function _spice_vector_set(compiled, sc, state::AbstractMatrix{T}, currents::Dic
     return names, vectors
 end
 
-# Terminal currents of N-terminal devices (TODO/17 E4): `I(D1)` for two-terminal
+# Terminal currents of N-terminal devices: `I(D1)` for two-terminal
 # devices, switches and B sources (current into the first terminal), `I<terminal>(Q1)` (e.g. `Ic`, `Ib`,
 # `Ie`; `Id`, `Ig`, `Is` for FETs) otherwise, flowing from the node into the
 # device. Transient results carry them (`<instance>.<terminal>`); operating
@@ -339,6 +305,14 @@ function _spice_terminal_currents!(names, vectors::AbstractDict{String,Vector{T}
         terminals = b.instance.implementation.terminals
         values = if all(t -> haskey(currents, "$(b.instance.name).$t"), terminals)
             [currents["$(b.instance.name).$t"] for t in terminals]
+        elseif vectors isa _LazyVectors
+            # Static terminal currents from the states, computed when read
+            # (one pass per device shared by its terminals).
+            cache = Ref{Any}(nothing)
+            instance = b.instance.name
+            device_columns = () -> (cache[] === nothing && (cache[] = [device_currents(compiled, instance,
+                view(state, :, k)) for k in axes(state, 2)]); cache[])
+            Function[() -> [col[j] for col in device_columns()] for j in eachindex(terminals)]
         else
             columns = [device_currents(compiled, b.instance.name, view(state, :, k)) for k in axes(state, 2)]
             [[col[j] for col in columns] for j in eachindex(terminals)]
@@ -600,7 +574,9 @@ function _spice_initial(setup, uic)
     node_voltage(node) = node == "0" ? 0.0 : value_of("v:$node", get(sc.ic, node, 0.0))
     if c isa LinearCircuit
         initial = Dict{String,Float64}()
+        present = Set(e.name for e in c.netlist.elements)
         for e in elements
+            e.name in present || continue
             if e.kind == :C
                 initial[e.name] = get(sc.element_ic, e.name, node_voltage(e.positive) - node_voltage(e.negative))
             elseif e.kind == :L
@@ -676,8 +652,12 @@ function _spice_tran(setup, card, name)
     method = pop!(overrides, :method, something(setup.options.method, :trapezoidal))
     maxstep = pop!(overrides, :maxstep, something(setup.options.maxstep, a.tmax, Some(nothing)))
     initial = pop!(overrides, :initial, _spice_initial(setup, a.uic))
+    # A restricting `.save` (no `.meas`): the engines keep only the saved
+    # outputs (currents of saved elements/devices; projection screening).
+    save = _spice_td_save(setup)
+    selection = save === nothing ? (;) : (; save)
     result = if _spice_nonlinear(setup)
-        keywords = merge(Dict{Symbol,Any}(setup.options.tran), overrides)
+        keywords = merge(Dict{Symbol,Any}(pairs(selection)), Dict{Symbol,Any}(setup.options.tran), overrides)
         # SPICE-like step floor: picosecond junction modes must not hit the solver's
         # default minstep (1e-9 * maxstep) on millisecond decks.
         haskey(keywords, :minstep) || (keywords[:minstep] = 1e-14 * a.tstop)
@@ -691,13 +671,119 @@ function _spice_tran(setup, card, name)
         isempty(extra) || throw(ArgumentError(
             "the linear engine is not tolerance controlled ($(join(extra, ", ")) have no effect); " *
             "refine tstep/tmax or use engine=:nonlinear"))
-        solve_transient(c, times; method, maxstep, initial, overrides...)
+        solve_transient(c, times; method, maxstep, initial, selection..., overrides...)
     end
     keep = findall(t -> t >= a.tstart * (1 - 1e-12), result.time)
     X = result.state[:, keep]
-    currents = Dict(k => v[keep] for (k, v) in result.currents)
-    names, vectors = _spice_vector_set(c, setup.circuit, X, currents)
+    # Lazy: a current (and the rates it needs) is computed only when its vector
+    # is read (`.save`, `.meas`, result access; all of them without `.save`).
+    currents = Dict{String,Any}(k => (() -> result.currents[k][keep]) for k in keys(result.currents))
+    names, vectors = _spice_vector_set(c, setup.circuit, X, currents; lazy=true)
     return AnalysisResult{Float64}(name, :tran, "time", result.time[keep], names, vectors, result, setup.step)
+end
+
+# Engine selection (`save` selectors with device instance names) behind the
+# vectors a restricting `.save`/`save` keeps; `nothing` (everything) without
+# one, with `all`, with `.meas` (which may read any vector) or for a vector
+# that cannot be resolved.
+function _spice_td_save(setup)
+    saved = setup.overrides.saved
+    (isempty(saved) || "all" in saved || !isempty(_spice_measures(setup.deck))) && return nothing
+    c = setup.compiled
+    nodes = Set(lowercase.(c.nodes))
+    elements = Set(lowercase(e.name) for e in c.netlist.elements)
+    devices = Dict(lowercase(d.name) => d.instance for d in setup.circuit.devices)
+    selectors = Any[]
+    for v in saved
+        v in (":nodes", ":currents", ":derivatives", ":energy") && (push!(selectors, Symbol(v[2:end])); continue)
+        m = match(r"^([a-z]+)\((.*)\)$", v)
+        m === nothing && return nothing
+        args = split(m[2], ',')
+        if m[1] == "v"
+            all(n -> n == "0" || n in nodes, args) || return nothing
+            push!(selectors, "V(" * join(args, ",") * ")")
+        elseif startswith(m[1], "i") && length(args) == 1 && args[1] in elements
+            push!(selectors, "I(" * args[1] * ")")
+        elseif startswith(m[1], "i") && length(args) == 1 && haskey(devices, args[1])
+            push!(selectors, "I(" * devices[args[1]] * ")")
+        else
+            return nothing
+        end
+    end
+    return selectors
+end
+
+# `OutputSelection` of `.save`-style keys (entries that do not parse, e.g.
+# `.save` tokens without a vector, are skipped as `.save` skips them).
+function _spice_output_selection(saved)
+    "all" in saved && return OutputSelection(:all)
+    items = Any[]
+    for v in saved
+        if startswith(v, ":")
+            push!(items, Symbol(v[2:end]))
+        else
+            try
+                OutputSelection([v])
+                push!(items, v)
+            catch err
+                err isa ArgumentError || rethrow()
+            end
+        end
+    end
+    return OutputSelection(items)
+end
+
+# Selection for `optimize`: the saved vectors plus those referenced by `.meas`,
+# mapped to circuit names (SPICE device names → model instances); selectors that
+# match nothing are ignored, as for `.save`.
+function _spice_optimize_selection(saved, deck, sc, compiled)
+    "all" in saved && return OutputSelection(:all)
+    keys = copy(saved)
+    for card in deck.cards
+        _spice_directive(card.tokens) in (".meas", ".measure") || continue
+        for m in eachmatch(r"\b([vi][a-z]*)\s*\(([^()]*)\)"i, join(card.tokens, " "))
+            push!(keys, lowercase(m[1]) * "(" * lowercase(replace(m[2], r"\s+" => "")) * ")")
+        end
+    end
+    nodes = Set(compiled.nodes)
+    elements = Set(e.name for e in compiled.netlist.elements)
+    devices = Dict(lowercase(d.name) => lowercase(d.instance) for d in sc.devices)
+    instances = compiled isa CompiledNonlinearCircuit ?
+        Set(lowercase(b.instance.name) for b in vcat(compiled.devices, compiled.blocks)) : Set{String}()
+    items = Any[]
+    for key in keys
+        if startswith(key, ":")
+            push!(items, Symbol(key[2:end]))
+            continue
+        end
+        m = match(r"^([a-z]+)\((.*)\)$", key)
+        m === nothing && continue
+        kind, args = m[1], split(m[2], ',')
+        if kind == "v"
+            all(a -> a == "0" || a in nodes, args) || continue
+            push!(items, "V(" * join(args, ",") * ")")
+        elseif startswith(kind, "i") && length(args) == 1
+            name = String(args[1])
+            name in elements || name in instances || (name = get(devices, name, name))
+            name in elements || name in instances || continue
+            push!(items, "I($name)")
+        end
+    end
+    return OutputSelection(items)
+end
+
+# `.save`-style vector keys of an `OutputSelection` (classes as `:nodes`, ...).
+function _spice_saved(s)
+    s.all && return ["all"]
+    saved = String[]
+    for (p, n) in s.voltages
+        push!(saved, n == "0" ? "v($p)" : "v($p,$n)")
+    end
+    for (prefix, name) in s.currents
+        push!(saved, "$prefix($name)")
+    end
+    append!(saved, string.(":", s.classes))
+    return saved
 end
 
 const _SPICE_ANALYSES = Dict(".op" => :op, ".dc" => :dc, ".ac" => :ac, ".tran" => :tran)
@@ -741,6 +827,9 @@ end
 
 function _spice_apply_save(r::AnalysisResult{T}, saved) where {T}
     (isempty(saved) || "all" in saved) && return r
+    # Output classes of an `OutputSelection`.
+    ":nodes" in saved && (saved = vcat(saved, sort!([k for k in keys(r.vectors) if startswith(k, "v(")])))
+    ":currents" in saved && (saved = vcat(saved, sort!([k for k in keys(r.vectors) if startswith(k, "i")])))
     names, vectors = String[], Dict{String,Vector{T}}()
     for key in saved
         haskey(r.vectors, key) || continue
@@ -772,9 +861,31 @@ for repeats); see `NetlistRun` and `AnalysisResult`.
 Named/vector `xtol_abs`, `signal_magnitudes` and `tolerance_fraction` in `dc`
 or `tran`, and `residual_abstol` in `tran`, select the nonlinear engine when
 `engine=:auto`, including for otherwise linear decks.
+`save` ([`OutputSelection`](@ref): `:all` = the deck's `.save`, or LTspice's
+save-everything without one; or a vector of selectors `"V(n)"`, `"V(a,b)"`,
+`"I(R1)"`, `"Ic(Q1)"`, and `:nodes`, `:currents`, ...) replaces the deck's
+`.save`; as with `.save`, selectors that match no vector are ignored. The
+selection is passed to the TD engines (unless the deck has `.meas`), which
+then keep only the selected currents.
+
+`optimize` (`:none` default, `:exact`, `:reduced`) optimizes each compiled
+circuit for the saved vectors and the vectors referenced by `.meas`
+([`optimize_for_selection`](@ref), [Output selection](https://www.itstorque.com/CircuitDynamics.jl/stable/reduction/#Output-selection)): `:exact`
+removes what cannot influence them and simplifies exactly; `:reduced` also
+replaces unobserved linear subnetworks by PRIMA blocks validated to
+`tolerance` (relative, default 1e-3, or a `ReductionOptions`) over `bandwidth`
+Hz (required). Saved vectors keep their names; vectors of removed quantities
+are absent (as for unsaved ones). Without a selection (`save=:all` and no
+`.save`) nothing is optimized.
 """
 function run_netlist(source::Union{AbstractString,SpiceDeck}; parameters=Dict(), registry=nothing,
-                     engine::Symbol=:auto, dc=NamedTuple(), tran=NamedTuple())
+                     engine::Symbol=:auto, dc=NamedTuple(), tran=NamedTuple(), save=:all,
+                     optimize::Symbol=:none, tolerance=nothing, bandwidth=nothing)
+    optimize in _OUTPUT_OPTIMIZE_LEVELS ||
+        throw(ArgumentError("optimize must be one of $(join(string.(":", _OUTPUT_OPTIMIZE_LEVELS), ", "))"))
+    optimize === :reduced && !(tolerance isa ReductionOptions) && bandwidth === nothing &&
+        throw(ArgumentError("optimize=:reduced needs a validation band: pass bandwidth=<Hz> (and tolerance=<rtol>) " *
+            "or tolerance=ReductionOptions(rtol=..., bandwidth=...)"))
     deck = source isa SpiceDeck ? source : _spice_deck(source)
     _spice_check_directives(deck)
     base_scope = _spice_global_scope(deck, parameters)
@@ -782,7 +893,8 @@ function run_netlist(source::Union{AbstractString,SpiceDeck}; parameters=Dict(),
     analyses = [card for card in deck.cards if haskey(_SPICE_ANALYSES, _spice_directive(card.tokens))]
     isempty(analyses) && throw(ArgumentError("deck has no analysis directive (.op, .dc, .ac or .tran)"))
     measures = _spice_measures(deck)
-    saved = _spice_save(deck)
+    # Output selection: `save` (an `OutputSelection`) replaces the deck's `.save`.
+    saved = save === :all ? _spice_save(deck) : _spice_saved(OutputSelection(save))
     results = AnalysisResult[]
     steps = Dict{String,Float64}[]
     measurements = Dict{String,Vector{Any}}(m.name => Any[] for m in measures)
@@ -808,10 +920,17 @@ function run_netlist(source::Union{AbstractString,SpiceDeck}; parameters=Dict(),
         # SPICE devices whose model card does not set it (SPICE semantics).
         haskey(deck_options.dc, :gmin_min) && _spice_device_gmin!(sc.devices, deck_options.dc[:gmin_min], registry)
         compiled = spice_compile(sc; registry, engine)
+        # Output-driven optimization of the compiled circuit for the saved and
+        # measured vectors (`optimize_for_selection`); vector names are unchanged.
+        if optimize !== :none
+            selection = _spice_optimize_selection(saved, deck, sc, compiled)
+            compiled, _ = _output_optimize(compiled, selection, optimize; tolerance, bandwidth,
+                pin_nodes=collect(union(keys(sc.ic), keys(sc.nodeset))), pin_elements=collect(keys(sc.element_ic)))
+        end
         scope = _spice_global_scope(deck, merged)
         step = merge(Dict{String,Float64}(step_parameters), step_sources)
         setup = _SpiceSetup(deck, sc, compiled, scope, _spice_options_cards(deck, scope), registry, engine,
-            step, (; dc, tran))
+            step, (; dc, tran, saved))
         if first_circuit === nothing
             first_circuit, first_compiled = sc, compiled
         end

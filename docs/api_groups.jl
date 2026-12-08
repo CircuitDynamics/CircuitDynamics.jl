@@ -12,7 +12,7 @@ const API_REFERENCE_GROUPS = (
         :netlist_network,
     ),
     :models => (
-        :load_model_catalog, :load_nonlinear_catalog, :ModelRegistry, :ModelDefinition,
+        :load_model_catalog, :load_nonlinear_catalog, :write_model_catalog, :ModelRegistry, :ModelDefinition,
         :ModelParameter, :ModelPort, :SIValue, :model_ids, :register_model!,
         :instantiate_model, :ModelInstance, :ModelAssembly, :compile_models,
         :compile_nonlinear, :compile_dae, :CircuitDAE, :CompiledModelCircuit,

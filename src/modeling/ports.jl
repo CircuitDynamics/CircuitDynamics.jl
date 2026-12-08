@@ -12,7 +12,7 @@ struct ModelPort
                _node_name(_netlist_name(negative, "negative terminal"))
         p != n || throw(ArgumentError("port $label must have distinct oriented terminals"))
         ref = reference isa AbstractString ? lowercase(String(reference)) :
-            reference === nothing ? nothing : _transient_real(reference, "wave reference"; minimum=0, strict=true)
+            reference === nothing ? nothing : _check_real(reference, "wave reference"; minimum=0, strict=true)
         new(label, p, n, ref)
     end
 end

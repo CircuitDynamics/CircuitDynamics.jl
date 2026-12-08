@@ -131,8 +131,8 @@ function _newton_update_converged(step, x, xtol_abs, xtol_rel)
 end
 
 function _newton_validate(atol, rtol, reference, maxiter, max_backtracks, xtol_abs, xtol_rel, n)
-    a = _transient_real(atol, "Newton atol"; minimum=0)
-    r = _transient_real(rtol, "Newton rtol"; minimum=0)
+    a = _check_real(atol, "Newton atol"; minimum=0)
+    r = _check_real(rtol, "Newton rtol"; minimum=0)
     iterations = _hb_integer(maxiter, "maxiter")
     backs = _hb_integer(max_backtracks, "max_backtracks")
     tolerance = a + r * max(1.0, reference)
@@ -140,7 +140,7 @@ function _newton_validate(atol, rtol, reference, maxiter, max_backtracks, xtol_a
     if xtol_abs !== nothing
         length(xtol_abs) == n || throw(DimensionMismatch("xtol_abs must have one entry per unknown"))
         all(t -> isfinite(t) && t >= 0, xtol_abs) || throw(ArgumentError("xtol_abs must be finite and nonnegative"))
-        _transient_real(xtol_rel, "Newton xtol_rel"; minimum=0)
+        _check_real(xtol_rel, "Newton xtol_rel"; minimum=0)
     end
     return tolerance, iterations, backs
 end

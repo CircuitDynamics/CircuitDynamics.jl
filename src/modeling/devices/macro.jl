@@ -137,7 +137,7 @@ derived with ForwardDiff, so the body must be generic in the number type.
 (checked: construction fails unless the body is affine in the terminal
 voltages and states) or `linear=false` (never fold) may be given the same way;
 by default affine devices are folded into the constant circuit matrices
-automatically (see `TerminalDevice`). See `docs/devices.md`.
+automatically (see `TerminalDevice`). See [Devices](https://www.itstorque.com/CircuitDynamics.jl/stable/devices/).
 """
 macro device(call, args...)
     length(args) >= 1 || error("@device: missing body")

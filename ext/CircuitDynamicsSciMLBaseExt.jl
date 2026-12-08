@@ -12,15 +12,15 @@ function sciml_circuit(input, tspan; sources=Dict(), initial=nothing,
     circuit = CircuitDynamics._linear_snapshot(input)
     tspan isa Tuple || tspan isa AbstractVector || throw(ArgumentError("tspan must contain two times"))
     length(tspan) == 2 || throw(ArgumentError("tspan must contain two times"))
-    start, stop = (CircuitDynamics._transient_real(t, "tspan time"; minimum=0) for t in tspan)
+    start, stop = (CircuitDynamics._check_real(t, "tspan time"; minimum=0) for t in tspan)
     stop > start || throw(ArgumentError("tspan must be strictly increasing"))
-    atol = CircuitDynamics._transient_real(initial_atol, "initial_atol"; minimum=0)
-    rtol = CircuitDynamics._transient_real(initial_rtol, "initial_rtol"; minimum=0)
+    atol = CircuitDynamics._check_real(initial_atol, "initial_atol"; minimum=0)
+    rtol = CircuitDynamics._check_real(initial_rtol, "initial_rtol"; minimum=0)
     elements = filter(e -> e.kind in (:V, :I), circuit.netlist.elements)
     any(e -> e.waveform !== nothing, elements) && throw(ArgumentError(
         "SciML linear backend supports constant sources only; PULSE waveforms are unsupported"))
     overrides = CircuitDynamics._transient_overrides(sources, [e.name for e in elements], "source")
-    values = Dict{String,Float64}(e.name => CircuitDynamics._transient_real(get(overrides, e.name, e.dc),
+    values = Dict{String,Float64}(e.name => CircuitDynamics._check_real(get(overrides, e.name, e.dc),
         "constant source $(e.name) (callables and callbacks are unsupported)") for e in elements)
     m = size(circuit.K, 1)
     rhs = zeros(m)
@@ -164,9 +164,9 @@ function sciml_nonlinear_circuit(c::CircuitDynamics.CompiledNonlinearCircuit, ts
     CircuitDynamics._nl_capability(c, :td)
     tspan isa Tuple || tspan isa AbstractVector || throw(ArgumentError("tspan must contain two times"))
     length(tspan) == 2 || throw(ArgumentError("tspan must contain two times"))
-    start, stop = (CircuitDynamics._transient_real(t, "tspan time"; minimum=0) for t in tspan)
+    start, stop = (CircuitDynamics._check_real(t, "tspan time"; minimum=0) for t in tspan)
     stop > start || throw(ArgumentError("tspan must be strictly increasing"))
-    atol = CircuitDynamics._transient_real(initial_atol, "initial_atol"; minimum=0)
+    atol = CircuitDynamics._check_real(initial_atol, "initial_atol"; minimum=0)
     n = length(c.unknown_names)
     D, A = c.differential, c.algebraic
     r = size(D, 1)

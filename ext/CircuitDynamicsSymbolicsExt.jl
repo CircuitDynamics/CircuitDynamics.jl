@@ -182,7 +182,7 @@ end
 function parameter_values(response, overrides)
     model = response.descriptor
     normalized = CircuitDynamics._transient_overrides(overrides, response.parameter_names, "parameter")
-    values = Dict(name => CircuitDynamics._transient_real(get(normalized, name, model.defaults[name]),
+    values = Dict(name => CircuitDynamics._check_real(get(normalized, name, model.defaults[name]),
         "parameter $name"; minimum=0, strict=true) for name in response.parameter_names)
     substitutions = Dict(model.parameters[name] => value for (name, value) in values)
     numeric(expression) = Float64(Symbolics.unwrap_const(Symbolics.unwrap(

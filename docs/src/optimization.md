@@ -1,31 +1,31 @@
 # Speeding up simulations
 
-This page explains what CircuitDynamics.jl does with a circuit between the
-input and the solver, which of those steps are always on, and which ones you can
-choose — from picking an integrator and tolerances to exact structural
+```@meta
+Description = "Speed up Julia circuit simulations with solver selection, tolerances, topology simplification, model-order reduction, and threads while checking numerical accuracy."
+```
+
+This guide describes what CircuitDynamics.jl does with a circuit between the
+input and the solver, which of those steps are always on, and which ones are
+user choices: the integrator and its tolerances, exact structural
 simplification, approximate model-order reduction and parallel execution. It
-also covers floating-point accuracy, because most "make it faster" knobs are
-really "make it less accurate" knobs, and you should know which is which.
+also covers floating-point accuracy, because most settings that make a
+simulation faster also make it less accurate.
 
-Measured numbers quoted here come from the committed benchmark write-ups:
-[Performance](performance.md), and in the repository `docs/performance.md`
-(scaling, nonlinear TD, sweeps, cold start), `docs/ltspice-parity.md`
-(matched-accuracy comparison with LTspice), `docs/transient-events.md`
-(integration methods), `docs/reduced-td.md` and `docs/network-reduction.md`
-(reduction and partitioned solves). They are single-machine results (Apple M1
-Max, Julia 1.11, one BLAS thread, often on a shared host); use them for
-orders of magnitude, then [measure your own circuit](#How-to-measure).
+Measured figures quoted here come from the committed benchmarks summarized on
+[Performance](performance.md) and [Comparison with LTspice](benchmarks.md),
+where the hardware, software and measurement method are stated. Treat them as
+orders of magnitude and [measure the circuit at hand](#How-to-measure).
 
-The optimizations form a ladder. Each level up costs more of your attention,
-and from level 4 on the answer is an approximation that you must validate:
+The optimizations form a ladder. Each level requires more care from the user,
+and from level 4 on the result is an approximation that must be validated:
 
 | Level | What | Exact? | You do |
 |---|---|---|---|
 | 0 | Sparse fixed-pattern assembly, symbolic reuse, typed device groups, folding of linear devices, zero-allocation evaluation, Jacobian reuse, O(N) AC on ladders | yes (to round-off) | nothing |
 | 1 | Engine, integration method and tolerances | discretization error, controlled by tolerances | choose settings |
-| 2 | Outputs: how many time points, which vectors | yes | ask for less |
-| 3 | Exact structural simplification (shorts, series/parallel, resistive condensation) | yes (to round-off) | opt in, keep the nodes you need |
-| 4 | Model-order reduction (PRIMA, reduced TD, LC sections, nonlinear subcircuit MOR, vector fitting) | no: sampled-band or training-domain error | validate |
+| 2 | Outputs: how many time points, which vectors (`save=`) | yes | ask for less |
+| 3 | Exact structural optimization: influence-cone pruning for the saved outputs (`optimize=:exact`), shorts, series/parallel, resistive condensation | yes (to round-off) | opt in, keep the needed nodes |
+| 4 | Model-order reduction (PRIMA incl. `optimize=:reduced`, reduced TD, LC sections, nonlinear subcircuit MOR, vector fitting) | no: sampled-band or training-domain error | validate |
 | 5 | Execution: partitioned solves, device bypass, threads, precompilation, sysimage, GPU helper | yes, except bypass (tolerance) and Float32 | configure the runtime |
 
 The snippets on this page are executed when the documentation is built (and by
@@ -85,8 +85,8 @@ transient behaviour.
 
 **Elaboration** resolves names, parameters and hierarchy and checks the circuit;
 it produces ordinary data, not generated code. Changing a parameter or a wire
-means elaborating and compiling again (cheap: milliseconds for small decks, see
-"Fixed setup" in `docs/ltspice-parity.md`).
+means elaborating and compiling again (1–3 ms for small decks; see
+[Comparison with LTspice](benchmarks.md)).
 
 **The compiled DAE** ([`CircuitDAE`](@ref), the same type as
 [`CompiledNonlinearCircuit`](@ref)) is the IR every engine consumes. Unknowns
@@ -126,7 +126,7 @@ on these two objects.
 
 ## Level 0: always on
 
-Nothing to configure; it helps to know what is there so you do not fight it.
+These optimizations need no configuration; knowing them helps to avoid working against them.
 
 **Sparsity and one pattern.** Assembly is sparse from the start and the
 Jacobian pattern (the union of `E`, `K`, every device footprint and the
@@ -134,8 +134,9 @@ diagonal) is fixed at compile time. Newton iterations, time steps, homotopy
 stages and frequency points only change values: one symbolic factorization
 serves the whole run (`cache.symbolic_factorizations` stays at 1). Linear
 analyses scale about linearly with circuit size (fitted exponents 1.0–1.3 for
-ladders, meshes and resonator chains up to 10⁵ unknowns in
-`docs/performance.md`; 2-D meshes in AC grow faster because of LU fill-in).
+ladders, meshes and resonator chains up to 10⁵ unknowns; see
+[Performance](performance.md). 2-D meshes in AC grow faster because of LU
+fill-in).
 
 **Typed device groups and inlined kernels.** Devices of one concrete type
 (all NMOS with the same parasitic flags, all diodes with series resistance,
@@ -177,7 +178,7 @@ A device is *not* folded when: its kernel compares or converts a
 state-dependent value (`if v > 0`, `Float64(v)`, `abs(v)`) — even if the result
 happens to be linear on one branch; an output has a constant offset (a built-in
 source); it declares a limiter (`limit(...)`) or reads the simulation time; or
-you pass `linear=false`. Pass `linear=true` to make construction fail with the
+it is constructed with `linear=false`. Pass `linear=true` to make construction fail with the
 reason if folding is impossible. Netlist primitives (R, L, C, controlled
 sources, K) are stamped directly, and linear state-space blocks
 ([`LinearStateSpaceBlock`](@ref), including PRIMA blocks and vector-fitted
@@ -219,15 +220,15 @@ For a `LinearCircuit` built from Julia, `solve_transient(lin, times)` is the
 fixed-step engine and `solve_transient(lin, times; engine=:unified)` runs the
 same circuit on the adaptive engine with the same result type.
 
-Which wins depends on the circuit. On large linear interconnect the fixed-step
-engine is the fast one (factor once, back-substitute per step); on the RLC
-ladders in `docs/ltspice-parity.md` the adaptive engine at equal `reltol` was
-7× less accurate than LTspice (dispersive ringing behind the edges), while the
-linear engine with `TMAX = TSTEP/2` matched LTspice's accuracy; it was faster
-than LTspice from about 10³ unknowns on RC ladders and meshes and from 3·10⁴
-unknowns on the RLC ladder. The adaptive engine pays a per-output-point
-cost (a consistent-rate solve) that grows with fill-in: it is not usable on 2-D
-meshes beyond a few thousand nodes, where the linear engine is unaffected.
+Which engine is faster depends on the circuit. On large linear interconnect
+the fixed-step engine factors once and back-substitutes per step; with
+`TMAX = TSTEP/2` it matched LTspice's default accuracy on RC and RLC ladders
+and 2-D meshes and was faster from 10² unknowns. On the RLC ladders the
+adaptive engine at equal `reltol` was 7× less accurate than LTspice
+(dispersive ringing behind the edges), so the linear engine is the better
+choice there. The adaptive engine reuses its rate-system factorization while
+the matrix is unchanged, so it also handles 2-D meshes (a 60×60 mesh in
+0.6 s), but the linear engine remains faster on purely linear circuits.
 
 ### Integration methods
 
@@ -241,11 +242,12 @@ meshes beyond a few thousand nodes, where the linear engine is unaffected.
 | `:trbdf2` | 2, L-stable | stiff circuits at moderate tolerances; switching converters | — |
 | `:gear` (`:bdf`) | 1–`maxorder` (default 5), variable order | **tight tolerances** on non-oscillatory or well-damped circuits | loose tolerances on high-Q circuits (BDF damps them; the order is capped at 2 for detected oscillations) |
 
-Measured in `docs/transient-events.md`: on a two-time-constant RC at
-`reltol=1e-9`, gear took 146 steps against trapezoidal's 1 745 (error 1e-8 vs
-1.1e-7); on a 202-unknown diode ladder at `reltol=1e-6`, gear 29 ms vs 54 ms;
-at the default `reltol=1e-3` trapezoidal was better (75 vs 119 steps). Variable
-order pays off when you need accuracy, not at default settings.
+On a two-time-constant RC at `reltol=1e-9`, `:gear` took 146 steps against
+the trapezoidal rule's 1745 (error 1e-8 against 1.1e-7); on a 202-unknown
+diode ladder at `reltol=1e-6` it took 312 steps against 1302 for the same
+accuracy. At the default `reltol=1e-3` the trapezoidal rule needed fewer steps
+(75 against 119). Variable order pays off when accuracy matters, not at
+default settings.
 
 ```@example opt
 times = range(0, 3e-9; length=301)
@@ -296,55 +298,88 @@ In decks, the same keywords go through `run_netlist(deck; tran=(; ...))` or
 ### Output points and dense output
 
 Outputs between accepted steps come from the method's interpolating
-polynomial. For differential unknowns that is as accurate as the steps; for
-**algebraic** nodes whose slope changes inside a step (a rectifier node when a
-diode turns on, a clipper output) it can be much less accurate.
-`docs/ltspice-parity.md` measured the diode bridge at 0.15 V error for every
-`reltol` from 1e-2 to 1e-5, and 8·10⁻⁵ V with `force_output_steps=true`, which
-makes a step land on every output time (more steps). If the waveform at the
-output points matters for such nodes, use `force_output_steps=true`;
-`save_steps=true` additionally returns every accepted step.
+polynomial. For differential unknowns that is as accurate as the steps. For
+**fast or algebraic** unknowns whose slope changes inside a step (a rectifier
+node when a diode turns on, a clipper output) the interpolant alone can miss
+the waveform, so the adaptive engine projects such outputs back onto their
+quasi-static values whenever the interpolant misses them by more than the
+step's local-error tolerance. Output errors therefore follow `reltol`: on the
+diode bridge of the [LTspice comparison](benchmarks.md) the error falls from
+0.156 V at `reltol=1e-2` to 0.0013 V at `reltol=1e-5`. `projection=:none`
+keeps the plain interpolant.
+
+`force_output_steps=true` makes a step land on every output time, so outputs
+are step points rather than interpolated values (more steps, no projection
+needed); `save_steps=true` additionally returns every accepted step:
 
 ```@example opt
 landed = solve_transient(c, times; force_output_steps=true)
 landed.accepted_steps
 ```
 
-The output grid is also a cost: on small device decks, per-output
-post-processing (device terminal currents, a consistent-rate solve) dominated a
-warm run, and the same decks ran on par with LTspice with 100× fewer output
-points (`docs/ltspice-parity.md`, "Output-grid sensitivity"). Ask for the time
-resolution you need, not more.
+The output grid is also a cost. Each output point costs about 1–2.5 µs of
+dense output, projection and recording, which dominates small device decks:
+with 100× fewer output points the small decks of the LTspice comparison ran
+in 0.6–2.2× LTspice's time instead of 3–10×. Request the time resolution that
+is needed, not more.
 
-### Summary of the parity lessons
+### Choosing settings for accuracy-matched runs
 
-From the matched-accuracy comparison in `docs/ltspice-parity.md`:
+When comparing with another simulator, or when a result must meet a stated
+accuracy, choose settings by measured error rather than by matching tolerance
+values: the same `reltol` does not mean the same accuracy in two simulators.
+The [Comparison with LTspice](benchmarks.md) used the following procedure,
+which also works for other references:
 
-- Large linear interconnect: the linear engine with `TMAX = TSTEP/2` (or
-  `/4`) matched LTspice's default accuracy; it won from ~10³ unknowns on RC
-  ladders and meshes (2-D mesh of 10⁴ nodes: 10.7×) and from 3·10⁴ on the RLC
-  ladder (on par below).
-- Large oscillators and logic (≥ ~50 stages): trapezoidal at `reltol=3e-4`
-  with `force_output_steps` matched and won (1.1–1.6× at 51/101 ring stages).
-- Small device circuits (< 25 unknowns): 8–17× slower than LTspice at matched
-  accuracy, dominated by per-output post-processing, not by the integrator.
-- The two simulators' device models agree to 10⁻⁶–10⁻⁴ of the swing, except
-  LTspice's non-ideal default inductors and the MOS intrinsic gate charge.
+1. Compute a tight reference for each simulator (`reltol=1e-7, trtol=1` or
+   `0.1`, steps no longer than the output spacing; `method=:gear` reaches tight
+   tolerances in fewer steps).
+2. Measure each simulator's error at its candidate settings against its own
+   reference, on the probed signals and at its own output points.
+3. Use the fastest setting whose error meets the target.
+
+Settings that matched LTspice's default accuracy:
+
+| Circuit | Settings |
+|---|---|
+| Linear interconnect (RC/RLC ladders, meshes) | linear engine (the default for decks without devices) with `TMAX = TSTEP/2`, or `TSTEP/4` for RLC lines |
+| Oscillators and logic chains | adaptive trapezoidal at `reltol` from `1e-2` to `1e-4`, usually with `force_output_steps=true` |
+| Small device circuits | `reltol=3e-5`, or `reltol` from `3e-3` to `3e-4` with `force_output_steps=true`; switching converters matched at or near the defaults |
+
+The default `trtol = 7` follows SPICE3; LTspice documents `trtol = 1`. At
+default settings CircuitDynamics.jl therefore takes larger steps than LTspice
+on device circuits, and its error was 7–20× larger on the small decks of the
+comparison.
 
 ## Level 2: outputs
 
-What you save is cheaper to compute, copy and keep than what you do not.
+Every saved quantity costs computation, copying and memory; quantities that are not saved cost nothing.
 
-!!! warning "Not yet available"
-    A `save=` selection is being added to the analyses. The agreed design:
-    `save=:all` (default, today's behaviour) or a list of selectors —
-    `"V(n)"`, `"V(a,b)"`, `"I(R1)"`, device terminal currents such as
-    `"I(xm1.d)"` — so that only the selected vectors are recorded, and
-    quantities that nothing needs (element currents, energies, consistent
-    rates) are not computed at each output point. This section will be
-    finalized when the keyword is released; until then use the options below.
+`save=` selects what `solve_transient` and `run_netlist` keep: `:all` (default,
+LTspice semantics) or selectors `"V(n)"`, `"V(a,b)"`, `"I(R1)"`, device
+terminal currents such as `"I(xm1.d)"`, and the classes `:nodes`, `:currents`,
+`:derivatives`, `:energy` ([`OutputSelection`](@ref)). States are always
+complete; only the selected element currents are recorded, and rates and
+energies that nothing reads are not computed:
 
-Available today:
+```@example opt
+rc_elements = [NetlistElement("v1", :V, "n0", "0"; waveform=PulseSource(0, 1, 1e-9, 1e-9, 1e-9, 5e-9, 20e-9))]
+for k in 1:200
+    push!(rc_elements, NetlistElement("r$k", :R, "n$(k-1)", "n$k"; value=10),
+        NetlistElement("c$k", :C, "n$k", "0"; value=1e-12))
+end
+rc_chain = compile_netlist(Netlist(rc_elements))
+t_rc = range(0, 20e-9; length=201)
+everything = solve_transient(rc_chain, t_rc)                       # save=:all
+selected = solve_transient(rc_chain, t_rc; save=["V(n200)", "I(r1)"])
+(length(collect(keys(everything.currents))), length(collect(keys(selected.currents))),
+    node_voltage(selected, "n200") == node_voltage(everything, "n200"))
+```
+
+A selection also tells the optimizer of Levels 3 and 4 what the circuit must
+still produce (`optimize=`).
+
+Also:
 
 - In decks, `.save V(out) I(R1)` (and `.probe`, `.print`, `.plot`) limits the
   vectors returned by `run_netlist`; AC element currents such as `I(R1)` are
@@ -364,7 +399,7 @@ to round-off and every original observable can be recovered.
 collapses series resistor chains, merges parallel R/C/L of the same kind,
 removes dangling branches and source-free floating subgraphs, and with
 `condense=true` eliminates internal nodes touched only by resistors by an exact
-Schur complement emitted as positive resistors. Nodes you name in `keep`
+Schur complement emitted as positive resistors. Nodes named in `keep`
 (and ports, ground, device terminals, control nodes) are never removed.
 [`reconstruct`](@ref) recovers the eliminated node voltages and element
 currents from a result of the simplified circuit:
@@ -388,25 +423,73 @@ recovered = reconstruct(map, op)
 
 For model assemblies, `compile_models(assembly; simplify=true, keep=[...])`
 applies the same pass and keeps every node bound to a device; use
-`simplify_netlist` + `reconstruct` directly when you need the removed nodes.
+`simplify_netlist` + `reconstruct` directly when the removed nodes are needed.
 Simplification pays when a netlist has many series/parallel elements or
 resistor-only subnetworks (extracted parasitics, power grids); it does nothing
 for a circuit that is already minimal.
 
-!!! warning "Not yet available"
-    An `optimize=:exact` option is being added to the compile and analysis
-    entry points. The agreed design: prune everything outside the influence
-    cone of the requested outputs, then apply the keep-set simplification and
-    resistive Schur condensation above automatically, with the saved
-    observables (Level 2) as the keep set and exact reconstruction. Until it
-    is released, call `simplify_netlist` yourself.
+**Optimizing for the saved outputs.** With a selection, `optimize=:exact` in
+`solve_transient` and `run_netlist` (or [`optimize_for_selection`](@ref)
+directly) first removes everything outside the *influence cone* of the saved
+quantities — every part of the circuit whose equations cannot affect them,
+found from the Jacobian sparsity of the whole DAE (loads behind controlled
+sources and buffers, monitoring branches, later stages of one-way chains) —
+then applies the keep-set simplification and resistive condensation above.
+The result is a `SelectedResult` that answers the saved quantities under their
+original names. The kept quantities solve the same equations: linear engines
+agree to round-off, nonlinear solves to the Newton tolerance, and adaptive
+error control covers every state that remains (removed states simply no longer
+limit the step).
+
+```@example opt
+buffered = [NetlistElement("v1", :V, "s0", "0"; waveform=SinusoidalSource(1.0, 1e8))]
+for k in 1:100
+    push!(buffered,
+        NetlistElement("e$k", :E, "b$k", "0"; value=1.0, control_positive="s$(k-1)", control_negative="0"),
+        NetlistElement("r$k", :R, "b$k", "s$k"; value=100), NetlistElement("c$k", :C, "s$k", "0"; value=1e-12))
+end
+buffered_c = compile_netlist(Netlist(buffered))
+t_b = range(0, 2e-8; length=201)
+full_run = solve_transient(buffered_c, t_b; save=["V(s3)"])
+fast_run = solve_transient(buffered_c, t_b; save=["V(s3)"], optimize=:exact)
+report = fast_run.reconstruction.report
+(report.original_unknowns, report.optimized_unknowns,
+    maximum(abs, node_voltage(full_run, "s3") - node_voltage(fast_run, "s3")))
+```
+
+In decks, `.save` and the vectors used by `.meas` form the selection:
+
+```@example opt
+deck = """
+* buffered RC with a monitor
+V1 in 0 PULSE(0 1 1n 1n 1n 5n 20n)
+R1 in a 50
+C1 a 0 1p
+E1 b 0 a 0 2
+R2 b c 100
+C2 c 0 1p
+.tran 0.2n 20n
+.save V(a)
+.meas tran amax MAX V(a)
+.end
+"""
+plain, optimized = run_netlist(deck), run_netlist(deck; optimize=:exact)
+(plain.results[1].vectors["v(a)"] == optimized.results[1].vectors["v(a)"],
+    plain.measurements["amax"] == optimized.measurements["amax"])
+```
+
+Pruning is conservative: resistive and capacitive connections, K couplings,
+ideal lines, event devices and non-folded nonlinear devices count as coupled in
+every direction (a MOSFET gate is assumed to load its driver). On a
+1000-stage buffered diode chain saving stage 10, `optimize=:exact` cut 3002
+unknowns to 32 (see [Output selection](reduction.md#Output-selection)).
 
 ## Level 4: approximate model reduction
 
 Reduction replaces part of a circuit by a smaller model that is accurate on a
 stated band or training set. It is never on by default, every method reports
 its own error measure, and none of these measures is a global waveform
-guarantee: validate on the waveforms you care about.
+guarantee: validate on the waveforms of interest.
 
 **PRIMA / SPRIM for linear networks.** [`reduce_linear`](@ref) projects a linear
 circuit (sources as inputs, `probes` as outputs) onto a Krylov subspace built
@@ -415,10 +498,11 @@ matches the exact one at sampled frequencies up to `bandwidth` within
 `atol + rtol·max|H|` ([`ReductionOptions`](@ref)), and checks passivity
 (R/L/C/V/I circuits must pass, otherwise [`PassivityError`](@ref)). Too small a
 `max_order` raises [`ReductionToleranceError`](@ref) instead of returning an
-unvalidated model. On a 316×316 RC mesh (≈10⁵ unknowns) the reduced transient
-ran 1444× faster than the full sparse descriptor with 1.2·10⁻⁴ relative
-waveform mismatch; the reduction itself cost about four full transients
-(`docs/network-reduction.md`), so it pays off for repeated or long runs.
+unvalidated model. On a 316×316 RC mesh (about 10⁵ unknowns) an order-32
+model reproduced the transient waveforms to 1.2·10⁻⁴ relative and integrated
+in milliseconds instead of seconds; building it cost about as much as four
+full transients, so reduction pays off for repeated or long runs (see
+[Model reduction](reduction.md#PRIMA-and-SPRIM)).
 
 **PRIMA blocks inside nonlinear circuits.** A reduced network whose inputs are
 voltage sources at its ports is a port admittance. `port_block(r)` turns it
@@ -452,24 +536,49 @@ b = solve_transient(reduced_c, tgrid; reltol=1e-5)
     maximum(abs, node_voltage(a, "a0") - node_voltage(b, "a0")))
 ```
 
-!!! warning "Not yet available"
-    An `optimize=:reduced` option is being added. The agreed design: find the
-    large linear subnetworks between the device terminals and requested
-    outputs, reduce them with PRIMA to port blocks under a stated tolerance and
-    band, and report the reduction error with the result. It will be
-    documented here when released; the explicit workflow above is the
-    supported route today.
+**Optimizing for the saved outputs with PRIMA.** `optimize=:reduced` does
+everything `:exact` does and then replaces every linear R/L/C subnetwork with
+enough unobserved internal nodes (bounded by saved nodes, device and source
+terminals) by a validated, passivity-checked PRIMA port block. It needs the
+band: `bandwidth` (Hz) with a relative `tolerance`, or
+`tolerance=ReductionOptions(...)`. Each block's order and sampled validation
+error are reported; a subnetwork that fails validation is kept exact.
+
+```@example opt
+mesh_elements = [NetlistElement("v1", :V, "s", "0"; waveform=PulseSource(0, 1, 0.2e-9, 0.5e-9, 0.5e-9, 2e-9, 20e-9)),
+    NetlistElement("rs", :R, "s", "g1_1"; value=10)]
+for i in 1:20, j in 1:20
+    i < 20 && push!(mesh_elements, NetlistElement("rx$(i)_$j", :R, "g$(i)_$j", "g$(i+1)_$j"; value=1))
+    j < 20 && push!(mesh_elements, NetlistElement("ry$(i)_$j", :R, "g$(i)_$j", "g$(i)_$(j+1)"; value=1))
+    push!(mesh_elements, NetlistElement("c$(i)_$j", :C, "g$(i)_$j", "0"; value=1e-13))
+end
+push!(mesh_elements, NetlistElement("rleak", :R, "g20_20", "0"; value=1e3))
+mesh_c = compile_netlist(Netlist(mesh_elements))
+t_m = range(0, 10e-9; length=101)
+mesh_save = ["V(g10_10)", "V(g20_20)"]
+exact_mesh = solve_transient(mesh_c, t_m; save=mesh_save)
+reduced_mesh = solve_transient(mesh_c, t_m; save=mesh_save, optimize=:reduced, tolerance=1e-3, bandwidth=2e9)
+block_report = only(reduced_mesh.reconstruction.report.blocks)
+(block_report.internal_nodes, block_report.order, block_report.passivity,
+    maximum(abs, node_voltage(exact_mesh, "g20_20") - node_voltage(reduced_mesh, "g20_20")))
+```
+
+The reduction costs exact sampled solves of the full network, so it pays off
+for long or repeated runs. On a 150×150 RC mesh it replaced 22502 unknowns by
+an order-24 block (28 unknowns in total) with a transient error of 1·10⁻⁴
+relative.
 
 **Reduced transient models.** [`compile_td`](@ref)`(netlist; probes, mode=ReducedTD())`
 projects eligible passive states of a circuit with retained devices and
 integrates the result with a sparse corrector (`mode=TD()` keeps the full
 model on the same integrator); `adaptive=true` adds local error control. See
-the repository's `docs/reduced-td.md`.
+[Reduced transient models](reduction.md#Reduced-transient-models).
 
 **Nonlinear LC sections.** For long kinetic-inductance or nonlinear LC lines,
 [`train_reduced_section`](@ref) learns a POD basis with energy-conserving
 sampling from training transients, and [`validate_section_reduction`](@ref)
-checks held-out waveforms (`docs/nonlinear-section-reduction.md`).
+checks held-out waveforms (see
+[Nonlinear sections](reduction.md#Nonlinear-LC-sections-and-repeated-subcircuits)).
 
 **Repeated nonlinear subcircuits.**
 [`train_subcircuit_reduction`](@ref)`(c, training_results; instances)` learns a
@@ -489,8 +598,8 @@ transient. A table used directly as a `LinearBlock` is interpolated between
 samples and has no transient meaning.
 
 **Validation workflow.** (1) Reduce with a tolerance a few times tighter than
-the accuracy you need. (2) Compare the reduced and full models on held-out
-inputs and on the observables you will use (including off-grid frequencies and
+the required accuracy. (2) Compare the reduced and full models on held-out
+inputs and on the observables that will be used (including off-grid frequencies and
 the largest expected amplitudes). (3) Check passivity flags and stability of
 blocks (`state_space_instance` rejects unstable blocks unless
 `allow_unstable=true`). (4) Amortize: reduction costs full solves; it pays off
@@ -523,7 +632,7 @@ It helps only when activity is localized: refactoring after a change in one
 corner of a 200×200 mesh was 2.3× faster, and a 60×60 RC mesh with diodes in
 one corner ran 1.24× faster with partitioning and bypass, but a diode ladder
 with activity everywhere became slower (476 vs 323 ms), because every block
-changes every iteration (`docs/reduced-td.md`). Measure before adopting it.
+changes every iteration. Measure before adopting it.
 
 **Device bypass.** `NonlinearEvaluator(c; bypass=true)` skips re-evaluating
 devices whose terminal voltages and predicted outputs moved less than the
@@ -539,13 +648,13 @@ solve_dc(c; evaluator=ev)
 
 **Threads.** Start Julia with threads (`julia -t 4`). Then
 [`sweep`](@ref)`(f, values)` runs independent points in parallel (32 points of
-compile + DC + TD on a 402-unknown ladder: 2.95× on 4 threads,
-`docs/performance.md`); AC frequency chunks, adaptive TD device kernels
+compile + DC + TD on a 402-unknown ladder: 2.85× faster on 4 threads); AC
+frequency chunks, adaptive TD device kernels
 (from 1024 devices) and output samples (from 2048 unknowns), and HB samples
 (`threads=:auto`) use threads automatically above those sizes. Every threaded
 path is bitwise identical to the serial one. Below those sizes threads do not
-help: the LTspice-parity decks ran 0.85–1.29× of their single-thread times on 4
-threads. Use `setup` to build per-task state once (for example the model
+help: the decks of the [LTspice comparison](benchmarks.md) ran in 0.85–1.11×
+of their single-thread times on 4 threads. Use `setup` to build per-task state once (for example the model
 registry, which `run_netlist` otherwise reloads every call):
 
 ```@example opt
@@ -557,12 +666,14 @@ end
 
 **Cold start.** The precompile workloads (representative decks with diodes,
 BJTs, MOSFETs, switches and B sources; DC/AC/TD/HB/PRIMA/sweep) make the first
-`run_netlist` of a covered deck take 7–145 ms in a fresh process instead of
-1.3–2.9 s; `using CircuitDynamics` takes about 1.5 s (`docs/ltspice-parity.md`,
-"Latency"). Device combinations that are not covered, and every distinct
-behavioral (`B`) source expression, compile the engine anew (about 2.6–2.9 s
-each). For command-line use, build a sysimage with PackageCompiler and run
-`app/circuitdynamics-sim.jl` with it (`app/README.md`). To shorten
+`run_netlist` of a covered deck take 7–144 ms in a fresh process;
+`using CircuitDynamics` takes about 1.5 s (see
+[Performance](performance.md#Start-up-latency)). Device kernels that are not covered compile on first use;
+behavioral (`B`) source expressions are interpreted and need no compilation,
+but a `B` source of `time` specializes the transient engine on its source law
+(about 1 s on first use). For command-line use, build a sysimage with PackageCompiler and run
+`app/circuitdynamics-sim.jl` with it, as described in the repository's
+[`app/README.md`](https://github.com/itstorque/CircuitDynamics.jl/blob/main/app/README.md). To shorten
 precompilation during development, PrecompileTools' preference
 `precompile_workload = false` in `LocalPreferences.toml` disables the
 workloads (and brings back the compile latency).
@@ -637,8 +748,9 @@ tolerances — Newton cannot reduce round-off — and the last Newton update is
 applied without re-evaluation, so stored charges satisfy the discrete equations
 to round-off (exact discrete charge balance). The consequence: relative
 tolerances near `eps` do not buy accuracy. The tightest profiles used in the
-committed comparisons are `reltol=1e-7, trtol=0.1` (`docs/ltspice-parity.md`)
-and `reltol=1e-9` with `method=:gear` (`docs/transient-events.md`); at tight
+committed comparisons are `reltol=1e-7, trtol=0.1` (the
+[LTspice comparison](benchmarks.md)) and `reltol=1e-9` with `method=:gear`
+([Transient analysis](transient.md#Variable-order-BDF)); at tight
 tolerances prefer `:gear`, whose higher order reaches them in far fewer steps.
 
 **Mixed signal magnitudes.** Unit-wide floors (`vntol`, `abstol`, `chgtol`) suit
@@ -680,10 +792,10 @@ including weak-signal amplitude and phase.
 
 | Circuit / goal | Recommended settings |
 |---|---|
-| Small device deck (≲ 25 unknowns), few probes | Defaults; ask only for the output points you need; `force_output_steps=true` if rectifier/clipper waveforms at the output points matter; reuse one `registry` across calls |
-| Large linear interconnect (RC/RLC/mesh, 10³–10⁵ nodes) | Linear engine (no devices, no `.options` tolerances) with `TMAX = TSTEP/2` for SPICE-default accuracy; `simplify_netlist(...; condense=true)`; PRIMA (`reduce_linear`) for repeated or long runs or many AC points |
+| Small device deck (≲ 25 unknowns), few probes | Defaults; request only the output points that are needed; `.save` the probed vectors; reuse one `registry` across calls; for accuracy comparable to LTspice's defaults see [Choosing settings for accuracy-matched runs](@ref) |
+| Large linear interconnect (RC/RLC/mesh, 10²–10⁵ nodes) | Linear engine (no devices, no `.options` tolerances) with `TMAX = TSTEP/2` for SPICE-default accuracy; `simplify_netlist(...; condense=true)`; PRIMA (`reduce_linear`) for repeated or long runs or many AC points |
 | Large linear network driving a few devices | Reduce the network with `reduce_linear`, embed with `port_block_instance`; or keep it full with `jacobian_reuse=:auto` (default) and a coarse output grid |
-| Large oscillator or logic chain (≥ 50 stages) | Adaptive engine, trapezoidal; `force_output_steps=true` for edge timing; `julia -t 4` from ~1000 devices |
+| Oscillator or logic chain (≳ 10 stages) | Adaptive engine, trapezoidal; `force_output_steps=true` for edge timing; `julia -t 4` from ~1000 devices |
 | RF mixer / amplifier periodic steady state | Harmonic balance, not long transients: `NonlinearHBProblem` / `MultiToneHBProblem` with `operating_point=:auto`; S-parameter data as `LinearBlock` (or vector-fitted); check convergence in the number of harmonics |
 | Tight-tolerance reference waveform | `method=:gear`, `reltol=1e-7`–`1e-9`, `trtol=1`, `force_output_steps=true`; confirm by halving `maxstep` or tightening once more |
 | Parameter sweep | `sweep` with `julia -t N`, `setup=load_model_catalog`; `run_netlist(deck; parameters=...)` per point |
@@ -697,9 +809,9 @@ including weak-signal amplitude and phase.
 - **Warm and cold separately.** The first call in a process includes
   compilation. Time a second call for steady-state cost; time a fresh process
   (`julia --startup-file=no --project=. script.jl`) for cold start.
-- **Single-threaded BLAS** (`OPENBLAS_NUM_THREADS=1`) unless you are measuring
-  threading, best of several runs, and record the machine load: shared hosts
-  move absolute times by tens of percent.
+- **Single-threaded BLAS** (`OPENBLAS_NUM_THREADS=1`) unless measuring
+  threading, best of several runs, and record the machine load: background
+  load changes absolute times by tens of percent.
 - **Allocations**: after a warm-up call, `@allocated` around the call inside a
   function. The evaluator and a warm KLU refactor/solve allocate nothing:
 
@@ -715,19 +827,8 @@ evaluate_allocations(c)
 
 - **Compare at matched accuracy.** A faster run at a looser effective accuracy
   is not a speedup: measure each configuration's error against a tight
-  reference of the same simulator, as `docs/ltspice-parity.md` does.
+  reference of the same simulator, as the [LTspice comparison](benchmarks.md)
+  does.
 
-Scripts in the repository (each documents its own command line):
-
-| Script | Measures |
-|---|---|
-| `benchmark/scaling.jl` | compile/DC/AC/TD scaling on ladders, meshes and diode circuits; `--td-report`, `--sweep-report` |
-| `benchmark/parity/run.jl` | matched-accuracy LTspice comparison (needs LTspice); `--methods`, `--large` |
-| `benchmark/parity/profile_decks.jl` | where a warm `run_netlist` spends its time (parse, compile, DC, TD, outputs) |
-| `benchmark/parity/overhead.jl`, `linear_step_cost.jl`, `mesh_rate_cost.jl` | output-grid, step-jitter and rate-solve costs |
-| `benchmark/user_component_parity.jl` | cost of one component written as a primitive, catalog model, `@device` or affine law |
-| `benchmark/linear_block_folding.jl` | user-written linear blocks and vector-fitted blocks vs primitives |
-| `benchmark/latency_mor.jl` | partitioned refactorization, bypass, reduced TD |
-| `benchmark/prima_mesh.jl` | PRIMA on a large RC mesh |
-| `app/latency.jl`, `app/latency_using.jl`, `app/latency_decks.jl` | cold-start latency |
-| `test/performance/` | allocation, scaling-exponent and threading gates run by the test suite |
+The benchmark scripts of the repository are listed under
+[Reproducing measurements](performance.md#Reproducing-measurements).

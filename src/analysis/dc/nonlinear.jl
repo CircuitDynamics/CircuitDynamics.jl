@@ -167,8 +167,8 @@ end
 
 # SPICE-style per-unknown absolute update tolerances from unknown units.
 function _dc_xtol_abs(c, vntol, abstol)
-    v = _transient_real(vntol, "vntol"; minimum=0)
-    a = _transient_real(abstol, "abstol"; minimum=0)
+    v = _check_real(vntol, "vntol"; minimum=0)
+    a = _check_real(abstol, "abstol"; minimum=0)
     return [u == :volt ? v : u == :ampere ? a : v * c.state_scales[i]
             for (i, u) in enumerate(c.unknown_units)]
 end
@@ -178,12 +178,12 @@ function _nl_tolerance_value(value, unit, description; strict=false)
         value.unit == unit || throw(ArgumentError("$description must use SI unit $unit"))
         value = value.value
     end
-    return _transient_real(value, description; minimum=0, strict)
+    return _check_real(value, description; minimum=0, strict)
 end
 
 function _nl_tolerance_vector(defaults, names, units, overrides, description;
         signal_magnitudes=Dict(), tolerance_fraction=1e-3, strict=false)
-    fraction = _transient_real(tolerance_fraction, "tolerance_fraction"; minimum=0, strict=true)
+    fraction = _check_real(tolerance_fraction, "tolerance_fraction"; minimum=0, strict=true)
     fraction <= 1 || throw(ArgumentError("tolerance_fraction must not exceed 1"))
     normalized = lowercase.(names)
     magnitudes = _transient_overrides(signal_magnitudes, normalized, "signal_magnitudes")
@@ -191,7 +191,7 @@ function _nl_tolerance_vector(defaults, names, units, overrides, description;
     for (i, name) in enumerate(normalized)
         haskey(magnitudes, name) || continue
         magnitude = _nl_tolerance_value(magnitudes[name], units[i], "signal_magnitudes[$name]"; strict=true)
-        result[i] = _transient_real(fraction*magnitude, "derived tolerance for $name"; minimum=0, strict=true)
+        result[i] = _check_real(fraction*magnitude, "derived tolerance for $name"; minimum=0, strict=true)
     end
     if overrides isa AbstractDict
         values = _transient_overrides(overrides, normalized, description)
@@ -302,9 +302,9 @@ function solve_dc(c::CompiledNonlinearCircuit; sources=Dict(),initial=nothing,ho
     cache = linear_cache === nothing ? LinearSolveCache(context="dc Newton Jacobian") :
         linear_cache::LinearSolveCache
     solver = _DCSolver(system,_dc_problem(system,scales),scales,NewtonWorkspace(n),cache,
-        _transient_real(atol,"Newton atol";minimum=0),_transient_real(rtol,"Newton rtol";minimum=0),
+        _check_real(atol,"Newton atol";minimum=0),_check_real(rtol,"Newton rtol";minimum=0),
         _hb_integer(maxiter,"maxiter"),_hb_integer(max_backtracks,"max_backtracks"),xtol,
-        _transient_real(reltol,"reltol";minimum=0),jacobian_reuse,0,
+        _check_real(reltol,"reltol";minimum=0),jacobian_reuse,0,
         _hb_integer(stage_maxiter,"stage_maxiter";minimum=1))
     x = copy(guess)
     result,strategy,stages = try

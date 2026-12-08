@@ -90,7 +90,7 @@ function solve_transient_unified(circuit::LinearCircuit, times; waveforms=Dict()
     storage = nothing
     if initial !== nothing
         values = _transient_overrides(initial, dae.storage_names, "initial storage")
-        storage = Dict{String,Float64}(name => _transient_real(get(values, name, 0.0), "initial $name")
+        storage = Dict{String,Float64}(name => _check_real(get(values, name, 0.0), "initial $name")
             for name in dae.storage_names)
     end
     options = minstep === nothing ? (;) : (; minstep)

@@ -1,15 +1,14 @@
 # References and acknowledgments
 
-Numbers match the reference list in the repository README. Each entry says what
-the source is and what exactly it contributed here. Citing a source credits the
-idea; it does not mean code was copied. Where code or formulas are adapted, the
-attribution and license notices are in the repository's `NOTICE` and `licenses/`
-files.
+```@meta
+Description = "How to cite CircuitDynamics.jl, with references for RF networks, circuit simulation, harmonic balance, superconducting nanowires, and numerical methods."
+```
 
-!!! note "TODO: complete the bibliography"
-    Entries marked **TODO** still need full bibliographic details (title, year,
-    institution, DOI or URL) and a description of how they were used. They are
-    listed so the intended credit is not lost; they are not final citations.
+Numbers match the reference list in the repository README. Each entry states
+what the source is and what it contributed. Citing a source credits the idea;
+it does not mean that code was copied. Where code or formulas are adapted, the
+attribution and license notices are in the repository's `NOTICE` and
+`licenses/` files.
 
 ## How to cite
 
@@ -54,16 +53,16 @@ is described in [7].
 The reference for the superconducting-nanowire (SNSPD) models. The equations were
 implemented independently in Julia. The MIT notice is retained in
 `licenses/snspd-spice-MIT.txt`, and the permissions and model variants are
-documented in the repository's `docs/nanowire-literature.md`.
+documented in the repository's design record `docs/design/nanowire-literature.md`.
 
-**[16-18] SPICE-family simulators.**
+**[14–16] SPICE-family simulators.**
 
-- **LTspice** (Analog Devices) is the primary reference for the matched
-  benchmarks (timing and waveform-error comparisons against LTspice runs) and for
-  `.raw` file reading and writing. No claim of general speed superiority is made.
+- **LTspice** (Analog Devices) is the reference simulator for the
+  [accuracy-matched benchmarks](benchmarks.md), the device regression tests and
+  `.raw` file reading and writing.
 - **ngspice** informs deck and `.raw` conventions.
 - **Xyce** (Sandia National Laboratories) is cited in the design note
-  `docs/model-language-architecture.md` for its shared charge/flux (`Q`/`F`)
+  `docs/design/model-language-architecture.md` for its shared charge/flux (`Q`/`F`)
   device contract and its harmonic-balance loader, which informed the choice of a
   single constitutive contract for all analyses.
 - No code from these tools is included.
@@ -98,8 +97,6 @@ thermal switch (hTron) SPICE model," *Phys. Rev. Applied* **24**, 024020 (2025).
 Describes the hTron (heater-nanocryotron) behavioral SPICE model and how its
 parameters are extracted from measurements.
 
-**[14] Further nanowire electro-thermal references.** **TODO.**
-
 ## Traveling-wave parametric amplifiers
 
 **[7]** K. P. O'Brien, C. Macklin, I. Siddiqi, X. Zhang, "Resonant phase matching
@@ -115,8 +112,6 @@ superconducting amplifier with high dynamic range," *Nat. Phys.* **8**, 623 (201
 The kinetic-inductance traveling-wave amplifier (KTWPA) concept behind the
 kinetic-inductor model.
 
-**[15] KTWPA simulation papers/theses.** **TODO:** the specific references.
-
 ## Microwave circuits and numerical methods
 
 **[9]** K. Kurokawa, "Power waves and the scattering matrix," *IEEE Trans.
@@ -127,22 +122,22 @@ conversion.
 *J. Res. Natl. Inst. Stand. Technol.* **97**, 533 (1992): generalized
 (complex-reference) S-parameter conversions.
 
-**[11]** R. Redheffer (1959): linear fractional / star-product cascade of
-two-ports. **TODO:** exact reference.
+**[11]** R. Redheffer: the star product (linear fractional composition) of
+scattering matrices, used for two-port cascades as in scikit-rf.
 
 **[12]** A. Odabasioglu, M. Celik, L. T. Pileggi, "PRIMA: passive reduced-order
 interconnect macromodeling algorithm," *IEEE Trans. CAD* **17**, 645 (1998): the
 model-order reduction behind `reduce_linear`.
 
-**[19]** B. Gustavsen and A. Semlyen, "Rational approximation of frequency domain
+**[17]** B. Gustavsen and A. Semlyen, "Rational approximation of frequency domain
 responses by vector fitting," *IEEE Trans. Power Delivery* **14**, 1052 (1999):
 vector fitting of S-parameter data.
 
-**[20]** T. A. Davis and E. Palamadai Natarajan, "Algorithm 907: KLU, a direct
+**[18]** T. A. Davis and E. Palamadai Natarajan, "Algorithm 907: KLU, a direct
 sparse solver for circuit simulation problems," *ACM Trans. Math. Softw.* **37**,
 36 (2010): sparse factorization (via the KLU.jl package).
 
-**[21]** K. K. Berggren, Q.-Y. Zhao, N. Abebe, M. Chen, P. Ravindran, A. McCaughan
+**[19]** K. K. Berggren, Q.-Y. Zhao, N. Abebe, M. Chen, P. Ravindran, A. McCaughan
 and J. C. Bardin, "A superconducting nanowire can be modeled by using SPICE,"
 *Supercond. Sci. Technol.* **31**, 055010 (2018).
 [doi:10.1088/1361-6668/aab149](https://doi.org/10.1088/1361-6668/aab149).
@@ -150,7 +145,7 @@ and J. C. Bardin, "A superconducting nanowire can be modeled by using SPICE,"
 Two simplified one-dimensional SPICE models of a superconducting nanowire, which
 underlie the nanowire device models.
 
-**[22]** "A Multiport Approach to Thermal Noise and Scattering Parameter
+**[20]** "A Multiport Approach to Thermal Noise and Scattering Parameter
 Simulation of Cryogenic Experiments," arXiv:2209.04008 (2022).
 [arXiv](https://arxiv.org/abs/2209.04008).
 

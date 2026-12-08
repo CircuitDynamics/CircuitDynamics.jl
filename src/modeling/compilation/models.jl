@@ -21,7 +21,7 @@ Compile an assembly with the unified compiler (`compile_nonlinear`). Assemblies
 with nonlinear devices return the `CompiledNonlinearCircuit`; linear model
 assemblies (meta primitives and real multiports) return a
 `CompiledModelCircuit` view of the same DAE with linear-model metadata.
-`simplify=true` (opt-in, contract W2-3) first applies the exact
+`simplify=true` (opt-in) first applies the exact
 [`simplify_netlist`](@ref) to the base netlist, keeping every node bound to a
 model instance plus the `keep` nodes/elements; nodes and elements removed by
 the simplification are then absent from the compiled circuit (use

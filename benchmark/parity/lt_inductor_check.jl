@@ -1,4 +1,4 @@
-# LTspice inductor defaults (docs/ltspice-parity.md, "Model agreement"): the
+# LTspice inductor defaults (docs/benchmarks/ltspice-parity.md, "Accuracy observations"): the
 # 100-section RLC ladder's tight reference in LTspice with the deck as is and
 # with explicit inductor `Rser`/`Rpar`, against CircuitDynamics's tight reference.
 # Needs LTspice.

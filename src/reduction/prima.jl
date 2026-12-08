@@ -156,7 +156,7 @@ function _prima_points(sys, options, expansion_points)
         omega = 2pi * options.bandwidth
         return [0.0, omega / 8, omega]
     end
-    points = [_transient_real(s, "expansion point (rad/s)"; minimum=0) for s in expansion_points]
+    points = [_check_real(s, "expansion point (rad/s)"; minimum=0) for s in expansion_points]
     isempty(points) && throw(ArgumentError("provide at least one expansion point"))
     allunique(points) || throw(ArgumentError("expansion points must be distinct"))
     return points
@@ -383,7 +383,7 @@ Reduced source-to-probe transfer `[probe, source, frequency]`.
 """
 function reduced_transfer(r::ReducedLinearCircuit, frequencies)
     fs = frequencies isa Real ? [frequencies] : collect(frequencies)
-    fs = [_transient_real(f, "frequency"; minimum=0) for f in fs]
+    fs = [_check_real(f, "frequency"; minimum=0) for f in fs]
     H = zeros(ComplexF64, length(r.probes), length(r.sources), length(fs))
     for (k, f) in enumerate(fs)
         H[:, :, k] .= _reduced_response(r.G, r.C, r.B, r.L, r.D, 2pi * im * f)

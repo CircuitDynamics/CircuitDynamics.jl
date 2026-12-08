@@ -6,7 +6,7 @@
 #          --sizes=100,1000,10000,100000 (linear target unknowns)
 #          --nonlinear-sizes=100,300,1000,3000  --budget=30 (s per single run)
 #          --repetitions=3  --output=benchmark/results/scaling.csv  --quick (sizes 100,1000)
-#          --td-report [--stages=200,2000,20000]  (wave-2 nonlinear TD table; -t N adds threaded rows)
+#          --td-report [--stages=200,2000,20000]  (nonlinear TD table; -t N adds threaded rows)
 #          --sweep-report  (threaded `sweep` speedup; run with julia -t N)
 #
 # Times the public APIs on parameterized circuits: compile, DC, AC (100 points),

@@ -62,11 +62,11 @@ Public counters: `factorizations`, `symbolic_factorizations`, `refactor_fallback
 # Partitioned (latency-aware) factorization (opt-in)
 
 `LinearSolveCache(; partition=:auto, domain_size=256, latency_tol=0.0)` factors
-sparse input by blocks (TODO/15 §1); `partition=false` (default) is the
+sparse input by blocks; `partition=false` (default) is the
 monolithic path above, unchanged bit for bit. The partition is computed on the
 *value pattern* (stored entries that were nonzero in some factorization since
 the pattern was set), after a maximum transversal, so stored zeros of fixed
-superset patterns no longer create spurious singular blocks; a stored zero that
+superset patterns do not create spurious singular blocks; a stored zero that
 later becomes nonzero across blocks triggers a new partition
 (`partition_updates`).
 

@@ -1083,7 +1083,7 @@ def main(argv: list[str] | None = None) -> int:
         rows.append({"case": "catalog", "status": exc.status, "detail": str(exc)})
     except (InvalidOutput, ValueError, KeyError, OSError, tomllib.TOMLDecodeError) as exc:
         rows.append({"case": "catalog", "status": "invalid_output", "detail": str(exc)})
-    write_reports(directory, rows, candidates, invocation, metadata, ROOT / "docs/ltspice-comparison.md", batches=batches)
+    write_reports(directory, rows, candidates, invocation, metadata, ROOT / "docs/benchmarks/ltspice-registry-report.md", batches=batches)
     print(f"Reports: {directory / 'report.csv'}, {directory / 'report.html'}", flush=True)
     nonfatal = {"matched", "no_match", "unverified_reference", "julia_only_missing_lt",
                 "unsupported_case", "unsupported", "cost_guard"}

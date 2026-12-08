@@ -85,6 +85,11 @@ function run_output_selection(; stages=1000, grid=60, mesh=150, samples=3)
     @printf("  fixed-step TD %.3f s → %.4f s (%.0f×), max rel. difference %.2e\n", t_full, t_small, t_full / t_small, err)
     @printf("  adaptive TD   %.3f s → %.4f s (%.0f×)\n", ta_full, ta_small, ta_full / ta_small)
     @printf("  DC            %.4f s → %.5f s (%.0f×)\n", td_full, td_small, td_full / td_small)
+    # End to end through the analysis keywords (optimization cost included).
+    e2e_full = _best(() -> solve_transient(full, times; save=["V(o10)"]); samples)
+    e2e_opt = _best(() -> solve_transient(full, times; save=["V(o10)"], optimize=:exact); samples)
+    @printf("  solve_transient(save=[\"V(o10)\"], optimize=:exact), adaptive, end to end: %.3f s → %.4f s (%.0f×)\n",
+        e2e_full, e2e_opt, e2e_full / e2e_opt)
     flush(stdout)
     # 2. Resistive grid, exact condensation (default fill budget).
     netlist = resistive_grid(grid)
@@ -130,6 +135,12 @@ function run_output_selection(; stages=1000, grid=60, mesh=150, samples=3)
     @printf("  AC max rel. error (9 frequencies to 2 GHz) %.2e\n", ac_err)
     @printf("  TD: full (linear engine) %.3f s → reduced fixed-step %.4f s (%.0f×), adaptive %.4f s (%.0f×); waveform difference %.2e (includes integrator difference)\n",
         t_lin, t_red, t_lin / t_red, t_ada, t_lin / t_ada, err)
+    long = range(0, 100e-9; length=4001)
+    msave = ["V($(observe[1]))", "V($(observe[2]))"]
+    e2e_full = _best(() -> solve_transient(full_linear, long; save=msave); samples=1)
+    e2e_red = _best(() -> solve_transient(full_linear, long; save=msave, optimize=:reduced, bandwidth=2e9); samples=1)
+    @printf("  solve_transient(save=2 nodes, optimize=:reduced), 4001 samples, end to end (reduction included): %.2f s → %.2f s (%.1f×)\n",
+        e2e_full, e2e_red, e2e_full / e2e_red)
     flush(stdout)
     return nothing
 end

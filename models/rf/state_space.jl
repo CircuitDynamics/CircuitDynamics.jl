@@ -38,7 +38,7 @@ struct RealMultiport
             throw(DimensionMismatch("inconsistent real multiport state/port shapes"))
         all(x -> all(isfinite, x), (e, a, b, c, d)) ||
             throw(ArgumentError("state-space data must be finite"))
-        refs = [_transient_real(x, "wave reference"; minimum=0, strict=true) for x in references]
+        refs = [_check_real(x, "wave reference"; minimum=0, strict=true) for x in references]
         length(refs) == p || throw(DimensionMismatch("one reference is required per port"))
         names = state_names === nothing ? ["z$j" for j in 1:n] : [_meta_name(x, "model state") for x in state_names]
         units = state_units === nothing ? fill(:unspecified, n) : Symbol.(state_units)

@@ -41,7 +41,7 @@ nports(m::RationalModel) = size(m.D, 1)
 Evaluate the model exactly at `f` Hz (`model(f)` is equivalent).
 """
 function rational_response(m::RationalModel, f::Real)
-    x = _hb_real(f, "frequency"; minimum=0)
+    x = _check_real(f, "frequency"; minimum=0, bool=true)
     return _vf_eval(m.poles, m.residues, m.D, m.E, 2π * im * x)
 end
 rational_response(m::RationalModel, frequency::Frequency) =
@@ -325,7 +325,7 @@ function _vector_fit(f::Vector{Float64}, data::Array{ComplexF64,3}, parameter, z
         level = parameter === :s ? 1.0 : max(maximum(abs, data), floatmin())
         D, residues = _vf_enforce_passivity(parameter, current, residues, D, ŝ;
             maxiter=_hb_integer(passivity_iterations, "passivity_iterations"),
-            margin=_hb_real(passivity_margin, "passivity_margin"; minimum=0, strict=true) * level)
+            margin=_check_real(passivity_margin, "passivity_margin"; minimum=0, strict=true, bool=true) * level)
         new = [_vf_eval(current, residues, D, E, z) for z in ŝ]
         change = sqrt(sum(k -> sum(abs2, new[k] .- fitted[k]), 1:K) /
                       max(sum(k -> sum(abs2, fitted[k]), 1:K), floatmin()))

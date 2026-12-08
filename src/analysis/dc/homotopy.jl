@@ -148,12 +148,12 @@ function _dc_pseudo_transient!(d::_DCSolver, x, guess; ptc_tau, ptc_capacitance,
 end
 
 function _dc_homotopy_options(; gmin_start, gmin_min, ptc_tau, ptc_capacitance, ptc_steps)
-    g0 = _transient_real(gmin_start, "gmin_start"; minimum=0, strict=true)
-    g1 = _transient_real(gmin_min, "gmin_min"; minimum=0, strict=true)
+    g0 = _check_real(gmin_start, "gmin_start"; minimum=0, strict=true)
+    g1 = _check_real(gmin_min, "gmin_min"; minimum=0, strict=true)
     g1 <= g0 || throw(ArgumentError("gmin_min must not exceed gmin_start"))
     return (; gmin_start=g0, gmin_min=g1,
-        ptc_tau=_transient_real(ptc_tau, "ptc_tau"; minimum=0, strict=true),
-        ptc_capacitance=_transient_real(ptc_capacitance, "ptc_capacitance"; minimum=0),
+        ptc_tau=_check_real(ptc_tau, "ptc_tau"; minimum=0, strict=true),
+        ptc_capacitance=_check_real(ptc_capacitance, "ptc_capacitance"; minimum=0),
         ptc_steps=_hb_integer(ptc_steps, "ptc_steps"; minimum=1))
 end
 

@@ -1,0 +1,100 @@
+module DocumentationSEO
+
+const STABLE_URL = "https://www.itstorque.com/CircuitDynamics.jl/stable/"
+const SITE_DESCRIPTION = "CircuitDynamics.jl: Julia circuit and RF simulation with SPICE netlists, nonlinear device models, DC, AC, transient analysis, and harmonic balance."
+const HTML_SIZE_LIMIT = 300 * 1024
+
+escape_xml(text) = replace(text, '&' => "&amp;", '<' => "&lt;", '>' => "&gt;",
+    '"' => "&quot;", '\'' => "&apos;")
+
+function page_path(relative; prettyurls=true)
+    path = replace(relative, '\\' => '/')
+    if prettyurls && path == "index.html"
+        path = ""
+    elseif prettyurls && endswith(path, "/index.html")
+        path = chop(path; tail=length("index.html"))
+    end
+    return path
+end
+
+function page_url(canonical, relative; prettyurls=true)
+    return rstrip(canonical, '/') * "/" * page_path(relative; prettyurls)
+end
+
+function write_api_redirects(build; prettyurls=true)
+    overview = joinpath(build, prettyurls ? "api/index.html" : "api.html")
+    isfile(overview) || error("API overview is missing: $overview")
+    targets = Dict{String,String}()
+    for (directory, _, files) in walkdir(joinpath(build, "api")), file in files
+        endswith(file, ".html") || continue
+        path = joinpath(directory, file)
+        path == overview && continue
+        relative = page_path(relpath(path, dirname(overview)); prettyurls)
+        for id in eachmatch(r"\bid=\"(CircuitDynamics\.[^\"]+)\"", read(path, String))
+            haskey(targets, id[1]) && targets[id[1]] != relative &&
+                error("API symbol anchor appears on different topic pages: $(id[1])")
+            targets[id[1]] = relative
+        end
+    end
+    isempty(targets) && error("No API symbol anchors found in $build")
+    links = sprint() do io
+        println(io, "<!-- BEGIN LEGACY API LINKS -->")
+        println(io, "<details><summary>Moved API symbol links</summary>")
+        println(io, "<p>Existing symbol bookmarks now lead to these topic pages.</p><ul>")
+        for (id, target) in sort!(collect(targets); by=first)
+            # IDs are already HTML-escaped by Documenter; preserve them verbatim.
+            println(io, "<li><a id=\"$id\" data-api-redirect href=\"$target#$id\">$id</a></li>")
+        end
+        println(io, "</ul></details><!-- END LEGACY API LINKS -->")
+    end
+    html = replace(read(overview, String),
+        r"<!-- BEGIN LEGACY API LINKS -->.*?<!-- END LEGACY API LINKS -->\n?"s => "")
+    occursin("</article>", html) || error("API overview has no article: $overview")
+    html = replace(html, "</article>" => links * "</article>"; count=1)
+    sizeof(html) <= HTML_SIZE_LIMIT || error("API compatibility links exceed the HTML size limit")
+    write(overview, html)
+    return targets
+end
+
+function write_crawler_files(build; canonical=STABLE_URL, prettyurls=true)
+    isfile(joinpath(build, "index.html")) || error("Documentation homepage is missing: $build")
+    urls = String[]
+    for (directory, _, files) in walkdir(build), file in files
+        endswith(file, ".html") || continue
+        relative = replace(relpath(joinpath(directory, file), build), '\\' => '/')
+        startswith(relative, "assets/") && continue
+        relative in ("search.html", "search/index.html", "404.html") && continue
+        url = page_url(canonical, relative; prettyurls)
+        html = read(joinpath(directory, file), String)
+        # Match the emitted head, not JavaScript that a crawler may never execute.
+        head = match(r"<head\b[^>]*>(.*?)</head>"s, html)
+        isnothing(head) && error("Missing HTML head in $relative")
+        canonical_tags = collect(eachmatch(r"<link\b[^>]*\brel=\"canonical\"[^>]*>", head[1]))
+        length(canonical_tags) == 1 || error("Expected one canonical link in $relative")
+        occursin("href=\"$(escape_xml(url))\"", only(canonical_tags).match) ||
+            error("Canonical URL does not match the output route in $relative: $url")
+        for attribute in ("name=\"description\"", "property=\"og:title\"",
+                "property=\"og:description\"", "property=\"og:url\"")
+            tag = match(Regex("<meta\\b[^>]*$attribute[^>]*\\bcontent=\"([^\"]+)\"[^>]*>"), head[1])
+            isnothing(tag) && error("Missing static $attribute metadata in $relative")
+            startswith(tag[1], "Documentation for ") &&
+                error("Replace the generic description in $relative")
+        end
+        push!(urls, url)
+    end
+    sort!(urls)
+    length(unique(urls)) == length(urls) || error("Duplicate canonical documentation URLs")
+    open(joinpath(build, "sitemap.xml"), "w") do io
+        println(io, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+        println(io, "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">")
+        for url in urls
+            println(io, "  <url><loc>", escape_xml(url), "</loc></url>")
+        end
+        println(io, "</urlset>")
+    end
+    write(joinpath(build, "robots.txt"),
+        "User-agent: *\nAllow: /\n\nSitemap: $(rstrip(canonical, '/'))/sitemap.xml\n")
+    return urls
+end
+
+end

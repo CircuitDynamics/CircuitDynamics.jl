@@ -140,9 +140,9 @@ end
     @testset "Quantum documentation examples" begin
         root = joinpath(@__DIR__, "..", "..")
         blocks = (
-            (joinpath(root, "docs", "noise.md"),
+            (joinpath(root, "docs", "src", "noise.md"),
              r"```julia\n(using CircuitDynamics\n\nf = Frequency\(\[4e9.*?)```"s),
-            (joinpath(root, "docs", "src", "examples.md"),
+            (joinpath(root, "docs", "src", "examples", "cryogenic-noise.md"),
              r"```@example cryogenic\n(.*?)```"s),
         )
         for (index, (path, pattern)) in enumerate(blocks)

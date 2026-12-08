@@ -16,9 +16,9 @@
 #   --report-only    rebuild summaries/tables from existing run directories
 #   --cold-only      re-measure only the cold columns (fresh process: `using`, first run)
 #                    of existing run directories, e.g. after a precompile-workload change
-#   --docs           splice the generated tables into docs/ltspice-parity.md
+#   --docs           splice the generated tables into docs/benchmarks/ltspice-parity.md
 #
-# Every number in docs/ltspice-parity.md comes from <out>/tables.md written here.
+# Every number in docs/benchmarks/ltspice-parity.md comes from <out>/tables.md written here.
 using CircuitDynamics
 using TOML
 using Printf
@@ -99,10 +99,16 @@ function plan_for(c::ParityCase, budget; methods=String[])
         cap = Dict{String,Any}("engine" => "nonlinear", "maxstep" => tstep, "force_output_steps" => true)
         semi1 = merge(cap, Dict{String,Any}("reltol" => 1e-6), TIGHT)
         push!(references, Dict{String,Any}("deck" => "tight", "engine" => "auto", "force_output_steps" => true,
-            "semi" => semi1))
+            "semi" => semi1, "name" => "tight deck"))
+        # Variable-order BDF at the tight tolerances when the trapezoidal tight
+        # deck fails (fewer steps; no trapezoidal ringing at diode turn-off).
+        gear = merge(cap, Dict{String,Any}("method" => "gear"))   # maxorder 5 (solve_transient default)
+        push!(references, merge(gear, Dict{String,Any}("reltol" => 1e-7, "name" => "gear reltol 1e-7",
+            "semi" => merge(gear, Dict{String,Any}("reltol" => 1e-6)))))
         p2 = cap
         for (r, r2) in ((1e-7, 1e-6), (1e-6, 1e-5), (1e-5, 1e-4))
-            push!(references, merge(p2, Dict("reltol" => r, "semi" => merge(p2, Dict("reltol" => r2)))))
+            push!(references, merge(p2, Dict("reltol" => r, "name" => @sprintf("reltol %.0e", r),
+                "semi" => merge(p2, Dict("reltol" => r2)))))
         end
     else
         push!(references, Dict{String,Any}("deck" => "tight", "engine" => "auto",
@@ -480,10 +486,10 @@ function machine_line()
 end
 
 function splice_docs(text)
-    path = joinpath(ROOT, "docs", "ltspice-parity.md")
+    path = joinpath(ROOT, "docs", "benchmarks", "ltspice-parity.md")
     doc = read(path, String)
     b, e = "<!-- parity:begin -->", "<!-- parity:end -->"
-    occursin(b, doc) && occursin(e, doc) || error("docs/ltspice-parity.md lacks the $b/$e markers")
+    occursin(b, doc) && occursin(e, doc) || error("docs/benchmarks/ltspice-parity.md lacks the $b/$e markers")
     head = split(doc, b)[1]
     tail = split(doc, e)[2]
     write(path, head * b * "\n" * text * e * tail)

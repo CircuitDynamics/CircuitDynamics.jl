@@ -323,117 +323,35 @@ function netlist_text(hierarchy::HierarchicalNetlist)
     return join(vcat(definitions, body), "\n") * "\n"
 end
 
-mutable struct _ScalarExpression
-    tokens::Vector{String}
-    index::Int
-    depth::Int
-end
-function _expression_tokens(text)
+# Hierarchical parameter arithmetic: the SPICE expression parser restricted to
+# numbers, names, `pi`, `+ - * / ^` and parentheses (`_meta_check_expression`),
+# with a nonfinite result an error.
+function _scalar_value(text, resolve)
     expression = strip(text)
-    startswith(expression, "{") && endswith(expression, "}") &&
-        (expression = strip(expression[2:end-1]))
     !isempty(expression) && ncodeunits(expression) <= 10000 ||
         throw(ArgumentError("parameter expression is empty or too long"))
-    tokens = String[]
-    index = firstindex(expression)
-    while index <= lastindex(expression)
-        character = expression[index]
-        if isspace(character)
-            index = nextind(expression, index)
-            continue
-        end
-        matched = match(r"(?i)^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[ed][+-]?[0-9]+)?(?:meg|[tgkmunpf])?",
-                        SubString(expression, index))
-        if matched === nothing
-            matched = match(r"^[A-Za-z_][A-Za-z0-9_]*", SubString(expression, index))
-        end
-        token = if matched !== nothing
-            matched.match
-        elseif character in ('+', '-', '*', '/', '^', '(', ')')
-            string(character)
-        else
-            throw(ArgumentError("unsupported character '$character' in parameter expression"))
-        end
-        push!(tokens, lowercase(token))
-        length(tokens) <= 256 || throw(ArgumentError("parameter expression has too many tokens"))
-        index = nextind(expression, index, length(token))
-    end
-    return _ScalarExpression(tokens, 1, 0)
-end
-_peek(expression) = expression.index > length(expression.tokens) ? "" : expression.tokens[expression.index]
-function _consume!(expression)
-    token = _peek(expression)
-    expression.index += 1
-    return token
-end
-function _scalar_result(value)
+    _meta_check_expression(expression)
+    value = _meta_eval(_spice_parse_expression(_spice_unwrap(expression)), resolve)
     isfinite(value) || throw(ArgumentError("parameter arithmetic produced a nonfinite value"))
     return value
 end
-function _scalar_primary!(expression, resolve)
-    expression.depth += 1
-    expression.depth <= 64 || throw(ArgumentError("parameter expression nesting is too deep"))
-    token = _consume!(expression)
-    value = if token == "("
-        number = _scalar_sum!(expression, resolve)
-        _consume!(expression) == ")" || throw(ArgumentError("unclosed parameter parentheses"))
-        number
-    elseif occursin(r"^(?:[0-9]|\.)", token)
-        _netlist_number(token)
-    elseif occursin(r"^[a-z_][a-z0-9_]*$", token)
-        resolve(token)
-    else
-        throw(ArgumentError("expected a number, parameter or parenthesized expression"))
-    end
-    expression.depth -= 1
-    return value
-end
-function _scalar_power!(expression, resolve)
-    value = _scalar_primary!(expression, resolve)
-    if _peek(expression) == "^"
-        _consume!(expression)
-        exponent = _scalar_unary!(expression, resolve)
-        value = try
-            _scalar_result(value^exponent)
+
+function _meta_eval(e, resolve)
+    e isa _SNum && return e.value
+    e isa _SVar && return e.name == "pi" ? Float64(pi) : Float64(resolve(lowercase(e.name)))
+    a = _meta_eval(e.args[1], resolve)
+    e.name == "neg" && return -a
+    b = _meta_eval(e.args[2], resolve)
+    e.name == "/" && b == 0 && throw(ArgumentError("parameter division by zero"))
+    value = e.name == "+" ? a+b : e.name == "-" ? a-b : e.name == "*" ? a*b : e.name == "/" ? a/b :
+        try
+            a^b
         catch error
             error isa DomainError || rethrow()
             throw(ArgumentError("parameter exponentiation has no finite real result"))
         end
-    end
+    isfinite(value) || throw(ArgumentError("parameter arithmetic produced a nonfinite value"))
     return value
-end
-function _scalar_unary!(expression, resolve)
-    if _peek(expression) in ("+", "-")
-        sign = _consume!(expression)
-        value = _scalar_unary!(expression, resolve)
-        return sign == "-" ? -value : value
-    end
-    return _scalar_power!(expression, resolve)
-end
-function _scalar_product!(expression, resolve)
-    value = _scalar_unary!(expression, resolve)
-    while _peek(expression) in ("*", "/")
-        operation = _consume!(expression)
-        right = _scalar_unary!(expression, resolve)
-        operation == "/" && right == 0 && throw(ArgumentError("parameter division by zero"))
-        value = _scalar_result(operation == "*" ? value*right : value/right)
-    end
-    return value
-end
-function _scalar_sum!(expression, resolve)
-    value = _scalar_product!(expression, resolve)
-    while _peek(expression) in ("+", "-")
-        operation = _consume!(expression)
-        right = _scalar_product!(expression, resolve)
-        value = _scalar_result(operation == "+" ? value+right : value-right)
-    end
-    return value
-end
-function _scalar_value(text, resolve)
-    expression = _expression_tokens(text)
-    value = _scalar_sum!(expression, resolve)
-    _peek(expression) == "" || throw(ArgumentError("unexpected token '$(_peek(expression))' in parameter expression"))
-    return _scalar_result(value)
 end
 
 function _parameter_scope(defaults, parent, overrides)
@@ -477,30 +395,3 @@ function _meta_defaults(cards, defaults)
     return declarations
 end
 
-function _expanded_source(tokens, scope)
-    result = String[]
-    number(token) = @sprintf("%.17g", _scalar_value(token, name ->
-        haskey(scope, name) ? scope[name] : name == "pi" ? Float64(pi) :
-        throw(ArgumentError("undefined parameter '$name'"))))
-    index = 1
-    while index <= length(tokens)
-        token = tokens[index]
-        if uppercase(token) in ("DC", "AC")
-            push!(result, uppercase(token))
-        elseif startswith(uppercase(token), "PULSE")
-            if uppercase(token) == "PULSE" && index < length(tokens)
-                index += 1
-                token *= tokens[index]
-            end
-            matched = match(r"(?i)^PULSE\((.*)\)$", token)
-            matched === nothing && throw(ArgumentError("invalid PULSE expression"))
-            arguments = _meta_tokens(replace(matched.captures[1], ',' => ' '))
-            length(arguments) == 7 || throw(ArgumentError("PULSE requires seven arguments"))
-            push!(result, "PULSE(" * join(number.(arguments), " ") * ")")
-        else
-            push!(result, number(token))
-        end
-        index += 1
-    end
-    return result
-end

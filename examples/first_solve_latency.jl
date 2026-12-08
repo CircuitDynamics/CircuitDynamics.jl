@@ -6,7 +6,7 @@
 #
 # `app/latency.jl` measures the basic linear/diode analyses; this script covers
 # SPICE decks with MOS/BJT/diode devices, multi-tone HB, PRIMA and `sweep`.
-# Results are recorded in docs/performance.md ("Precompile coverage").
+# Results are recorded in docs/benchmarks/performance-record.md ("Start-up latency").
 t_using = @elapsed using CircuitDynamics
 
 const LATENCY_DECK = """devices

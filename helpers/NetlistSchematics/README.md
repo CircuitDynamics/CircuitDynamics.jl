@@ -5,6 +5,12 @@ schematic** conversion. It displays flat circuits or top-level reusable-circuit
 instances. It does not invoke LTspice or the RF solver, evaluate
 expressions, or simulate a circuit.
 
+To simulate the same circuits, see the
+[CircuitDynamics.jl SPICE and Julia circuit simulation documentation](https://www.itstorque.com/CircuitDynamics.jl/stable/)
+and the [schematic integration guide](https://www.itstorque.com/CircuitDynamics.jl/stable/companions/#NetlistSchematics.jl).
+The [development documentation](https://www.itstorque.com/CircuitDynamics.jl/dev/)
+tracks unreleased changes.
+
 The pipeline is:
 
 1. Parse component cards and retain their display values and ordered terminals.

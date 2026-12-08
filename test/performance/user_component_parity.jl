@@ -5,7 +5,7 @@ using Random
 using CircuitDynamics
 
 # User components compile to the same constant stamps as built-in ones and run
-# as fast (TODO/17 §2.6-2.7): affine device folding, catalog fast lowering,
+# as fast: affine device folding, catalog fast lowering,
 # inlined @device kernels. Timing uses the median of ABBA blocks
 # ((t_b1+t_b2)/(t_a1+t_a2) for a, b, b, a back to back), which cancels order
 # bias and drift; a failing bound is re-measured once with twice the blocks.
@@ -143,7 +143,7 @@ function ucp_equal_up_to_permutation(cp, cx, rename)
     return true
 end
 
-@testset "User components fold to built-in stamps (TODO/17)" begin
+@testset "User components fold to built-in stamps" begin
     @testset "Capacitor at every layer, $n sections" for n in (2000, 20000)
         asm = Dict(k => ucp_rc(k, n) for k in (:primitive, :catalog, :device, :reference))
         cs = Dict(k => compile_nonlinear(a) for (k, a) in asm)
@@ -205,9 +205,13 @@ end
                 @test rac <= 1.10
                 @test rt <= 1.10
             end
-            rref = ucp_abba(ta, () -> (gc!(); @elapsed(ucp_td(cs[:reference]))), k)
-            println("USER_COMPONENT_PARITY capacitor n=$n unfolded-reference td=$(round(rref, digits=3))")
-            @test rref > 1.2          # the protocol discriminates an unfolded device
+            # The protocol discriminates an unfolded device. Measured on device
+            # evaluation: since the typed TD device-current pass (no per-sample
+            # `device_values`), an unfolded linear device no longer costs
+            # measurably more in fixed-step TD (ratio ≈ 1.0, was ≈ 1.47).
+            rref = ucp_abba(ucp_eval_timer(ca), ucp_eval_timer(cs[:reference]), k)
+            println("USER_COMPONENT_PARITY capacitor n=$n unfolded-reference evaluate=$(round(rref, digits=3))")
+            @test rref > 1.2
         end
     end
 
@@ -351,10 +355,19 @@ end
             evaluate!(eu, x); evaluate!(es, x)
             @test eu.f == es.f && eu.df == es.df
             @test ucp_alloc(eu, x) == 0
+            @test ucp_alloc(es, x) == 0
             if n == 2000 || UCP_PERF
-                r = ucp_ratio(ucp_eval_timer(cs), ucp_eval_timer(cu), 1.10)
-                println("USER_COMPONENT_PARITY diode n=$n evaluate=$(round(r, digits=3))")
+                tu, ts = ucp_eval_timer(cu), ucp_eval_timer(cs)
+                r = ucp_ratio(ts, tu, 1.10)
+                # Both sides are gated: spice.diode evaluates strictly more terms
+                # (breakdown test, depletion and transit-time charge), measured
+                # 1.04–1.08× the user kernel; 1.25 flags a regression of either.
+                rs = ucp_ratio(tu, ts, 1.25)
+                println("USER_COMPONENT_PARITY diode n=$n evaluate=$(round(r, digits=3)) ",
+                    "spice_vs_user=$(round(rs, digits=3)) user_us=$(round(minimum(tu() for _ in 1:5)/50*1e6, digits=1)) ",
+                    "spice_us=$(round(minimum(ts() for _ in 1:5)/50*1e6, digits=1))")
                 @test r <= 1.10
+                @test rs <= 1.25
             end
         end
     end

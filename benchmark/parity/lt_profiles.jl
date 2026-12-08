@@ -1,5 +1,5 @@
-# LTspice tight-profile check (docs/ltspice-parity.md, "Why not the regression gate's tight
-# profile"): the 10-stage CMOS chain deck under several LTspice `.options`
+# LTspice tight-profile check (docs/benchmarks/ltspice-parity.md, "Errors and references": tight
+# LTspice profile): the 10-stage CMOS chain deck under several LTspice `.options`
 # sets, V(c1) on the first falling edge. Needs LTspice.
 #
 #   julia --startup-file=no --project=. benchmark/parity/lt_profiles.jl

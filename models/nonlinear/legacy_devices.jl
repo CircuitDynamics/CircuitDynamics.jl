@@ -41,7 +41,7 @@ function _hb_polynomial_coefficients(coefficients, name)
     coefficients isa AbstractVector{<:Real} ||
         throw(ArgumentError("$name must be a vector of real coefficients"))
     isempty(coefficients) && throw(ArgumentError("$name must not be empty"))
-    return [_hb_real(c, name) for c in coefficients]
+    return [_check_real(c, name; bool=true) for c in coefficients]
 end
 
 """
@@ -77,7 +77,12 @@ device_capacitance(d::PolynomialDevice, v::Real) = last(_hb_polynomial(d.charge_
 # the analytic current/charge laws (hand-written Jacobian, no ForwardDiff), so
 # legacy devices run on the shared evaluator and can be placed in any circuit.
 
+# The legacy protocol is a Float64 law with a first derivative only, so dual
+# (forward-AD) states are rejected explicitly; write a `TerminalDevice`/`@device`
+# for differentiable evaluation.
 @inline function _legacy_values(d::AbstractNonlinearDevice, y)
+    eltype(y) <: ForwardDiff.Dual && throw(ArgumentError("legacy AbstractNonlinearDevice " *
+        "$(nameof(typeof(d))) supports Float64 states only; use a TerminalDevice/@device for forward AD"))
     v = Float64(y[1])-Float64(y[2])
     i = _hb_device_value(device_current(d, v), "device_current")
     q = _hb_device_value(device_charge(d, v), "device_charge")

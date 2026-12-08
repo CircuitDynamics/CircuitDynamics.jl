@@ -26,7 +26,7 @@ function _circuit_spectra(circuit, harmonics, overrides)
 end
 
 function _circuit_harmonics(f0, harmonics)
-    f = _hb_real(f0, "f0"; minimum=0, strict=true)
+    f = _check_real(f0, "f0"; minimum=0, strict=true, bool=true)
     h = _hb_integer(harmonics, "harmonics")
     isfinite(2pi * f * max(h, 1)) || throw(ArgumentError("highest angular frequency must be finite"))
     return f, h

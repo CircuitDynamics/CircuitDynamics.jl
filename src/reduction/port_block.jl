@@ -1,5 +1,5 @@
-# `port_block(::ReducedLinearCircuit)` itself (contract W3-1) is defined with
-# `LinearStateSpaceBlock` in `modeling/blocks/state_space.jl` (Agent L); this
+# `port_block(::ReducedLinearCircuit)` itself is defined with
+# `LinearStateSpaceBlock` in `modeling/blocks/state_space.jl`; this
 # file provides the power-conjugate admittance realization and the
 # instance helper, and does not define `port_block` to avoid a duplicate method.
 export port_block_matrices, port_block_instance
@@ -8,7 +8,7 @@ export port_block_matrices, port_block_instance
     port_block_matrices(r::ReducedLinearCircuit) -> NamedTuple
 
 Descriptor port-admittance realization of a PRIMA/SPRIM-reduced linear circuit
-in the convention of contract W3-1 (`LinearStateSpaceBlock`): port voltages
+in the convention of [`LinearStateSpaceBlock`](@ref): port voltages
 `v` are inputs, port currents `i` *into the block* are outputs,
 
     E ẋ = A x + B v,    i = C x + D v,
@@ -56,8 +56,8 @@ _w31_available() = isdefined(@__MODULE__, :LinearStateSpaceBlock) &&
 `state_space_instance(name, port_block(r); ports)`: a model instance to add to
 a `ModelAssembly`'s `instances`. `ports` binds the block's ports (in the order
 of the reduced circuit's port sources) to nodes of the enclosing circuit.
-Needs the W3-1 API (`LinearStateSpaceBlock`, `port_block`,
-`state_space_instance`); raises `ArgumentError` in builds without it.
+The block folds into the constant matrices of the compiled circuit like any
+linear device.
 """
 function port_block_instance(name, r::ReducedLinearCircuit; ports=port_block_matrices(r).ports)
     _w31_available() ||

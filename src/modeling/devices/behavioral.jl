@@ -368,7 +368,7 @@ function _compile_behavioral(expression::AbstractString; parameters=Dict(), time
         key = lowercase(string(k))
         haskey(params, key) && throw(ArgumentError("duplicate behavioral parameter $key"))
         value = v isa AbstractString ? _spice_number(strip(v)) : v
-        params[key] = _transient_real(value, "behavioral parameter $key")
+        params[key] = _check_real(value, "behavioral parameter $key")
     end
     text = strip(expression)
     isempty(text) && throw(ArgumentError("empty behavioral expression"))

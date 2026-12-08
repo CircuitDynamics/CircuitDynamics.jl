@@ -32,7 +32,7 @@ end
 const LT_BASE_OPTIONS = ".options plotwinsize=0 numdgt=15"
 # Tight reference profile. Not the LTspice regression gate's (which adds abstol=1e-13 vntol=1e-10
 # chgtol=1e-19): with chgtol ≤ 1e-18 LTspice returns a visibly different,
-# non-converging waveform on the MOS inverter chain (docs/ltspice-parity.md).
+# non-converging waveform on the MOS inverter chain (docs/benchmarks/ltspice-parity.md).
 const LT_TIGHT_OPTIONS = ".options reltol=1e-7 trtol=0.1"
 const LT_SEMI_OPTIONS = ".options reltol=1e-6 trtol=0.1"
 

@@ -90,7 +90,7 @@ function solve_transient(circuit::CompiledModelCircuit, times; waveforms=Dict(),
     if initial isa AbstractDict
         values = _transient_overrides(initial, circuit.storage_names, "initial storage")
         initial = isempty(circuit.storage_names) ? nothing : Dict{String,Float64}(name =>
-            _transient_real(get(values, name, 0.0), "initial $name") for name in circuit.storage_names)
+            _check_real(get(values, name, 0.0), "initial $name") for name in circuit.storage_names)
     end
     # Default: one step per output interval (outputs are steps, so the energy
     # identity below is exact).

@@ -180,7 +180,7 @@ Exact port admittance `Y(2πif) = C (2πif E - A)⁻¹ B + D` of a state-space b
 (`f ≥ 0` Hz). A pole on the imaginary axis at `f` is an `ArgumentError`.
 """
 function block_admittance(b::LinearStateSpaceBlock, f::Real)
-    x = _hb_real(f, "state-space block frequency"; minimum=0)
+    x = _check_real(f, "state-space block frequency"; minimum=0, bool=true)
     _ss_states(b) == 0 && return ComplexF64.(b.D)
     b.regular || throw(ArgumentError("state-space block has a singular pencil (e.g. an ideal thru): no port admittance"))
     F = lu((2π*im*x) .* b.E .- b.A; check=false)
@@ -388,7 +388,7 @@ returned as sparse matrices (their size grows with the state count).
 """
 function device_values(m::TerminalDevice{N,S,L,P,<:_StateSpaceKernel}, y) where {N,S,L,P}
     length(y) == L || throw(DimensionMismatch("device $(m.name) has $L local coordinates"))
-    ys = Float64[_transient_real(v, "device coordinate") for v in y]
+    ys = Float64[_check_real(v, "device coordinate") for v in y]
     k = m.kernel
     return (; q=k.dq*ys, f=k.df*ys, dq=copy(k.dq), df=copy(k.df))
 end

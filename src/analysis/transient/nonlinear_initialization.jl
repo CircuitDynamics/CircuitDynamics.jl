@@ -28,7 +28,9 @@ Reusable workspace for repeated index-1 rates (TD output samples). The matrix
 are a precomputed linear combination of `nonzeros(ev.dq)`/`nonzeros(ev.df)`
 (no sparse products, one symbolic factorization per run). Same arithmetic as
 `_nl_rate_from!` up to summation order; dense storage when the pattern is
-denser than 20 % (as there).
+denser than 20 % (as there). The numeric factorization is reused while the
+matrix values are unchanged (linear circuits, folded devices, piecewise
+constant device Jacobians): identical solves without refactoring.
 """
 struct _NLRateWorkspace{M<:AbstractMatrix{Float64}}
     J::M
@@ -48,6 +50,8 @@ struct _NLRateWorkspace{M<:AbstractMatrix{Float64}}
     tmp::Vector{Float64}
     out::Vector{Float64}
     cache::LinearSolveCache
+    factored::Vector{Float64}       # values of the current factorization
+    valid::Base.RefValue{Bool}
 end
 
 function _nl_nz_index(S::SparseMatrixCSC, i, j)
@@ -93,7 +97,7 @@ function _NLRateWorkspace(c, ev::NonlinearEvaluator)
     end
     return _NLRateWorkspace(J, zeros(nnz(S)), linear, index[q], sources[q], coefficients[q],
         index[f], sources[f], coefficients[f], D, A, target, zeros(n), zeros(n), zeros(n), zeros(n),
-        LinearSolveCache(context="nonlinear index-1 derivative"))
+        LinearSolveCache(context="nonlinear index-1 derivative"), zeros(nnz(S)), Ref(false))
 end
 
 # Row permutation `target` (stacked row -> position) placing each row on a
@@ -165,8 +169,9 @@ function _nl_rate_fill!(J::Matrix, w)
     return J
 end
 
-"""Index-1 rate into `w.out` (`ev` must hold the evaluation at the state)."""
-function _nl_rate_from!(w::_NLRateWorkspace, ev::NonlinearEvaluator, rhs, rhsrate)
+# Fill [D·∂q; A·∂f] at the evaluation in `ev` and factorize it unless the
+# values equal those of the current factorization.
+function _nl_rate_matrix!(w::_NLRateWorkspace, ev::NonlinearEvaluator)
     vals, dqv, dfv = w.values, nonzeros(ev.dq), nonzeros(ev.df)
     fill!(vals, 0.0)
     @inbounds for t in eachindex(w.qindex)
@@ -175,6 +180,18 @@ function _nl_rate_from!(w::_NLRateWorkspace, ev::NonlinearEvaluator, rhs, rhsrat
     @inbounds for t in eachindex(w.findex)
         vals[w.findex[t]] += w.fcoefficient[t] * dfv[w.fsource[t]]
     end
+    if !(w.valid[] && vals == w.factored)
+        w.valid[] = false
+        factorize!(w.cache, _nl_rate_fill!(w.J, w);
+            context="nonlinear index-1 derivative (singular or higher-index topology)")
+        copyto!(w.factored, vals)
+        w.valid[] = true
+    end
+    return w
+end
+
+"""Index-1 rate into `w.out` (`ev` must hold the evaluation at the state)."""
+function _nl_rate_from!(w::_NLRateWorkspace, ev::NonlinearEvaluator, rhs, rhsrate)
     r = size(w.D, 1)
     @. w.tmp = rhs - ev.f
     mul!(view(w.stacked, 1:r), w.D, w.tmp)
@@ -182,8 +199,7 @@ function _nl_rate_from!(w::_NLRateWorkspace, ev::NonlinearEvaluator, rhs, rhsrat
     @inbounds for s in eachindex(w.target)
         w.b[w.target[s]] = w.stacked[s]
     end
-    factorize!(w.cache, _nl_rate_fill!(w.J, w);
-        context="nonlinear index-1 derivative (singular or higher-index topology)")
+    _nl_rate_matrix!(w, ev)
     return solve!(w.out, w.cache, w.b)
 end
 
@@ -210,8 +226,8 @@ end
 # (no SVD). Semantics and errors follow `_nl_newton`.
 function _nl_init_newton(evaluate, initial, scales; atol, rtol, maxiter, max_backtracks=40,
         xtol_abs=nothing, xtol_rel=1e-3)
-    a = _transient_real(atol, "Newton atol"; minimum=0)
-    r = _transient_real(rtol, "Newton rtol"; minimum=0)
+    a = _check_real(atol, "Newton atol"; minimum=0)
+    r = _check_real(rtol, "Newton rtol"; minimum=0)
     iterations = _hb_integer(maxiter, "maxiter")
     tolerance = a + r
     tolerance > 0 && isfinite(tolerance) || throw(ArgumentError("Newton tolerance must be finite and positive"))
@@ -266,7 +282,7 @@ _nl_hold_names(c) = lowercase.(vcat(c.storage_names, ["v($n)" for n in c.nodes],
 # constraints solved, differential rows free (exact index-1 initialization).
 function _nl_storage_initialize(c, values, rhs; guess, atol, rtol, maxiter,
         xtol_abs=nothing, xtol_rel=1e-3)
-    target = [_transient_real(values[lowercase(key)],"initial $key") for key in c.storage_names]
+    target = [_check_real(values[lowercase(key)],"initial $key") for key in c.storage_names]
     physical = c.storage \ target
     norm((c.storage*physical-target)./_nl_scale.(c.storage_units),Inf) <= atol+rtol*max(1,norm(target./_nl_scale.(c.storage_units),Inf)) ||
         throw(CircuitSolveError("inconsistent physical storage constraints (capacitor loops/shared phase coordinates)"))
@@ -304,8 +320,8 @@ undetermined by the circuit (DC-floating nodes) raise `CircuitSolveError`.
 function _nl_hold_initialize(c, values, rhs, sources; guess, atol, rtol, maxiter,
         xtol_abs=nothing, xtol_rel=1e-3)
     n = length(c.unknown_names)
-    a = _transient_real(atol, "Newton atol"; minimum=0)
-    r = _transient_real(rtol, "Newton rtol"; minimum=0)
+    a = _check_real(atol, "Newton atol"; minimum=0)
+    r = _check_real(rtol, "Newton rtol"; minimum=0)
     iterations = _hb_integer(maxiter, "maxiter")
     tolerance = a + r*max(1, norm(rhs ./ c.row_scales, Inf))
     x = if guess !== nothing
@@ -328,7 +344,7 @@ function _nl_hold_initialize(c, values, rhs, sources; guess, atol, rtol, maxiter
     HI, HJ, HV = Int[], Int[], Float64[]
     target, hscale = zeros(m), zeros(m)
     for (k, name) in enumerate(names)
-        target[k] = _transient_real(values[name], "initial $name")
+        target[k] = _check_real(values[name], "initial $name")
         if haskey(storage, name)
             j = storage[name]
             h = Vector(St[:, j])
@@ -469,12 +485,12 @@ integration tolerance). Circuits whose time-stepping matrix is singular too
 function initialize_nonlinear(c::CompiledNonlinearCircuit;initial=nothing,t=0.0,
         waveforms=Dict(),guess=nothing,atol=1e-10,rtol=1e-8,maxiter=80,
         xtol_abs=nothing,reltol=1e-3)
-    time = _transient_real(t,"initial time";minimum=0)
+    time = _check_real(t,"initial time";minimum=0)
     laws = _nl_laws(c,waveforms)
     _,rhs,rate = _nl_inputs(c,laws,time)
     xtol = xtol_abs === nothing ? nothing : _nl_tolerance_vector(
         _dc_xtol_abs(c,1e-6,1e-12),c.unknown_names,c.unknown_units,xtol_abs,"xtol_abs")
-    xtol_rel = _transient_real(reltol,"reltol";minimum=0)
+    xtol_rel = _check_real(reltol,"reltol";minimum=0)
     if initial === nothing
         op = solve_dc(c;sources=Dict(l.name=>_nl_law_value(l.law,time) for l in laws),
             initial=guess,atol,rtol,maxiter,xtol_abs=xtol,reltol=xtol_rel)

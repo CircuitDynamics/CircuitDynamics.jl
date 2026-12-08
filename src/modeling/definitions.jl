@@ -11,7 +11,7 @@ struct SIValue
     unit::Symbol
     function SIValue(value, unit::Symbol)
         unit in _MODEL_UNITS || throw(ArgumentError("unsupported SI unit $unit"))
-        new(_transient_real(value, "SI value"), unit)
+        new(_check_real(value, "SI value"), unit)
     end
 end
 
@@ -32,7 +32,7 @@ struct ModelParameter
             strict_lower isa Bool && strict_upper isa Bool || throw(ArgumentError("bounds must be real and strictness flags boolean"))
         lo, hi = Float64(lower), Float64(upper)
         !isnan(lo) && !isnan(hi) && lo <= hi || throw(ArgumentError("invalid parameter bounds"))
-        value = _transient_real(default, "default $key")
+        value = _check_real(default, "default $key")
         (strict_lower ? value > lo : value >= lo) &&
             (strict_upper ? value < hi : value <= hi) || throw(ArgumentError("default $key is outside bounds"))
         new(key, unit, value, lo, hi, strict_lower, strict_upper)
@@ -166,4 +166,41 @@ function _declare_catalog!(factory::Function, catalog::Symbol, definition::Abstr
     startswith(id, "nonlinear.") && (_BUILTIN_NONLINEAR_FACTORIES[key] = factory)
     catalog == :semiconductor && (_BUILTIN_DEVICE_FACTORIES[key] = factory)
     return d
+end
+
+# Declared parameter tables: `(name=(unit="…", default=…, lower=…, upper=…,
+# strict_lower=…, strict_upper=…), …)` (bounds optional). One table per model
+# is the single source of units, defaults and bounds: constructors read it with
+# `_declared_values` and the catalog declaration with `_parameter_table`.
+
+_parameter_table(specs::NamedTuple) = [(; name=string(k), s...) for (k, s) in pairs(specs)]
+
+# Bounds are checked on the primal value; with `generic=true` a forward-mode
+# dual (finite value and partials) is returned unchanged so device parameters
+# can carry tangents (forward parameter AD), otherwise a `Float64`.
+function _check_declared(name::Symbol, s::NamedTuple, value; generic::Bool=false)
+    dual = generic && value isa ForwardDiff.Dual
+    dual && !_circuit_finite(value) && throw(ArgumentError("$name must be finite (value and partials)"))
+    x = _check_real(dual ? _circuit_primal(value) : value, string(name))
+    lo, hi = Float64(get(s, :lower, -Inf)), Float64(get(s, :upper, Inf))
+    slo, shi = get(s, :strict_lower, false), get(s, :strict_upper, false)
+    (slo ? x > lo : x >= lo) || throw(ArgumentError("$name must be $(slo ? ">" : "≥") $lo, got $x"))
+    (shi ? x < hi : x <= hi) || throw(ArgumentError("$name must be $(shi ? "<" : "≤") $hi, got $x"))
+    return dual ? value : x
+end
+
+"""
+    _declared_values(specs, kw; generic=false) -> NamedTuple
+
+Validated values of every declared parameter (`kw` overrides the declared
+defaults; unknown names are an `ArgumentError`): `Float64`, or with
+`generic=true` forward-mode duals kept as given.
+"""
+function _declared_values(specs::NamedTuple{names}, kw; generic::Bool=false) where names
+    for k in keys(kw)
+        k in names || throw(ArgumentError("unknown parameter $k (declared: $(join(names, ", ")))"))
+    end
+    return NamedTuple{names}(map(names, values(specs)) do name, s
+        _check_declared(name, s, haskey(kw, name) ? kw[name] : s.default; generic)
+    end)
 end

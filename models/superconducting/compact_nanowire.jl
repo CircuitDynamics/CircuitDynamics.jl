@@ -3,14 +3,6 @@ export NanowireIntegrationError, critical_current, nanowire_resistance
 export nanowire_impedance, nanowire_network, simulate_snspd, simulate_ntron
 export pulse_energy
 
-function _nw_number(value, name; positive=false, nonnegative=false)
-    x = Float64(value)
-    isfinite(x) || throw(ArgumentError("$name must be finite"))
-    positive && x <= 0 && throw(ArgumentError("$name must be positive"))
-    nonnegative && x < 0 && throw(ArgumentError("$name must be nonnegative"))
-    return x
-end
-
 """
     Nanowire(; inductance, heat_capacity, thermal_conductance,
              bath_temperature, critical_temperature, critical_current,
@@ -24,7 +16,7 @@ fractions of Tc and Ic(T); `critical_current` is the zero-temperature current
 scale for the built-in curve. Optional laws have signatures `(wire,T) -> A`,
 `(wire,I,T) -> Ω`, and `(wire,T) -> W`, respectively. This is a reduced-order
 electrothermal model, not a distributed SPICE implementation or a calibrated
-detector. See `docs/nanowires.md` for equations and limitations.
+detector. See the Superconducting nanowires page of the manual (https://www.itstorque.com/CircuitDynamics.jl/stable/nanowires/) for equations and limitations.
 """
 struct Nanowire{F,R,H}
     inductance::Float64
@@ -57,18 +49,18 @@ function Nanowire(; inductance, heat_capacity, thermal_conductance,
                   temperature_width=0.05, current_width=0.02,
                   critical_current_law=nothing, resistance_law=nothing,
                   heat_loss_law=nothing)
-    L = _nw_number(inductance, "inductance"; positive=true)
-    C = _nw_number(heat_capacity, "heat_capacity"; positive=true)
-    G = _nw_number(thermal_conductance, "thermal_conductance"; positive=true)
-    Tb = _nw_number(bath_temperature, "bath_temperature"; positive=true)
-    Tc = _nw_number(critical_temperature, "critical_temperature"; positive=true)
+    L = _check_real(inductance, "inductance"; minimum=0, strict=true, bool=true)
+    C = _check_real(heat_capacity, "heat_capacity"; minimum=0, strict=true, bool=true)
+    G = _check_real(thermal_conductance, "thermal_conductance"; minimum=0, strict=true, bool=true)
+    Tb = _check_real(bath_temperature, "bath_temperature"; minimum=0, strict=true, bool=true)
+    Tc = _check_real(critical_temperature, "critical_temperature"; minimum=0, strict=true, bool=true)
     Tb < Tc || throw(ArgumentError("bath_temperature must be below critical_temperature"))
-    Ic = _nw_number(critical_current, "critical_current"; positive=true)
-    Rn = _nw_number(normal_resistance, "normal_resistance"; positive=true)
-    R0 = _nw_number(residual_resistance, "residual_resistance"; nonnegative=true)
+    Ic = _check_real(critical_current, "critical_current"; minimum=0, strict=true, bool=true)
+    Rn = _check_real(normal_resistance, "normal_resistance"; minimum=0, strict=true, bool=true)
+    R0 = _check_real(residual_resistance, "residual_resistance"; minimum=0, bool=true)
     R0 <= Rn || throw(ArgumentError("residual_resistance must not exceed normal_resistance"))
-    tw = _nw_number(temperature_width, "temperature_width"; positive=true)
-    iw = _nw_number(current_width, "current_width"; positive=true)
+    tw = _check_real(temperature_width, "temperature_width"; minimum=0, strict=true, bool=true)
+    iw = _check_real(current_width, "current_width"; minimum=0, strict=true, bool=true)
     tw < 1 && iw < 1 || throw(ArgumentError("transition widths must be below one"))
     return Nanowire(L, C, G, Tb, Tc, Ic, Rn, R0, tw, iw,
                     critical_current_law, resistance_law, heat_loss_law)
@@ -80,8 +72,8 @@ struct SNSPD{W<:Nanowire}
     bias_current::Float64
     load_resistance::Float64
     function SNSPD(wire::W; bias_current, load_resistance=50) where {W<:Nanowire}
-        new{W}(wire, _nw_number(bias_current, "bias_current"),
-               _nw_number(load_resistance, "load_resistance"; positive=true))
+        new{W}(wire, _check_real(bias_current, "bias_current"; bool=true),
+               _check_real(load_resistance, "load_resistance"; minimum=0, strict=true, bool=true))
     end
 end
 
@@ -105,11 +97,11 @@ struct NTron{G<:Nanowire,C<:Nanowire}
                    channel_bias_current, gate_load_resistance=50,
                    channel_load_resistance=50, thermal_coupling) where {G<:Nanowire,C<:Nanowire}
         new{G,C}(gate, channel,
-                 _nw_number(gate_bias_current, "gate_bias_current"),
-                 _nw_number(channel_bias_current, "channel_bias_current"),
-                 _nw_number(gate_load_resistance, "gate_load_resistance"; positive=true),
-                 _nw_number(channel_load_resistance, "channel_load_resistance"; positive=true),
-                 _nw_number(thermal_coupling, "thermal_coupling"; nonnegative=true))
+                 _check_real(gate_bias_current, "gate_bias_current"; bool=true),
+                 _check_real(channel_bias_current, "channel_bias_current"; bool=true),
+                 _check_real(gate_load_resistance, "gate_load_resistance"; minimum=0, strict=true, bool=true),
+                 _check_real(channel_load_resistance, "channel_load_resistance"; minimum=0, strict=true, bool=true),
+                 _check_real(thermal_coupling, "thermal_coupling"; minimum=0, bool=true))
     end
 end
 
@@ -135,16 +127,16 @@ struct GalvanicNTron{G<:Nanowire,C<:Nanowire}
             channel_load_resistance=50, thermal_coupling=0,
             drain_inductance_fraction=0.5,
             drain_resistance_fraction=0.5) where {G<:Nanowire,C<:Nanowire}
-        lf = _nw_number(drain_inductance_fraction, "drain_inductance_fraction")
-        rf = _nw_number(drain_resistance_fraction, "drain_resistance_fraction")
+        lf = _check_real(drain_inductance_fraction, "drain_inductance_fraction"; bool=true)
+        rf = _check_real(drain_resistance_fraction, "drain_resistance_fraction"; bool=true)
         0 < lf < 1 || throw(ArgumentError("drain_inductance_fraction must lie strictly between zero and one"))
         0 <= rf <= 1 || throw(ArgumentError("drain_resistance_fraction must lie between zero and one"))
         new{G,C}(gate, channel,
-            _nw_number(gate_bias_current, "gate_bias_current"),
-            _nw_number(channel_bias_current, "channel_bias_current"),
-            _nw_number(gate_load_resistance, "gate_load_resistance"; positive=true),
-            _nw_number(channel_load_resistance, "channel_load_resistance"; positive=true),
-            _nw_number(thermal_coupling, "thermal_coupling"; nonnegative=true), lf, rf)
+            _check_real(gate_bias_current, "gate_bias_current"; bool=true),
+            _check_real(channel_bias_current, "channel_bias_current"; bool=true),
+            _check_real(gate_load_resistance, "gate_load_resistance"; minimum=0, strict=true, bool=true),
+            _check_real(channel_load_resistance, "channel_load_resistance"; minimum=0, strict=true, bool=true),
+            _check_real(thermal_coupling, "thermal_coupling"; minimum=0, bool=true), lf, rf)
     end
 end
 
@@ -154,9 +146,9 @@ struct EnergyPulse
     duration::Float64
     energy::Float64
     function EnergyPulse(start, duration, energy)
-        t = _nw_number(start, "pulse start"; nonnegative=true)
-        d = _nw_number(duration, "pulse duration"; positive=true)
-        e = _nw_number(energy, "pulse energy"; nonnegative=true)
+        t = _check_real(start, "pulse start"; minimum=0, bool=true)
+        d = _check_real(duration, "pulse duration"; minimum=0, strict=true, bool=true)
+        e = _check_real(energy, "pulse energy"; minimum=0, bool=true)
         isfinite(t + d) && t + d > t ||
             throw(ArgumentError("pulse duration must have a representable finite endpoint"))
         isfinite(e / (t+d-t)) || throw(ArgumentError("pulse power must be finite"))
@@ -170,9 +162,9 @@ struct CurrentPulse
     duration::Float64
     amplitude::Float64
     function CurrentPulse(start, duration, amplitude)
-        t = _nw_number(start, "pulse start"; nonnegative=true)
-        d = _nw_number(duration, "pulse duration"; positive=true)
-        a = _nw_number(amplitude, "pulse amplitude")
+        t = _check_real(start, "pulse start"; minimum=0, bool=true)
+        d = _check_real(duration, "pulse duration"; minimum=0, strict=true, bool=true)
+        a = _check_real(amplitude, "pulse amplitude"; bool=true)
         isfinite(t + d) && t + d > t ||
             throw(ArgumentError("pulse duration must have a representable finite endpoint"))
         new(t, d, a)
@@ -181,7 +173,7 @@ end
 
 """Exact overlap integral in joules (including partial pulses)."""
 function pulse_energy(p::EnergyPulse, t0::Real, t1::Real)
-    a, b = _nw_number(t0, "t0"), _nw_number(t1, "t1")
+    a, b = _check_real(t0, "t0"; bool=true), _check_real(t1, "t1"; bool=true)
     b >= a || throw(ArgumentError("t1 must not precede t0"))
     endpoint = p.start + p.duration
     overlap = max(0.0, min(b, endpoint) - max(a, p.start))
@@ -197,8 +189,8 @@ local thermal-node temperature: a reduced-order extension, not an upstream
 moving-boundary resistance or retrapping law.
 """
 function critical_current(w::Nanowire, temperature::Real)
-    T = _nw_number(temperature, "temperature"; positive=true)
-    return _nw_number(_nw_critical_current(w, T), "critical-current law result"; nonnegative=true)
+    T = _check_real(temperature, "temperature"; minimum=0, strict=true, bool=true)
+    return _check_real(_nw_critical_current(w, T), "critical-current law result"; minimum=0, bool=true)
 end
 
 # Physics laws, generic in the number type (the transient device evaluates them
@@ -224,10 +216,10 @@ _nw_loss(w, T) = w.heat_loss_law === nothing ? w.thermal_conductance * (T - w.ba
 
 """Instantaneous phenomenological wire resistance in ohms."""
 function nanowire_resistance(w::Nanowire, current::Real, temperature::Real)
-    I = _nw_number(current, "current")
-    T = _nw_number(temperature, "temperature"; positive=true)
+    I = _check_real(current, "current"; bool=true)
+    T = _check_real(temperature, "temperature"; minimum=0, strict=true, bool=true)
     w.resistance_law !== nothing &&
-        return _nw_number(w.resistance_law(w, I, T), "resistance law result"; nonnegative=true)
+        return _check_real(w.resistance_law(w, I, T), "resistance law result"; minimum=0, bool=true)
     critical_current(w, T)   # validates a custom critical-current law
     return _nw_resistance(w, I, T)
 end
@@ -235,7 +227,7 @@ end
 function _nw_heat_loss(w, T)
     w.heat_loss_law === nothing && !isfinite(_nw_loss(w, T)) &&
         throw(_NanowireStepError("bath power overflowed"))
-    loss = _nw_number(_nw_loss(w, T), "heat-loss law result")
+    loss = _check_real(_nw_loss(w, T), "heat-loss law result"; bool=true)
     (T - w.bath_temperature) * loss >= 0 ||
         throw(ArgumentError("heat-loss law must transfer heat toward the bath"))
     return loss
@@ -249,7 +241,7 @@ electrothermal feedback or predict transient detection from an S-parameter model
 """
 function nanowire_impedance(w::Nanowire, frequency::Real;
                             current=0, temperature=w.bath_temperature)
-    f = _nw_number(frequency, "frequency"; nonnegative=true)
+    f = _check_real(frequency, "frequency"; minimum=0, bool=true)
     z = complex(nanowire_resistance(w, current, temperature), 2π*f*w.inductance)
     isfinite(z) || throw(ArgumentError("frequency-domain impedance overflowed"))
     return z
@@ -420,10 +412,10 @@ function nanowire_network(d::GalvanicNTron, f::Frequency; gate_current=0,
         drain_current=0, gate_temperature=d.gate.bath_temperature,
         channel_temperature=d.channel.bath_temperature, z0::Real=50,
         name="frozen galvanic n-tron")
-    currents = [_nw_number(gate_current, "gate_current"),
-                _nw_number(drain_current, "drain_current")]
-    temperatures = [_nw_number(gate_temperature, "gate_temperature"; positive=true),
-                    _nw_number(channel_temperature, "channel_temperature"; positive=true)]
+    currents = [_check_real(gate_current, "gate_current"; bool=true),
+                _check_real(drain_current, "drain_current"; bool=true)]
+    temperatures = [_check_real(gate_temperature, "gate_temperature"; minimum=0, strict=true, bool=true),
+                    _check_real(channel_temperature, "channel_temperature"; minimum=0, strict=true, bool=true)]
     s = _nw_segments(d, currents, temperatures)
     elements = NetlistElement[]
     for (label, positive, negative, inductance, resistance) in

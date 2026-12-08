@@ -64,7 +64,7 @@ end
 
 _zero_constitutive_callback(y) = 0.0
 
-# Domain hooks of branch models (TODO/17 E5): analyses call these for every
+# Domain hooks of branch models: analyses call these for every
 # branch instead of testing for particular models; the defaults accept
 # everything. Restricted domains (the librating Josephson phase) implement them
 # next to the model (`models/nonlinear/josephson.jl`).

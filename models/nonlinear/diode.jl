@@ -12,10 +12,8 @@ struct Diode <: AbstractNonlinearDevice
     saturation_current::Float64
     thermal_voltage::Float64
     ideality::Float64
-    function Diode(; saturation_current=1e-12, thermal_voltage=0.02585, ideality=1.0)
-        is = _hb_real(saturation_current, "saturation_current"; minimum=0, strict=true)
-        vt = _hb_real(thermal_voltage, "thermal_voltage"; minimum=0, strict=true)
-        n = _hb_real(ideality, "ideality"; minimum=0, strict=true)
+    function Diode(; kw...)
+        is, vt, n = _declared_values(_DIODE_LAW_PARAMETERS, kw)
         isfinite(n*vt) && n*vt > 0 ||
             throw(ArgumentError("ideality*thermal_voltage must be finite and positive"))
         new(is, vt, n)
@@ -24,7 +22,8 @@ end
 
 """
 Shockley junction current `is*(exp(v/nvt)-1)`, the one diode law shared by
-`Diode`, `DiodeModel` (`nonlinear.diode`) and `SpiceDiode` (`spice.diode`).
+`Diode`, `DiodeModel` (`nonlinear.diode`), `SpiceDiode` (`spice.diode`) and the
+junctions of `SpiceBJT`, `SpiceJFET` and `SpiceMOSFET`.
 `is*expm1(v/nvt)` (the SPICE form) while `exp(v/nvt)` is representable; beyond,
 log scaling keeps the current finite when `is*exp(v/nvt)` is. Generic in `v`
 (ForwardDiff duals).
@@ -72,8 +71,11 @@ No reverse breakdown, depletion-charge fit or noise is inferred. Newton steps of
 the junction voltage are limited with SPICE `pnjlim` (see `limit_step!`).
 """
 function DiodeModel(d::Diode=Diode(); capacitance=0.0, transit_time=0.0)
-    c = _transient_real(capacitance,"diode capacitance";minimum=0)
-    tau = _transient_real(transit_time,"transit time";minimum=0)
+    # Charge-free by default (the catalog `nonlinear.diode` declares 1 pF);
+    # bounds from the declared table.
+    spec = _NONLINEAR_DIODE_PARAMETERS
+    c = _check_declared(:capacitance, spec.capacitance, capacitance)
+    tau = _check_declared(:transit_time, spec.transit_time, transit_time)
     kernel = _DiodeKernel(d,c,tau)
     energy_coefficients = [(k-1)/factorial(k) for k in 2:12]
     energy = function(y)
@@ -97,6 +99,16 @@ _catalog_diode(p) = DiodeModel(Diode(saturation_current=p["saturation_current"],
     thermal_voltage=p["thermal_voltage"],ideality=p["ideality"]);
     capacitance=p["capacitance"],transit_time=p["transit_time"])
 
+# Declared parameters (units, defaults, bounds): read by the constructor and
+# the catalog declaration.
+const _DIODE_LAW_PARAMETERS = (
+    saturation_current=(unit="ampere", default=1.0e-12, lower=0, strict_lower=true),
+    thermal_voltage=(unit="volt", default=0.02585, lower=0, strict_lower=true),
+    ideality=(unit="one", default=1.0, lower=0, strict_lower=true))
+const _NONLINEAR_DIODE_PARAMETERS = (; _DIODE_LAW_PARAMETERS...,
+    capacitance=(unit="farad", default=1.0e-12, lower=0),
+    transit_time=(unit="second", default=0.0, lower=0))
+
 # Catalog declaration (generates the TOML catalog entry; see `write_model_catalog`).
 _declare_catalog!(_catalog_diode, :main, "diode";
     id="nonlinear.diode", version=1,
@@ -104,11 +116,7 @@ _declare_catalog!(_catalog_diode, :main, "diode";
     capabilities=["dc", "ac", "td", "hb"],
     validity="Smooth finite exponential regime; no breakdown or depletion fitting. Charge=C*v+tau*i(v).",
     energy="passive", noise="unsupported",
-    parameters=[
-        (name="saturation_current", unit="ampere", default=1.0e-12, lower=0, strict_lower=true),
-        (name="thermal_voltage", unit="volt", default=0.02585, lower=0, strict_lower=true),
-        (name="ideality", unit="one", default=1.0, lower=0, strict_lower=true),
-        (name="capacitance", unit="farad", default=1.0e-12, lower=0),
-        (name="transit_time", unit="second", default=0.0, lower=0)],
+    parameters=_parameter_table(_NONLINEAR_DIODE_PARAMETERS),
+
     ports=[
         (name="branch", positive="p", negative="n")])

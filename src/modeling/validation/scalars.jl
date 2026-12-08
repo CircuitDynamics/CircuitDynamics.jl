@@ -21,8 +21,16 @@ function _hb_integer(value, name; minimum=0)
     return Int(value)
 end
 
-function _hb_real(value, name; minimum=-Inf, strict=false)
-    value isa Real || throw(ArgumentError("$name must be real"))
+"""
+    _check_real(value, name; minimum=-Inf, strict=false, bool=false) -> Float64
+
+The one scalar validator: a finite real at least (or, `strict`, greater than)
+`minimum`, returned as `Float64`; anything else is an `ArgumentError` naming
+`name`. `Bool` values are rejected unless `bool=true` (the frequency-domain
+and nanowire parameters historically accepted them).
+"""
+function _check_real(value, name; minimum=-Inf, strict=false, bool::Bool=false)
+    value isa Real && (bool || !(value isa Bool)) || throw(ArgumentError("$name must be real"))
     x = Float64(value)
     isfinite(x) || throw(ArgumentError("$name must be finite"))
     (strict ? x > minimum : x >= minimum) ||

@@ -1,7 +1,7 @@
 # Superconducting models as event devices on the unified adaptive TD engine
 #: the hybrid hotspot (moving normal domain) attached to a
 # netlist inductor, behind `solve_transient(::LinearCircuit; nanowires=...)`.
-# See docs/transient-events.md.
+# See the Superconducting nanowires page of the manual.
 
 # Mode of one hotspot: superconducting or normal; in the normal mode the
 # resistance may be pinned at a bound (`pin = 1` at Rnormal, `-1` at 0).
@@ -45,10 +45,10 @@ function event_guards!(g, ::_HotspotKernel, p, y, t)
     i, R = y[3], y[4]/p.kappa
     m = p.mode
     if !m.normal
-        g[1] = abs(i) - p.isw + p.gain*abs(_hs_trigger(p, t))
+        g[1] = _mb_switch_guard(i, _hs_trigger(p, t), p.isw, p.gain)
         g[2] = g[3] = -1.0
     else
-        g[1] = p.retrap - abs(i)
+        g[1] = _mb_retrap_guard(i, p.retrap)
         # Release guards in ohms (rate scaled by Rnormal/prefactor).
         scaled = _mb_rate_law(p, i)*p.rnormal/p.prefactor
         g[2] = m.pin == 0 ? R - p.rnormal : m.pin == 1 ? -scaled : -1.0
@@ -85,34 +85,26 @@ event_state(::_HotspotKernel, p) = (p.mode.normal, p.mode.pin)
 event_state!(::_HotspotKernel, p, s) = ((p.mode.normal, p.mode.pin) = s; nothing)
 event_guard_scale(::_HotspotKernel, p, k) = k == 1 ? 0.01*p.retrap : 0.01*p.rnormal
 
-function _hotspot_matrix(circuit, devices, resistances)
-    matrix = copy(circuit.K)
-    for (k, device) in enumerate(devices)
-        matrix[device.row, device.row] -= resistances[k]
-    end
-    return matrix
-end
-
 # Validated hotspot inputs shared by the legacy integrator and the unified
 # event-device engine (same checks and error messages).
 function _hotspot_setup(circuit, times; waveforms, method, maxstep, breakpoints, maxsteps,
         initial_atol, initial_rtol, nanowires, rtol, atol, resistance_atol, minstep, maxiters)
     samples = collect(times)
     samples isa AbstractVector || throw(ArgumentError("times must be one-dimensional"))
-    time = [_transient_real(t, "output time"; minimum=0) for t in samples]
+    time = [_check_real(t, "output time"; minimum=0) for t in samples]
     length(time) >= 2 && all(>(0), diff(time)) ||
         throw(ArgumentError("times must contain at least two strictly increasing samples"))
     method in (:trapezoidal, :backward_euler) ||
         throw(ArgumentError("method must be :trapezoidal or :backward_euler"))
-    rtol = _transient_real(rtol, "rtol"; minimum=0, strict=true)
+    rtol = _check_real(rtol, "rtol"; minimum=0, strict=true)
     rtol < 1 || throw(ArgumentError("rtol must be below one"))
-    atol = _transient_real(atol, "atol"; minimum=0, strict=true)
-    resistance_atol = _transient_real(resistance_atol, "resistance_atol"; minimum=0, strict=true)
-    initial_atol = _transient_real(initial_atol, "initial_atol"; minimum=0)
-    initial_rtol = _transient_real(initial_rtol, "initial_rtol"; minimum=0)
-    floor_step = _transient_real(minstep, "minstep"; minimum=0, strict=true)
+    atol = _check_real(atol, "atol"; minimum=0, strict=true)
+    resistance_atol = _check_real(resistance_atol, "resistance_atol"; minimum=0, strict=true)
+    initial_atol = _check_real(initial_atol, "initial_atol"; minimum=0)
+    initial_rtol = _check_real(initial_rtol, "initial_rtol"; minimum=0)
+    floor_step = _check_real(minstep, "minstep"; minimum=0, strict=true)
     limit = maxstep === nothing ? (last(time)-first(time))/1000 :
-            _transient_real(maxstep, "maxstep"; minimum=0, strict=true)
+            _check_real(maxstep, "maxstep"; minimum=0, strict=true)
     floor_step <= limit || throw(ArgumentError("minstep must not exceed maxstep"))
     count_limit = _hb_integer(maxsteps, "maxsteps"; minimum=1)
     iteration_limit = _hb_integer(maxiters, "maxiters"; minimum=1)
@@ -147,7 +139,7 @@ function _hotspot_setup(circuit, times; waveforms, method, maxstep, breakpoints,
     end
     points = collect(breakpoints)
     points isa AbstractVector || throw(ArgumentError("breakpoints must be one-dimensional"))
-    breaks = [_transient_real(t, "breakpoint"; minimum=first(time)) for t in points]
+    breaks = [_check_real(t, "breakpoint"; minimum=first(time)) for t in points]
     all(<=(last(time)), breaks) || throw(ArgumentError("breakpoints must lie within the output interval"))
     for law in laws
         append!(breaks, source_breakpoints(law.law, first(time), last(time)))
@@ -198,32 +190,35 @@ function _solve_hotspot(circuit, times; waveforms, initial, method, maxstep,
         Netlist(elements; ports=circuit.netlist.ports, title=circuit.netlist.title); instances))
     unknown = Dict(u => k for (k, u) in enumerate(c.unknown_names))
     srow = Dict(h => unknown["$(names[h]).s"] for h in keys(names))
-    # Initial point exactly as the legacy engine: storage/DC solve of the
-    # circuit with the initial hotspot resistances as fixed resistors, then
-    # the device coordinates (`v(mid) = v(n) + R*i`, `s = kappa*R`).
-    m = size(circuit.K, 1)
-    resistances = [d.attachment.initial_resistance for d in devices]
-    modified = LinearCircuit(circuit.netlist, circuit.nodes, circuit.branches,
-        _hotspot_matrix(circuit, devices, resistances), circuit.E, circuit.source_stamps)
-    branches = _transient_branches(circuit)
-    _, rhs = _transient_inputs(laws, m, first(time))
-    x0 = _transient_initial(modified, _transient_descriptor(modified, branches), branches, initial, rhs,
-        setup.initial_atol, setup.initial_rtol)
-    init = zeros(length(c.unknown_names))
-    for k in 1:m
-        name = k <= length(circuit.nodes) ? "v:$(circuit.nodes[k])" : "i:$(circuit.branches[k-length(circuit.nodes)])"
-        init[unknown[name]] = x0[k]
+    # Initial point as the legacy engine, by the engine's own initialization:
+    # every hotspot resistance held at its initial value (`s = kappa*R0`) and,
+    # with an `initial` dictionary, every netlist storage value held (unlisted
+    # ones at zero; exact storage initialization), otherwise the DC point.
+    init = Dict{String,Float64}(srow_name => kappa*d.attachment.initial_resistance
+        for (srow_name, d) in (("$(names[d.name]).s", d) for d in devices))
+    if initial !== nothing
+        storage = [e.name for e in circuit.netlist.elements if e.kind in (:L, :C)]
+        given = _transient_overrides(initial, storage, "initial storage")
+        for name in storage
+            init[name] = _check_real(get(given, name, 0.0), "initial $name")
+        end
     end
-    for (k, d) in enumerate(devices)
-        i = x0[d.row]
-        neg = only(filter(e -> e.name == d.name, circuit.netlist.elements)).negative
-        vn = neg == "0" ? 0.0 : init[unknown["v:$neg"]]
-        init[unknown["v:$(d.name)#hs"]] = vn + resistances[k]*i
-        init[unknown["$(names[d.name]).i"]] = i
-        init[srow[d.name]] = kappa*resistances[k]
+    # The resistances act as fixed resistors at the initial point: the domain
+    # growth is suspended (mode pinned) only while initializing.
+    modes = [b.instance.implementation.parameters.mode for b in c.devices
+        if b.instance.implementation.kernel isa _HotspotKernel]
+    saved = [(m.normal, m.pin) for m in modes]
+    x0 = try
+        foreach(m -> m.normal && (m.pin = 1), modes)
+        initialize_nonlinear(c; initial=init, waveforms).state
+    catch e
+        e isa NonlinearConvergenceError || rethrow()
+        throw(CircuitSolveError("hotspot transient: $(sprint(showerror, e))"))
+    finally
+        foreach(((m, st),) -> ((m.normal, m.pin) = st), zip(modes, saved))
     end
     r = try
-        solve_transient(c, time; waveforms, initial=init, method=setup.method, maxstep=setup.limit,
+        solve_transient(c, time; waveforms, initial=x0, method=setup.method, maxstep=setup.limit,
             minstep=setup.floor_step, maxsteps=setup.count_limit, maxiter=setup.iteration_limit,
             reltol=setup.rtol, trtol=1, abstol=setup.atol, vntol=setup.atol,
             breakpoints=setup.user_breaks, save_steps=true)
@@ -268,15 +263,15 @@ function _hotspot_result(circuit, c, r, setup, names, srow, unknown, kappa)
     stored = [_transient_energy(terms, view(X, :, k)) for k in keep]
     balance = stored .- stored[1] .- work[keep] .+ work[keep[1]]
     state = X[:, keep]
-    currents = Dict(b.element.name => r.currents[b.element.name][keep]
+    currents = Dict{String,Vector{Float64}}(b.element.name => r.currents[b.element.name][keep]
         for b in branches if _reports_current(b.element))
-    sources = Dict(l.name => r.sources[l.name][keep] for l in laws)
+    sources = Dict{String,Vector{Float64}}(l.name => r.sources[l.name][keep] for l in laws)
     resistance = Dict{String,Vector{Float64}}()
     normal = Dict{String,Vector{Bool}}()
     events = HotspotEvent[]
     for d in devices
         rn = d.parameters.normal_resistance
-        resistance[d.name] = [clamp(r.state[srow[d.name], k]/kappa, 0.0, rn) for k in keep]
+        resistance[d.name] = [_mb_project(r.state[srow[d.name], k]/kappa, rn) for k in keep]
         mode = [d.attachment.initial_normal for _ in keep]
         log = [e for e in r.events if e.device == names[d.name]]
         for e in log

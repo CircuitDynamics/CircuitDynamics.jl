@@ -16,7 +16,7 @@ struct VoltagePolynomial{N}
         unit = quantity == :current ? :ampere : :coulomb
         voltage_scale isa SIValue && voltage_scale.unit != :volt &&
             throw(ArgumentError("voltage_scale must have volt units"))
-        scale = _transient_real(voltage_scale isa SIValue ? voltage_scale.value : voltage_scale,
+        scale = _check_real(voltage_scale isa SIValue ? voltage_scale.value : voltage_scale,
             "voltage scale"; minimum=0, strict=true)
         coefficients isa Union{AbstractVector,Tuple} ||
             throw(ArgumentError("coefficients must be an explicit vector or tuple"))
@@ -25,7 +25,7 @@ struct VoltagePolynomial{N}
         for (j, coefficient) in enumerate(coefficients)
             coefficient isa SIValue && coefficient.unit != unit &&
                 throw(ArgumentError("coefficient $j must have $unit units"))
-            value = _transient_real(coefficient isa SIValue ? coefficient.value : coefficient,
+            value = _check_real(coefficient isa SIValue ? coefficient.value : coefficient,
                 "polynomial coefficient"; minimum=0)
             iseven(j-1) && !iszero(value) &&
                 throw(ArgumentError("only odd polynomial powers are supported"))
@@ -128,7 +128,7 @@ end
 """Evaluate an already compiled current/charge law, including physical energy/loss."""
 function current_charge_values(model::BranchConstitutive, voltage)
     model.kernel isa _CurrentChargeKernel || throw(ArgumentError("model was not compiled from a CurrentChargeLaw"))
-    v = _transient_real(voltage, "branch voltage")
+    v = _check_real(voltage, "branch voltage")
     return _current_charge_values(model.kernel, v)
 end
 

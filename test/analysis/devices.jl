@@ -120,7 +120,7 @@ end
         for b in c.devices
             y = [j == 0 ? 0.0 : x[j] for j in b.cols]
             v = device_values(b.instance.implementation, y)
-            # Affine charges/currents are folded into the constant E/K (TODO/17).
+            # Affine charges/currents are folded into the constant E/K.
             stamps = CircuitDynamics._linear_device_stamps(b.instance.implementation)
             foldq, foldf = CircuitDynamics._fold_charges(stamps), CircuitDynamics._fold_currents(stamps)
             for i in eachindex(b.rows), j in eachindex(b.cols)

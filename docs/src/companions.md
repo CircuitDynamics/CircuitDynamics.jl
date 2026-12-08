@@ -1,5 +1,9 @@
 # Companion packages
 
+```@meta
+Description = "Extend CircuitDynamics.jl with NetlistSchematics.jl for SPICE-to-SVG schematics and CircuitDynamicsGPU.jl for GPU circuit simulation."
+```
+
 Two packages in the repository's `helpers/` folder extend CircuitDynamics.jl. They
 are loaded separately; CircuitDynamics.jl does not depend on either.
 
@@ -39,11 +43,13 @@ validate_schematic(schematic)
 HTML(render_svg(schematic))
 ```
 
-Other entry points: `circuit_graph`, `write_svg`, `netlist_to_svg`, `read_netlist`.
+Other entry points are `circuit_graph`, `write_svg`, `netlist_to_svg` and
+`read_netlist`; see the package
+[README](https://github.com/itstorque/CircuitDynamics.jl/blob/main/helpers/NetlistSchematics/README.md).
 
 ## CircuitDynamicsGPU.jl
 
-A separately loaded simulation package for existing CircuitDynamics netlists and
+A separately loaded simulation package for existing CircuitDynamics.jl netlists and
 model assemblies, running on Metal (Apple Silicon), CUDA or the CPU through
 KernelAbstractions. Element adapters lower the original charge/flux laws into
 fixed-size scalar IR and topology adapters choose graph-local or general MNA
@@ -68,8 +74,13 @@ trace = simulate_gpu(compiled, range(0, 5e-9; length=101);
 node_voltage(trace, "output")
 ```
 
-Rules worth knowing: Metal requires explicit `precision=Float32` (the default stays
-Float64; precision is never reduced silently); there is no implicit GPU loading and
-no CPU fallback when a requested device is unavailable; selected linear and
-kinetic-inductor circuits are supported. This block is not executed during the
-documentation build because it needs GPU hardware.
+Metal requires an explicit `precision=Float32` (the default is Float64, and
+precision is never reduced silently). GPU packages are not loaded implicitly,
+and there is no CPU fallback when a requested device is unavailable. Supported
+circuits are linear R/L/C circuits with sources, catalog kinetic inductors and
+current–charge laws. The package simulates one circuit per call and makes no
+performance claim relative to the CPU engine; compare small signals against a
+Float64 CPU run. This block is not executed during the documentation build
+because it requires GPU hardware. See the package
+[README](https://github.com/itstorque/CircuitDynamics.jl/blob/main/helpers/CircuitDynamicsGPU/README.md)
+for details.

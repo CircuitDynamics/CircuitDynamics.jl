@@ -20,8 +20,8 @@ end
     vgs = pol*(y[2]-y[si])
     vgd = pol*(y[2]-y[di])
     vds = vgs-vgd
-    igs = p.is*expm1(vgs/p.vt)+p.gmin*vgs
-    igd = p.is*expm1(vgd/p.vt)+p.gmin*vgd
+    igs = _shockley_current(p.is, p.vt, vgs)+p.gmin*vgs
+    igd = _shockley_current(p.is, p.vt, vgd)+p.gmin*vgd
     id = _dvalue(vds) >= 0 ? _jfet_ids(vgs-p.vto, vds, p) : -_jfet_ids(vgd-p.vto, -vds, p)
     qgs = _spice_depletion(vgs, p.cgs, 1.0, 0.5)
     qgd = _spice_depletion(vgd, p.cgd, 1.0, 0.5)
@@ -55,17 +55,14 @@ threshold, `β(1+λvds)·vds(2vgst - vds)` (linear) and `β(1+λvds)·vgst²`
 depletion charges with `cgs`, `cgd` (×area; `pb = 1`, `m = 0.5`, `fc = 0.5`).
 `rd`, `rs` (÷area) add internal nodes. Gate junctions use SPICE `pnjlim`.
 """
-function SpiceJFET(; polarity::Symbol=:njf, vto=-2.0, beta=1e-4, lambda=0.0, rd=0.0, rs=0.0,
-                   cgs=0.0, cgd=0.0, is=1e-14, area=1.0, gmin=1e-12)
+function SpiceJFET(; polarity::Symbol=:njf, kw...)
     polarity in (:njf, :pjf) || throw(ArgumentError("JFET polarity must be :njf or :pjf"))
-    nonneg(name, v) = _spice_check(name, v; minimum=0)
-    ar = _spice_check("area", area; minimum=0, strict=true)
-    csat = _spice_check("is", is; minimum=0, strict=true)*ar
-    p = (; pol=polarity == :njf ? 1.0 : -1.0, vt=_SPICE_VT, vto=_spice_check("vto", vto),
-        beta=_spice_check("beta", beta; minimum=0, strict=true)*ar, lambda=nonneg("lambda", lambda),
-        rd=nonneg("rd", rd)/ar, rs=nonneg("rs", rs)/ar, cgs=nonneg("cgs", cgs)*ar,
-        cgd=nonneg("cgd", cgd)*ar, is=csat, vcrit=_spice_vcrit(_SPICE_VT, csat),
-        gmin=nonneg("gmin", gmin))
+    v = _declared_values(_SPICE_JFET_PARAMETERS, kw; generic=true)
+    ar = v.area
+    csat = v.is*ar
+    p = (; pol=polarity == :njf ? 1.0 : -1.0, vt=_SPICE_VT, vto=v.vto, beta=v.beta*ar,
+        lambda=v.lambda, rd=v.rd/ar, rs=v.rs/ar, cgs=v.cgs*ar, cgd=v.cgd*ar, is=csat,
+        vcrit=_spice_vcrit(_SPICE_VT, csat), gmin=v.gmin)
     HD, HS = p.rd > 0, p.rs > 0
     k = _SpiceJFETKernel{HD,HS}()
     di, si = _jfet_di(k), _jfet_si(k)
@@ -144,8 +141,7 @@ is the one consistent with the TD initial point (inside the hysteresis band:
 `on`, default off as in SPICE). Static analyses (DC, AC, HB) have no history:
 `vh > 0` uses the smooth geometric transition over `vt ± vh` of
 `SmoothSwitch`; `vh = 0` (no memory, and DC Newton cannot follow a
-conductance jump) uses the same transition over `vt ± 0.1 V` (the static
-characteristic of the former default `vh = 0.1`). Only the transient switching
+conductance jump) uses the same transition over `vt ± 0.1 V`. Only the transient switching
 is hard.
 """
 function HystereticSwitch(; ron::Real=1.0, roff::Real=1e12, vt::Real=0.0, vh::Real=0.0, on::Bool=false)
@@ -168,13 +164,33 @@ _switch_static_width(p) = p.vh > 0 ? p.vh : _SWITCH_STATIC_HARD_WIDTH
 # SPICE/LTspice `vh`: < 0 requests a smooth transition over vt ± |vh| (LTspice);
 # ≥ 0 is true hysteresis (event-driven in TD; `vh = 0` hard switch).
 function _catalog_spice_vswitch(p)
-    ron = _spice_check("ron", p["ron"]; minimum=0, strict=true)
-    roff = _spice_check("roff", p["roff"]; minimum=0, strict=true)
-    vh = _spice_check("vh", p["vh"])
-    vt = _spice_check("vt", p["vt"])
+    (; ron, roff, vt, vh) = _declared_values(_SPICE_VSWITCH_PARAMETERS,
+        NamedTuple(Symbol(k) => x for (k, x) in p))
     vh < 0 && return SmoothSwitch(; ron, roff, vt, vh=abs(vh))
     return HystereticSwitch(; ron, roff, vt, vh)
 end
+
+# Declared parameters (units, defaults, bounds): read by the constructor and
+# the catalog declaration.
+const _SPICE_JFET_PARAMETERS = (
+    vto=(unit="volt", default=-2.0),
+    beta=(unit="ampere_per_volt_squared", default=0.0001, lower=0, strict_lower=true),
+    lambda=(unit="per_volt", default=0.0, lower=0),
+    rd=(unit="ohm", default=0.0, lower=0),
+    rs=(unit="ohm", default=0.0, lower=0),
+    cgs=(unit="farad", default=0.0, lower=0),
+    cgd=(unit="farad", default=0.0, lower=0),
+    is=(unit="ampere", default=1.0e-14, lower=0, strict_lower=true),
+    area=(unit="one", default=1.0, lower=0, strict_lower=true),
+    gmin=(unit="siemens", default=1.0e-12, lower=0))
+
+# Declared parameters (units, defaults, bounds): read by the constructor and
+# the catalog declaration.
+const _SPICE_VSWITCH_PARAMETERS = (
+    ron=(unit="ohm", default=1.0, lower=0, strict_lower=true),
+    roff=(unit="ohm", default=1.0e12, lower=0, strict_lower=true),
+    vt=(unit="volt", default=0.0),
+    vh=(unit="volt", default=0.0))
 
 # Catalog declaration (generates the TOML catalog entry; see `write_model_catalog`).
 _declare_catalog!(_catalog_spice_njf, :semiconductor, "spice_njf";
@@ -183,17 +199,8 @@ _declare_catalog!(_catalog_spice_njf, :semiconductor, "spice_njf";
     capabilities=["dc", "ac", "td", "hb"],
     validity="Shichman-Hodges JFET with gate junctions (plus gmin) and depletion charges at 27 C; no noise",
     energy="passive", noise="unsupported",
-    parameters=[
-        (name="vto", unit="volt", default=-2.0),
-        (name="beta", unit="ampere_per_volt_squared", default=0.0001, lower=0, strict_lower=true),
-        (name="lambda", unit="per_volt", default=0.0, lower=0),
-        (name="rd", unit="ohm", default=0.0, lower=0),
-        (name="rs", unit="ohm", default=0.0, lower=0),
-        (name="cgs", unit="farad", default=0.0, lower=0),
-        (name="cgd", unit="farad", default=0.0, lower=0),
-        (name="is", unit="ampere", default=1.0e-14, lower=0, strict_lower=true),
-        (name="area", unit="one", default=1.0, lower=0, strict_lower=true),
-        (name="gmin", unit="siemens", default=1.0e-12, lower=0)],
+    parameters=_parameter_table(_SPICE_JFET_PARAMETERS),
+
     terminals=["d", "g", "s"])
 
 _declare_catalog!(_catalog_spice_pjf, :semiconductor, "spice_pjf";
@@ -202,17 +209,8 @@ _declare_catalog!(_catalog_spice_pjf, :semiconductor, "spice_pjf";
     capabilities=["dc", "ac", "td", "hb"],
     validity="Shichman-Hodges JFET with gate junctions (plus gmin) and depletion charges at 27 C; no noise",
     energy="passive", noise="unsupported",
-    parameters=[
-        (name="vto", unit="volt", default=-2.0),
-        (name="beta", unit="ampere_per_volt_squared", default=0.0001, lower=0, strict_lower=true),
-        (name="lambda", unit="per_volt", default=0.0, lower=0),
-        (name="rd", unit="ohm", default=0.0, lower=0),
-        (name="rs", unit="ohm", default=0.0, lower=0),
-        (name="cgs", unit="farad", default=0.0, lower=0),
-        (name="cgd", unit="farad", default=0.0, lower=0),
-        (name="is", unit="ampere", default=1.0e-14, lower=0, strict_lower=true),
-        (name="area", unit="one", default=1.0, lower=0, strict_lower=true),
-        (name="gmin", unit="siemens", default=1.0e-12, lower=0)],
+    parameters=_parameter_table(_SPICE_JFET_PARAMETERS),
+
     terminals=["d", "g", "s"])
 
 _declare_catalog!(_catalog_spice_vswitch, :semiconductor, "spice_vswitch";
@@ -221,9 +219,6 @@ _declare_catalog!(_catalog_spice_vswitch, :semiconductor, "spice_vswitch";
     capabilities=["dc", "ac", "td", "hb"],
     validity="vh >= 0: two-mode switch (1/ron, 1/roff) with located threshold events vt+-vh in TD (vh = 0 hard switch), static analyses use the smooth vt+-vh transition (vh > 0) or the hard characteristic (vh = 0); vh < 0: log-conductance C1 smoothstep over vt+-|vh| in every analysis",
     energy="passive", noise="unsupported",
-    parameters=[
-        (name="ron", unit="ohm", default=1.0, lower=0, strict_lower=true),
-        (name="roff", unit="ohm", default=1.0e12, lower=0, strict_lower=true),
-        (name="vt", unit="volt", default=0.0),
-        (name="vh", unit="volt", default=0.0)],
+    parameters=_parameter_table(_SPICE_VSWITCH_PARAMETERS),
+
     terminals=["p", "n", "cp", "cn"])

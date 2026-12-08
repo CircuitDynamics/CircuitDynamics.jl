@@ -130,7 +130,7 @@ function model_catalog_plots(; directory=normpath(joinpath(@__DIR__, "..", "plot
         <li>The plotted port-voltage gain equals S21 under this matched-load setup; source-to-output voltage gain is half as large.</li>
         <li>The pole parameter is an inverse-second angular rate, not a scalar frequency in Hz.</li></ul>
         <p><a href="model_catalog_amplifier.svg">Vector plot</a> &middot;
-        <a href="../../docs/models-v1.md">Model catalog documentation</a></p>
+        <a href="https://www.itstorque.com/CircuitDynamics.jl/stable/catalog/">Model catalog documentation</a></p>
         </main></body></html>""", frequency_error, harmonic_error, transient_error, settled_error)
     end
     println("Saved: ", html_path)

@@ -24,12 +24,12 @@ struct ReductionOptions
     validation_points::Int
     function ReductionOptions(; rtol=1e-3, atol=1e-6, max_order=64,
                               bandwidth=1e9, validation_points=65)
-        r = _transient_real(rtol, "reduction rtol"; minimum=0)
-        a = _transient_real(atol, "reduction atol"; minimum=0)
+        r = _check_real(rtol, "reduction rtol"; minimum=0)
+        a = _check_real(atol, "reduction atol"; minimum=0)
         isfinite(r+a) && r+a > 0 ||
             throw(ArgumentError("reduction tolerances must have a finite positive sum"))
         new(r, a, _hb_integer(max_order, "max_order"; minimum=1),
-            _transient_real(bandwidth, "bandwidth"; minimum=0, strict=true),
+            _check_real(bandwidth, "bandwidth"; minimum=0, strict=true),
             _hb_integer(validation_points, "validation_points"; minimum=3))
     end
 end
@@ -565,7 +565,7 @@ sampled source/probe (and retained-device interface) transfer meets
 `options` on `[0, options.bandwidth]`, else `ReductionToleranceError`.
 Nonlinear constitutive devices, their terminals and states are retained
 exactly; instances/elements marked non-reducible keep their coordinates.
-Integrate with `solve_transient` (see `docs/reduced-td.md`).
+Integrate with `solve_transient` (see [Reduced transient models](https://www.itstorque.com/CircuitDynamics.jl/stable/reduction/#Reduced-transient-models)).
 """
 compile_reduced_td(input; kwargs...) = compile_td(input; mode=ReducedTD(),kwargs...)
 
@@ -573,7 +573,7 @@ compile_reduced_td(input; kwargs...) = compile_td(input; mode=ReducedTD(),kwargs
 function td_transfer(c::CompiledTDModel,frequencies)
     isempty(c.devices) || throw(ArgumentError("td_transfer is the passive linear transfer; use the retained full nonlinear AC solver for operating-point response"))
     fs = frequencies isa Real ? [frequencies] : collect(frequencies)
-    fs = [_transient_real(f,"frequency";minimum=0) for f in fs]
+    fs = [_check_real(f,"frequency";minimum=0) for f in fs]
     H = zeros(ComplexF64,size(c.C,1),size(c.B,2),length(fs))
     for (j,f) in enumerate(fs)
         H[:,:,j] .= c.C*(_td_sparse_factor(c.K+(2pi*im*f)*c.M,"TD transfer") \ c.B)+c.D
@@ -781,7 +781,7 @@ function _td_algebraic_rows(ev::_TDEvaluator)
 end
 
 function _td_source_values(c,laws,t)
-    return [_transient_real(law isa Real ? law : law(t),"source $(c.sources[j].name) at $t s")
+    return [_check_real(law isa Real ? law : law(t),"source $(c.sources[j].name) at $t s")
         for (j,law) in enumerate(laws)]
 end
 
@@ -983,10 +983,10 @@ function solve_transient(c::CompiledTDModel,times;waveforms=Dict(),initial=nothi
         bypass::Bool=false,bypass_reltol=1e-3,bypass_vntol=1e-6,bypass_abstol=1e-12,
         bypass_chgtol=1e-14,partition=nothing,domain_size=nothing,latency_tol=nothing)
     method in (:trapezoidal,:backward_euler) || throw(ArgumentError("TD supports trapezoidal/backward_euler"))
-    t = [_transient_real(v,"sample time";minimum=0) for v in times]
+    t = [_check_real(v,"sample time";minimum=0) for v in times]
     length(t)>=2 && all(>(0),diff(t)) || throw(ArgumentError("TD samples must increase strictly"))
-    limit = maxstep === nothing ? minimum(diff(t)) : _transient_real(maxstep,"maxstep";minimum=0,strict=true)
-    floorstep = minstep === nothing ? limit/2^20 : _transient_real(minstep,"minstep";minimum=0,strict=true)
+    limit = maxstep === nothing ? minimum(diff(t)) : _check_real(maxstep,"maxstep";minimum=0,strict=true)
+    floorstep = minstep === nothing ? limit/2^20 : _check_real(minstep,"minstep";minimum=0,strict=true)
     floorstep <= limit || throw(ArgumentError("minstep exceeds maxstep"))
     budget = _hb_integer(maxsteps,"maxsteps";minimum=1)
     overrides = _transient_overrides(waveforms,getfield.(c.sources,:name),"waveform")
@@ -995,7 +995,7 @@ function solve_transient(c::CompiledTDModel,times;waveforms=Dict(),initial=nothi
         law isa Real && !(law isa Bool) || applicable(law,first(t)) ||
             throw(ArgumentError("source law must be real or callable"))
     end
-    breaks = [_transient_real(v,"breakpoint";minimum=first(t)) for v in breakpoints]
+    breaks = [_check_real(v,"breakpoint";minimum=first(t)) for v in breakpoints]
     all(<=(last(t)),breaks) || throw(ArgumentError("breakpoints must be inside sample interval"))
     for law in laws
         append!(breaks,source_breakpoints(law,first(t),last(t)))
@@ -1019,17 +1019,17 @@ function solve_transient(c::CompiledTDModel,times;waveforms=Dict(),initial=nothi
     x = zeros(n)
     nonlinear = !isempty(c.devices)
     ev = _td_evaluator(c;bypass,bypass_tolerances=(
-        _transient_real(bypass_reltol,"bypass_reltol";minimum=0),
-        _transient_real(bypass_vntol,"bypass_vntol";minimum=0),
-        _transient_real(bypass_abstol,"bypass_abstol";minimum=0),
-        _transient_real(bypass_chgtol,"bypass_chgtol";minimum=0)))
+        _check_real(bypass_reltol,"bypass_reltol";minimum=0),
+        _check_real(bypass_vntol,"bypass_vntol";minimum=0),
+        _check_real(bypass_abstol,"bypass_abstol";minimum=0),
+        _check_real(bypass_chgtol,"bypass_chgtol";minimum=0)))
     J = SparseMatrixCSC(n,n,copy(ev.dq.colptr),copy(rowvals(ev.dq)),zeros(nnz(ev.dq)))
     cache_options = (; (k=>v for (k,v) in pairs((; partition,domain_size,latency_tol)) if v !== nothing)...)
     cache = LinearSolveCache(; context="TD corrector Jacobian",cache_options...)
-    lte = adaptive ? (; reltol=_transient_real(reltol,"reltol";minimum=0,strict=true),
-        vntol=_transient_real(vntol,"vntol";minimum=0),abstol=_transient_real(abstol,"abstol";minimum=0),
+    lte = adaptive ? (; reltol=_check_real(reltol,"reltol";minimum=0,strict=true),
+        vntol=_check_real(vntol,"vntol";minimum=0),abstol=_check_real(abstol,"abstol";minimum=0),
         start=initial_step === nothing ? limit/16 :
-            _transient_real(initial_step,"initial_step";minimum=0,strict=true)) : nothing
+            _check_real(initial_step,"initial_step";minimum=0,strict=true)) : nothing
     residual, trial_residual = zeros(n), zeros(n)
     if initial === nothing
         if !nonlinear

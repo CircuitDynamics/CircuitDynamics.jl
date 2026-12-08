@@ -1,4 +1,4 @@
-# Exact affine tracing of device kernels (component unification, TODO/17 §2.6-2.7).
+# Exact affine tracing of device kernels (component unification).
 #
 # A kernel is run once on tracer numbers `t = c0 + c·y` (one per local
 # coordinate). Affine operations (sums, differences, products and quotients by
