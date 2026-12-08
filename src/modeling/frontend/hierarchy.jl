@@ -330,10 +330,40 @@ function _scalar_value(text, resolve)
     expression = strip(text)
     !isempty(expression) && ncodeunits(expression) <= 10000 ||
         throw(ArgumentError("parameter expression is empty or too long"))
+    literal = _plain_decimal_value(expression)
+    literal === nothing || return literal
     _meta_check_expression(expression)
     value = _meta_eval(_spice_parse_expression(_spice_unwrap(expression)), resolve)
     isfinite(value) || throw(ArgumentError("parameter arithmetic produced a nonfinite value"))
     return value
+end
+
+# A plain decimal literal `-?d+(.d*)?([eE][+-]?d+)?` (the form `_parameter_text`
+# writes for numbers, so every numeric model default) as a finite Float64,
+# else `nothing`. The expression parser reads such a literal with the same
+# correctly rounded conversion (`spice_number`), so the value is identical.
+function _plain_decimal_value(s::AbstractString)
+    u = codeunits(s)
+    n = length(u)
+    i = 1
+    i <= n && u[i] == UInt8('-') && (i += 1)
+    start = i
+    while i <= n && UInt8('0') <= u[i] <= UInt8('9'); i += 1; end
+    i > start || return nothing
+    if i <= n && u[i] == UInt8('.')
+        i += 1
+        while i <= n && UInt8('0') <= u[i] <= UInt8('9'); i += 1; end
+    end
+    if i <= n && (u[i] == UInt8('e') || u[i] == UInt8('E'))
+        i += 1
+        i <= n && (u[i] == UInt8('+') || u[i] == UInt8('-')) && (i += 1)
+        digits = i
+        while i <= n && UInt8('0') <= u[i] <= UInt8('9'); i += 1; end
+        i > digits || return nothing
+    end
+    i > n || return nothing
+    value = tryparse(Float64, s)
+    return value !== nothing && isfinite(value) ? value : nothing
 end
 
 function _meta_eval(e, resolve)
