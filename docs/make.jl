@@ -4,7 +4,7 @@ using CircuitDynamics
 include(joinpath(@__DIR__, "api_groups.jl"))
 include(joinpath(@__DIR__, "seo.jl"))
 using .DocumentationSEO: STABLE_URL, SITE_DESCRIPTION, HTML_SIZE_LIMIT,
-    write_api_redirects, write_crawler_files
+    write_api_redirects, write_crawler_files, write_icon_links
 
 const PRETTY_URLS = get(ENV, "CI", "false") == "true"
 
@@ -24,7 +24,8 @@ makedocs(;
         edit_link=nothing,
         repolink=nothing,
         assets=[
-            Documenter.asset("assets/favicon.ico", class=:ico, islocal=true),
+            Documenter.asset("assets/favicon.ico", class=:ico, islocal=true,
+                attributes=Dict(:sizes => "16x16 32x32")),
             Documenter.asset("assets/api-redirects.js", islocal=true),
         ],  # assets/logo.svg is the sidebar logo
         size_threshold=HTML_SIZE_LIMIT,
@@ -95,6 +96,7 @@ makedocs(;
 
 write_api_redirects(joinpath(@__DIR__, "build"); prettyurls=PRETTY_URLS)
 write_crawler_files(joinpath(@__DIR__, "build"); prettyurls=PRETTY_URLS)
+write_icon_links(joinpath(@__DIR__, "build"))
 
 if get(ENV, "DOCS_DEPLOY", "true") == "true"
     deploydocs(;
