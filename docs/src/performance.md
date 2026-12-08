@@ -31,9 +31,11 @@ are in the repository under
 
 At matched accuracy, CircuitDynamics.jl is faster than LTspice on linear
 interconnect (1.2–3.8× on RC and RLC ladders, up to 38× on 2-D RC meshes) and
-on CMOS ring oscillators and inverter chains from about ten stages (1.4–2.4×).
-It is 3–10× slower on small device circuits that LTspice completes in a few
-milliseconds, and a fresh Julia process needs about 2 s to its first result.
+on CMOS ring oscillators and inverter chains from about ten stages (1.1–2.4×).
+On small device circuits that LTspice completes in a few milliseconds it is
+at parity or faster on six of eight decks (1.0–2.1×) and slower on the other
+two (0.34× and 0.76×); a fresh Julia process needs about 2 s to its first
+result.
 See [Comparison with LTspice](benchmarks.md) for the method, the full results
 and the reasons.
 

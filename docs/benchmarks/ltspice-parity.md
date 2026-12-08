@@ -23,8 +23,15 @@ named with each table (see [Reproduce](#reproduce)).
 
 Rows for `rc_ladder_100000`, `rc_mesh_316x316`, `cmos_chain_1000` and
 `cmos_ring_tox_21` come from a separate large-tier run and were not repeated
-with the current transient output path; every other row was measured with
-the current code.
+with the current transient output path. The rows of the small decks
+(`rc_ladder_100`, `rlc_ladder_100`, `rc_mesh_10x10`, `diode_bridge`, the three
+`bjt_ce_*` cases, `cmos_ring_5`, `cmos_ring_11`, `cmos_chain_10`,
+`opamp_filter`, `transformer_rect`, both clippers and both buck converters)
+were re-measured with the current code, including the algebraic midpoint
+step control and the reduced per-deck overhead (cached model catalog,
+step-level screening of dense-output projections); the remaining rows predate
+those changes. The cold columns of the re-measured rows come from the same
+run (no separate cold pass).
 
 ## Summary
 
@@ -33,24 +40,26 @@ error, each measured against its own tight reference), single thread, warm
 `run_netlist` time against LTspice's logged run time:
 
 - **Linear interconnect.** CircuitDynamics.jl is faster on every linear deck:
-  RC ladder 1.9×, 2.4× and 3.8× (10², 10³ and 10⁴ sections) and 3.1× at
-  10⁵ sections; RLC ladder 1.9×, 1.2× and 2.3× (303, 3003 and 30003
-  unknowns); 2-D RC mesh 2.4× (10×10), 10.4× (32×32) and 37.9× (100×100).
+  RC ladder 2.9×, 2.4× and 3.8× (10², 10³ and 10⁴ sections) and 3.1× at
+  10⁵ sections; RLC ladder 2.0×, 1.2× and 2.3× (303, 3003 and 30003
+  unknowns); 2-D RC mesh 3.2× (10×10), 10.4× (32×32) and 37.9× (100×100).
   On the 316×316 mesh LTspice did not finish its default run within 1800 s;
   CircuitDynamics.jl's default run takes 39 s (no matched result).
-- **Oscillators and logic.** CircuitDynamics.jl is faster from about ten
-  stages: CMOS ring oscillators 1.4× (11 stages) to 2.3× (101 stages),
-  inverter chains 2.4× (100 stages) and 1.4× (1000 stages, unverified
-  reference). The 5-stage ring (0.72×) and the 10-stage chain (0.82×) are
-  slower.
-- **Small device circuits** (7–12 unknowns) are 3–10× slower (0.10–0.32×):
-  diode bridge, BJT amplifier, op-amp filter, transformer rectifier, diode
-  clippers and buck converters. LTspice completes each in 2–11 ms. With 100×
-  fewer output points CircuitDynamics.jl takes 0.6–2.2× LTspice's time on the
-  same decks.
-- **Cold start.** A fresh Julia process needs 1.7–2.1 s for a small deck
-  (`using CircuitDynamics` 1.4–1.5 s plus the first run), and 2.4 s with a
-  time-dependent `B` source; an LTspice process takes 0.06–0.1 s.
+- **Oscillators and logic.** CircuitDynamics.jl is at parity with LTspice on
+  the 5-stage ring (1.0×) and faster from there: CMOS ring oscillators 1.7×
+  (11 stages) to 2.3× (101 stages), inverter chains 1.1× (10 stages), 2.4×
+  (100 stages) and 1.4× (1000 stages, unverified reference).
+- **Small device circuits** (7–12 unknowns), which LTspice completes in
+  2–13 ms: CircuitDynamics.jl is faster on the diode bridge (1.5×), the BJT
+  amplifier (2.1×), the op-amp filter (1.5×) and the clipper driven by a `B`
+  source of `time` (1.2×), at parity on the other clipper and the buck
+  converter with an abrupt switch (1.0×), and slower on the buck converter
+  with a smooth switch (0.76×) and the transformer rectifier (0.34×).
+- **Operating point and AC.** On the BJT amplifier `.op` takes 0.39 ms and
+  `.ac` 1.0 ms warm; LTspice logs 1 ms for each.
+- **Cold start.** A fresh Julia process needs 1.95–2.25 s for a small deck
+  (`using CircuitDynamics` about 1.75 s plus the first run); an LTspice
+  process takes 0.06–0.1 s.
 - **Model agreement.** The two simulators' tight references agree to
   10⁻⁶–10⁻⁴ of the signal swing, except where LTspice's default inductors are
   not ideal and for the intrinsic MOS gate-charge model.
@@ -166,34 +175,34 @@ Errors are each simulator's own error against its own tight reference (reltol 1e
 
 | Case | Unknowns | Metric | LT error | LT log (s) | Julia default error | Julia default (s) | Matched config | Matched error | Matched (s) | Speed-up vs LT log | Status |
 |---|---:|---|---:|---:|---:|---:|---|---:|---:|---:|---|
-| rc_ladder_100 | 102 | V | 0.00441 | 0.016 | 0.00991 | 0.0059 | lin_h2 | 0.00198 | 0.0084 | **1.9×** | ok |
+| rc_ladder_100 | 102 | V | 0.00441 | 0.017 | 0.00991 | 0.0049 | rt3e-03 | 0.00116 | 0.0059 | **2.9×** | ok |
 | rc_ladder_1000 | 1002 | V | 0.0044 | 0.157 | 0.00991 | 0.043 | lin_h2 | 0.00198 | 0.064 | **2.4×** | ok |
 | rc_ladder_10000 | 10002 | V | 0.0044 | 2.78 | 0.00991 | 0.539 | lin_h2 | 0.00198 | 0.740 | **3.8×** | ok |
 | rc_ladder_100000 | 100002 | V | 0.0044 | 73.26 | 0.00991 | 21.51 | rt1e-04 | 0.000409 | 23.37 | **3.1×** | ok |
-| rlc_ladder_100 | 303 | V | 0.00272 | 0.031 | 0.00741 | 0.011 | lin_h2 | 0.00253 | 0.017 | **1.9×** | ok |
+| rlc_ladder_100 | 303 | V | 0.00272 | 0.031 | 0.00741 | 0.0097 | lin_h2 | 0.00253 | 0.015 | **2.0×** | ok |
 | rlc_ladder_1000 | 3003 | V | 0.00273 | 0.309 | 0.0065 | 0.094 | lin_h4 | 0.000706 | 0.262 | **1.2×** | ok |
 | rlc_ladder_10000 | 30003 | V | 0.00273 | 6.29 | 0.0065 | 1.54 | lin_h4 | 0.000706 | 2.79 | **2.3×** | ok |
-| rc_mesh_10x10 | 102 | V | 0.00108 | 0.025 | 0.00286 | 0.0078 | lin_h2 | 0.000595 | 0.010 | **2.4×** | ok |
+| rc_mesh_10x10 | 102 | V | 0.00108 | 0.025 | 0.00286 | 0.0054 | rt3e-04 | 0.000603 | 0.0079 | **3.2×** | ok |
 | rc_mesh_32x32 | 1026 | V | 0.00102 | 0.961 | 0.00287 | 0.066 | lin_h2 | 0.000591 | 0.093 | **10.4×** | ok |
 | rc_mesh_100x100 | 10002 | V | 0.00102 | 49.62 | 0.00287 | 0.912 | lin_h2 | 0.000591 | 1.31 | **37.9×** | ok |
 | rc_mesh_316x316 | 99858 | V | — | — | — | 39.40 | — | — | — | — | lt_failed |
-| diode_bridge | 9 | V | 0.00519 | 0.003 | 0.102 | 0.0091 | rt3e-05 | 0.00276 | 0.012 | 0.26× | ok |
-| bjt_ce_tran | 12 | V | 0.00158 | 0.003 | 0.011 | 0.0098 | rt3e-04+fos | 1.09e-06 | 0.015 | 0.20× | ok |
-| cmos_ring_5 | 7 | rel. period | 0.0036 | 0.009 | 0.00489 | 0.012 | rt1e-02+fos | 0.00098 | 0.013 | 0.72× | ok |
-| cmos_ring_11 | 13 | rel. period | 0.00342 | 0.056 | 0.0048 | 0.034 | rt1e-03+fos | 0.00171 | 0.039 | **1.4×** | ok |
+| diode_bridge | 9 | V | 0.00519 | 0.004 | 0.00244 | 0.0027 | default | 0.00244 | 0.0027 | **1.5×** | ok |
+| bjt_ce_tran | 12 | V | 0.00158 | 0.003 | 0.00156 | 0.0014 | default | 0.00156 | 0.0014 | **2.1×** | ok |
+| cmos_ring_5 | 7 | rel. period | 0.0036 | 0.010 | 0.00489 | 0.0094 | rt1e-02+fos | 0.00098 | 0.0096 | **1.0×** | ok |
+| cmos_ring_11 | 13 | rel. period | 0.00342 | 0.057 | 0.0048 | 0.030 | rt1e-03+fos | 0.00171 | 0.034 | **1.7×** | ok |
 | cmos_ring_21 | 23 | rel. period | 0.00342 | 0.192 | 0.00477 | 0.099 | rt1e-03+fos | 0.0024 | 0.101 | **1.9×** | ok |
 | cmos_ring_51 | 53 | rel. period | 0.00342 | 1.14 | 0.0048 | 0.509 | rt3e-04+fos | 0.00178 | 0.653 | **1.7×** | ok |
 | cmos_ring_101 | 103 | rel. period | 0.00342 | 4.41 | 0.00498 | 1.47 | rt3e-04 | 0.00185 | 1.90 | **2.3×** | ok |
 | cmos_ring_tox_21 | 23 | rel. period | 0.00113 | 0.196 | — | 0.383 | — | — | — | — | no_match |
-| cmos_chain_10 | 15 | edge time (s) | 2.35e-12 | 0.015 | 6.89e-12 | 0.013 | rt1e-04 | 1.28e-12 | 0.018 | 0.82× | ok |
+| cmos_chain_10 | 15 | edge time (s) | 2.35e-12 | 0.014 | 6.89e-12 | 0.0082 | rt1e-04 | 1.28e-12 | 0.012 | **1.1×** | ok |
 | cmos_chain_100 | 105 | edge time (s) | 5.6e-11 | 0.379 | 7.29e-11 | 0.175 | rt1e-02+fos | 3.44e-11 | 0.156 | **2.4×** | ok |
 | cmos_chain_1000 | 1005 | edge time (s) | 4.71e-10 | 33.31 | 7.91e-10 | 19.98 | rt3e-04 | 3.11e-10 | 23.81 | **1.4×** | unverified_reference |
-| opamp_filter | 12 | V | 0.00475 | 0.003 | 0.0127 | 0.0085 | rt3e-05 | 0.00127 | 0.0093 | 0.32× | ok |
-| transformer_rect | 8 | V | 4.46 | 0.003 | 8.49 | 0.030 | rt3e-05 | 2.85 | 0.030 | 0.10× | ok |
-| diode_clipper_b | 7 | V | 0.00109 | 0.002 | 0.0151 | 0.0068 | rt3e-03+fos | 4.58e-08 | 0.0086 | 0.23× | ok |
-| diode_clipper_btime | 7 | V | 0.00312 | 0.002 | 0.042 | 0.008 | rt1e-03+fos | 2.06e-07 | 0.0087 | 0.23× | ok |
-| buck_smooth | 8 | V | 0.00398 | 0.007 | 0.00274 | 0.066 | default | 0.00274 | 0.066 | 0.11× | ok |
-| buck_hard | 8 | V | 0.00362 | 0.011 | 0.00242 | 0.049 | rt3e-03 | 0.00299 | 0.049 | 0.23× | ok |
+| opamp_filter | 12 | V | 0.00475 | 0.004 | 0.00361 | 0.0026 | rt3e-04 | 0.00172 | 0.0026 | **1.5×** | ok |
+| transformer_rect | 8 | V | 4.46 | 0.003 | 5.02 | 0.0081 | rt3e-04 | 3.34 | 0.0088 | 0.34× | ok |
+| diode_clipper_b | 7 | V | 0.00109 | 0.002 | 0.000896 | 0.0024 | rt3e-04 | 0.00016 | 0.002 | **1.0×** | ok |
+| diode_clipper_btime | 7 | V | 0.00312 | 0.002 | 0.000469 | 0.0021 | rt3e-03 | 0.00235 | 0.0017 | **1.2×** | ok |
+| buck_smooth | 8 | V | 0.00398 | 0.013 | 0.00202 | 0.017 | default | 0.00202 | 0.017 | 0.76× | ok |
+| buck_hard | 8 | V | 0.00362 | 0.013 | 0.00242 | 0.013 | rt3e-03 | 0.00299 | 0.013 | **1.0×** | ok |
 
 ### Operating point and AC
 
@@ -201,8 +210,8 @@ No tolerance sweep (direct solves). Error: op max |ΔV| (V), ac max |ΔV|/max|V|
 
 | Case | Unknowns | LT error | Julia error | Julia vs LT (tight) | LT log (s) | Julia warm (s) | Julia first (s) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| bjt_ce_op | 12 | 3.94e-05 | 0 | 3.11e-06 | 0.001 | 0.0019 | 0.136 |
-| bjt_ce_ac | 12 | 0.000315 | 0 | 1.47e-06 | 0.002 | 0.0031 | 0.200 |
+| bjt_ce_op | 12 | 3.94e-05 | 0 | 3.11e-06 | 0.001 | 0.00039 | 0.077 |
+| bjt_ce_ac | 12 | 0.000315 | 0 | 1.47e-06 | 0.001 | 0.001 | 0.145 |
 
 ### Cold start and wall time
 
@@ -210,36 +219,36 @@ Julia: fresh process per case — `using CircuitDynamics`, first `run_netlist` (
 
 | Case | Julia `using` (s) | Julia first run (s) | Julia cold process (s) | Julia warm (s) | LT first wall (s) | LT wall (s) | Load (start/end) |
 |---|---:|---:|---:|---:|---:|---:|---|
-| rc_ladder_100 † | 1.49 | 0.082 | 1.76 | 0.0059 | 0.092 | 0.075 | 4.2/4.1 |
+| rc_ladder_100 | 1.76 | 0.073 | 2.05 | 0.0049 | 0.084 | 0.082 | 4.4/4.6 |
 | rc_ladder_1000 † | 1.47 | 0.246 | 1.83 | 0.043 | 0.218 | 0.215 | 4.1/3.6 |
 | rc_ladder_10000 † | 1.48 | 0.728 | 2.33 | 0.539 | 2.93 | 2.85 | 4.0/3.1 |
 | rc_ladder_100000 | 2.11 | 18.65 | 21.07 | 21.51 | 72.69 | 73.49 | 8.6/11.6 |
-| rlc_ladder_100 † | 1.46 | 0.150 | 1.73 | 0.011 | 0.109 | 0.088 | 2.9/3.1 |
+| rlc_ladder_100 | 1.77 | 0.282 | 2.17 | 0.0097 | 0.101 | 0.101 | 4.6/4.1 |
 | rlc_ladder_1000 † | 1.45 | 0.360 | 1.92 | 0.094 | 0.361 | 0.364 | 3.1/3.1 |
 | rlc_ladder_10000 † | 1.48 | 1.43 | 3.03 | 1.54 | 6.46 | 6.36 | 6.6/6.8 |
-| rc_mesh_10x10 † | 1.53 | 0.082 | 1.73 | 0.0078 | 0.108 | 0.087 | 3.2/3.8 |
+| rc_mesh_10x10 | 1.77 | 0.084 | 1.98 | 0.0054 | 0.095 | 0.090 | 4.1/3.9 |
 | rc_mesh_32x32 † | 1.44 | 0.263 | 1.82 | 0.066 | 1.02 | 1.02 | 3.8/4.6 |
 | rc_mesh_100x100 † | 1.44 | 1.14 | 2.69 | 0.912 | 49.03 | 49.70 | 4.4/3.2 |
 | rc_mesh_316x316 | 1.72 | 31.36 | 33.21 | 39.40 | 1800.26 | — | 9.8/3.5 |
-| diode_bridge † | 1.47 | 0.127 | 1.71 | 0.0091 | 0.090 | 0.065 | 3.7/4.3 |
-| bjt_ce_op | 1.77 | 0.136 | 2.04 | 0.0019 | 0.083 | 0.075 | 7.0/6.8 |
-| bjt_ce_ac | 1.76 | 0.200 | 2.10 | 0.0031 | 0.079 | 0.079 | 6.8/7.1 |
-| bjt_ce_tran † | 1.44 | 0.123 | 1.68 | 0.0098 | 0.075 | 0.064 | 4.3/4.1 |
-| cmos_ring_5 † | 1.47 | 0.320 | 1.91 | 0.012 | 0.068 | 0.070 | 4.1/3.9 |
-| cmos_ring_11 † | 1.48 | 0.442 | 2.04 | 0.034 | 0.118 | 0.108 | 3.9/3.5 |
+| diode_bridge | 1.77 | 0.133 | 2.02 | 0.0027 | 0.069 | 0.069 | 3.9/3.7 |
+| bjt_ce_op | 1.75 | 0.077 | 1.95 | 0.00039 | 0.063 | 0.069 | 3.7/3.8 |
+| bjt_ce_ac | 1.76 | 0.145 | 2.03 | 0.001 | 0.071 | 0.068 | 3.8/4.0 |
+| bjt_ce_tran | 1.77 | 0.131 | 2.02 | 0.0014 | 0.069 | 0.069 | 4.0/3.6 |
+| cmos_ring_5 | 1.78 | 0.492 | 2.39 | 0.0094 | 0.077 | 0.076 | 3.6/4.0 |
+| cmos_ring_11 | 1.77 | 0.517 | 2.41 | 0.030 | 0.126 | 0.124 | 4.0/3.8 |
 | cmos_ring_21 † | 1.52 | 0.502 | 2.14 | 0.099 | 0.254 | 0.253 | 3.5/3.0 |
 | cmos_ring_51 † | 1.43 | 0.901 | 2.44 | 0.509 | 1.21 | 1.21 | 3.0/3.6 |
 | cmos_ring_101 † | 1.44 | 1.98 | 3.54 | 1.47 | 4.55 | 4.47 | 3.6/3.9 |
 | cmos_ring_tox_21 | 2.10 | 0.806 | 3.07 | 0.383 | 0.274 | 0.279 | 12.0/10.9 |
-| cmos_chain_10 † | 1.45 | 0.133 | 1.70 | 0.013 | 0.096 | 0.077 | 3.9/4.1 |
+| cmos_chain_10 | 1.74 | 0.139 | 2.00 | 0.0082 | 0.082 | 0.082 | 3.8/3.8 |
 | cmos_chain_100 † | 1.43 | 0.370 | 1.91 | 0.175 | 0.443 | 0.442 | 4.1/4.5 |
 | cmos_chain_1000 | 2.58 | 20.82 | 23.64 | 19.98 | 31.69 | 33.44 | 11.1/12.1 |
-| opamp_filter † | 1.42 | 0.136 | 1.67 | 0.0085 | 0.070 | 0.064 | 4.5/4.2 |
-| transformer_rect † | 1.46 | 0.244 | 1.81 | 0.030 | 0.062 | 0.063 | 4.2/4.0 |
-| diode_clipper_b † | 1.49 | 0.204 | 1.82 | 0.0068 | 0.064 | 0.062 | 4.0/3.8 |
-| diode_clipper_btime † | 1.42 | 0.855 | 2.39 | 0.008 | 0.064 | 0.057 | 3.8/3.8 |
-| buck_smooth † | 1.40 | 0.263 | 1.78 | 0.066 | 0.069 | 0.069 | 3.8/4.4 |
-| buck_hard † | 1.41 | 0.323 | 1.84 | 0.049 | 0.069 | 0.069 | 4.4/4.2 |
+| opamp_filter | 1.77 | 0.144 | 2.03 | 0.0026 | 0.070 | 0.071 | 3.8/4.1 |
+| transformer_rect | 1.80 | 0.135 | 2.05 | 0.0081 | 0.069 | 0.069 | 4.1/3.8 |
+| diode_clipper_b | 1.77 | 0.308 | 2.20 | 0.0024 | 0.070 | 0.070 | 3.8/3.9 |
+| diode_clipper_btime | 1.76 | 0.346 | 2.23 | 0.0021 | 0.071 | 0.070 | 3.9/3.8 |
+| buck_smooth | 1.75 | 0.137 | 2.00 | 0.017 | 0.081 | 0.081 | 3.8/3.8 |
+| buck_hard | 1.71 | 0.185 | 2.02 | 0.013 | 0.083 | 0.080 | 4.0/3.9 |
 
 ### References and model agreement
 
@@ -257,8 +266,8 @@ Reference uncertainty: |reltol 1e-6 run − reltol 1e-7 run| per simulator, and 
 | rc_mesh_10x10 | 1 | 8.15e-05 | 1.34e-06 | tight deck | 8.78e-06 | yes | 3.16e-05 | 0.00271 | 1054/3 | 1000 (fixed) |
 | rc_mesh_32x32 | 0.935 | 1.44e-05 | 6.24e-07 | tight deck | 2.2e-06 | yes | 6.96e-06 | 0.00271 | 1054/3 | 1000 (fixed) |
 | rc_mesh_100x100 | 0.769 | 9.22e-06 | 2.16e-06 | linear TSTEP/32 | 1.6e-06 | yes | 4.48e-06 | 0.00271 | 1055/3 | 1000 (fixed) |
-| diode_bridge | 19.9 | 7.66e-05 | 4.71e-06 | tight deck | 4.19e-05 | yes | 0.000136 | 0.00512 | 1086/34 | 196/34 |
-| bjt_ce_tran | 8.6 | 6.68e-06 | 6.72e-07 | tight deck | 1.06e-05 | yes | 3.47e-05 | 0.00156 | 1042/0 | 76/7 |
+| diode_bridge | 19.9 | 7.66e-05 | 5.13e-06 | tight deck | 4.19e-05 | yes | 0.000136 | 0.00512 | 1086/34 | 369/54 |
+| bjt_ce_tran | 8.6 | 6.68e-06 | 6.42e-07 | tight deck | 1.06e-05 | yes | 3.47e-05 | 0.00156 | 1042/0 | 116/13 |
 | cmos_ring_5 | 1.47e-09 | 4.11e-06 | 1.65e-06 | tight deck | 0 | yes | 3.29e-06 | 0.0036 | 1057/48 | 979/223 |
 | cmos_ring_11 | 3.24e-09 | 3.93e-06 | 1.67e-06 | tight deck | 0 | yes | 6.14e-06 | 0.00342 | 2089/1293 | 2001/477 |
 | cmos_ring_21 | 6.18e-09 | 3.93e-06 | 1.56e-06 | tight deck | 0 | yes | 2.48e-06 | 0.00343 | 3849/2393 | 3703/885 |
@@ -268,11 +277,11 @@ Reference uncertainty: |reltol 1e-6 run − reltol 1e-7 run| per simulator, and 
 | cmos_chain_10 | — | 8.68e-15 | 1.57e-15 | tight deck | 0 | yes | 1.53e-13 | 2.3e-12 | 1112/22 | 434/75 |
 | cmos_chain_100 | — | 5.16e-14 | 1.59e-13 | gear reltol 1e-7 | 0 | yes | 9.69e-13 | 5.59e-11 | 1868/670 | 1939/321 |
 | cmos_chain_1000 | — | — | 7.41e-12 | reltol 1e-7 | 0 | no | — | 4.71e-10 | 13743/927 | 14985/2420 |
-| opamp_filter | 2.25 | 3.76e-05 | 3.38e-06 | tight deck | 4.92e-06 | yes | 1.54e-05 | 0.00472 | 1206/66 | 247/2 |
-| transformer_rect | 18.5 | 0.00348 | 0.00493 | tight deck | 4.83e-05 | yes | 0.00346 | 4.46 | 1415/272 | 813/263 |
-| diode_clipper_b | 5 | 3.06e-05 | 4.58e-08 | tight deck | 1.72e-05 | yes | 5.17e-05 | 0.00109 | 1043/0 | 111/17 |
-| diode_clipper_btime | 3.56 | 3.47e-05 | 6.03e-08 | tight deck | 2.72e-05 | yes | 8.06e-05 | 0.00312 | 1043/0 | 107/15 |
-| buck_smooth | 7.93 | 5.4e-06 | 2.95e-06 | tight deck | 1.43e-07 | yes | 0.0093 | 0.0114 | 4839/1575 | 2975/803 |
+| opamp_filter | 2.25 | 3.76e-05 | 3.38e-06 | tight deck | 4.92e-06 | yes | 1.54e-05 | 0.00472 | 1206/66 | 379/4 |
+| transformer_rect | 18.5 | 0.00348 | 0.00399 | tight deck | 4.83e-05 | yes | 0.00376 | 4.46 | 1415/272 | 1386/313 |
+| diode_clipper_b | 5 | 3.06e-05 | 1.96e-08 | tight deck | 1.72e-05 | yes | 5.17e-05 | 0.00109 | 1043/0 | 235/47 |
+| diode_clipper_btime | 3.56 | 3.47e-05 | 3.15e-08 | tight deck | 2.72e-05 | yes | 8.06e-05 | 0.00312 | 1043/0 | 309/62 |
+| buck_smooth | 7.93 | 5.4e-06 | 2.93e-06 | tight deck | 1.43e-07 | yes | 0.0093 | 0.0114 | 4839/1575 | 3568/890 |
 | buck_hard | 7.93 | 5.12e-06 | 2.34e-06 | tight deck | 1.44e-07 | yes | 0.0093 | 0.011 | 4490/1477 | 3062/775 |
 
 ### Threads
@@ -312,11 +321,12 @@ unless a script is named.
 
 | Family | ~10² unknowns | ~10³ | ~10⁴ |
 |---:|---:|---:|---:|
-| RC ladder | 1.9× | 2.4× | 3.8× |
-| RLC ladder (3 unknowns per section) | 1.9× (303) | 1.2× (3003) | 2.3× (30003) |
-| 2-D RC mesh | 2.4× | 10.4× | 37.9× |
-| CMOS ring oscillator | 0.72× (7), 1.4× (13), 1.9× (23) | 1.7× (53), 2.3× (103) | |
-| CMOS inverter chain | 0.82× (15), 2.4× (105) | 1.4× (1005, unverified reference) | |
+| RC ladder | 2.9× | 2.4× | 3.8× |
+| RLC ladder (3 unknowns per section) | 2.0× (303) | 1.2× (3003) | 2.3× (30003) |
+| 2-D RC mesh | 3.2× | 10.4× | 37.9× |
+| CMOS ring oscillator | 1.0× (7), 1.7× (13), 1.9× (23) | 1.7× (53), 2.3× (103) | |
+| CMOS inverter chain | 1.1× (15), 2.4× (105) | 1.4× (1005, unverified reference) | |
+| Device circuits (7–12 unknowns) | 0.34×–2.1× (see below) | | |
 
 Large tier (`--large`, budget 1800 s): the 10⁵-section RC ladder is 3.1×
 faster (LTspice 73.3 s, matched configuration `rt1e-04` 23.4 s; 3.7× with
@@ -341,7 +351,8 @@ grows much faster with circuit size in LTspice:
   refinements tighter than the default (`lin_h2`, TMAX = TSTEP/2; `lin_h4` on
   the 10³ and 10⁴ RLC ladders): at the output spacing, the default
   trapezoidal step is 2.2–2.8× less accurate than LTspice's default on these
-  decks.
+  decks. On the 100-section RC ladder and the 10×10 mesh the adaptive engine
+  (`rt3e-03`, `rt3e-04`) is faster than `lin_h2` at matched accuracy.
 - **Oscillators and logic.** From 5 to 101 ring stages LTspice's time per
   accepted step grows 29× (8.5 → 246 µs) and CircuitDynamics.jl's 7×
   (12 → 86 µs; sparse Jacobian with factorization reuse). Step counts are
@@ -352,32 +363,44 @@ grows much faster with circuit size in LTspice:
 
 ### Where CircuitDynamics.jl is slower
 
-On device circuits of 7–12 unknowns CircuitDynamics.jl is 3–10× slower than
-LTspice at matched accuracy (0.10–0.32×: diode bridge, BJT amplifier, op-amp
-filter, transformer rectifier, both clippers, both buck converters), and
-1.2–1.4× slower on the 5-stage ring and the 10-stage chain (0.72× and 0.82×).
-LTspice completes each of these decks in 2–11 ms, logged with 1 ms
-resolution. Three costs dominate:
+Two device decks remain slower than LTspice at matched accuracy: the
+transformer rectifier (0.34×) and the buck converter with a smooth switch
+(0.76×). The clipper driven by a `B` source of `V()`, the buck converter with
+an abrupt switch and the 5-stage ring are at parity (1.0×). LTspice completes
+each device deck in 2–13 ms, logged with 1 ms resolution, so one logged
+millisecond moves these ratios by up to a factor of 1.5. The remaining costs:
 
-1. **Work per output point.** Results are demand-driven: a run stores states
-   and source values at the output times, and currents, rates and energies
-   are computed on first access. Dense outputs whose fast or algebraic
-   unknowns miss their quasi-static values by more than the step's
-   local-error tolerance are projected at the output time. A warm run costs
-   1.0–2.5 µs per output point (`overhead.jl`); with 100× fewer output points
-   the device decks take 0.6–1.2× LTspice's time (hard buck converter 2.0×,
-   transformer rectifier 2.2×). The dense-output projection accounts for up
-   to 32 % of a small deck's run time (profile table below).
-2. **Step control at default settings.** At the default `reltol=1e-3`,
-   CircuitDynamics.jl's error is 20× LTspice's on the bridge, 13–14× on the
-   clippers and 7× on the BJT amplifier: the reader keeps SPICE3's
-   `trtol = 7` step-error allowance (LTspice documents `trtol = 1`).
-   Matching LTspice therefore needs a tighter `reltol` (`rt3e-05` on the
-   bridge) or steps on the output times (`+fos`).
-3. **Fixed setup.** Parse → elaborate → compile costs 1.2–2.7 ms per deck
-   (`overhead.jl`), comparable to LTspice's whole run, and `run_netlist` loads
-   the model catalog on every call unless a `registry` is passed (up to 13 %
-   of the small decks).
+1. **Cost per step.** An accepted step costs 2.6–5.1 µs on the device decks
+   and 6.6–11.5 µs on the 5-stage ring and the 10-stage chain
+   (`overhead.jl`). LTspice's logged time corresponds to about 2 µs per step
+   (accepted and rejected) on the transformer rectifier and the smooth buck
+   converter. On the smooth buck converter CircuitDynamics.jl takes fewer
+   steps than LTspice (3568 accepted / 890 rejected against 4839 / 1575) and
+   is slower per step.
+2. **Steps for the max-norm match.** The transformer rectifier's error is
+   dominated by a narrow spike at the diode turn-off (see *Accuracy
+   observations*); matching LTspice's maximum error needs `reltol=3e-4`
+   (1898 accepted steps against LTspice's 1415).
+3. **Work per output point and setup.** Results are demand-driven: a run
+   stores states and source values at the output times, and currents, rates
+   and energies are computed on first access. Dense outputs whose fast or
+   algebraic unknowns miss their quasi-static values by more than the step's
+   local-error tolerance are projected at the output time; a step whose
+   midpoint update passes that test, or whose outputs pass a step-level
+   screen at five outputs spread over the step, keeps its outputs without
+   per-output evaluation. A warm run costs 0.1–0.3 µs per output point, and
+   the projection at most 1 % of a small deck's run time (profile table
+   below). Parse → elaborate → compile costs 0.2–1.4 ms per deck; the
+   default model catalog is built once per session and reused.
+
+**Step control at default settings.** The reader keeps SPICE3's
+`trtol = 7` step-error allowance (LTspice documents `trtol = 1`). With the
+algebraic midpoint check, CircuitDynamics.jl's default error is at or below
+LTspice's on every device deck except the transformer rectifier (1.1×): 0.47×
+on the bridge, 0.99× on the BJT amplifier, 0.76× on the op-amp filter, 0.82×
+and 0.15× on the clippers, and 0.51× and 0.67× on the buck converters. The
+matched configuration is the fastest setting that meets LTspice's error, which
+on several decks is a looser `reltol` than the default.
 
 ### Supporting measurements
 
@@ -388,19 +411,19 @@ with `derivative=:interpolated` (adaptive engine;
 
 | Deck | unknowns | `.save` (ms) | no `.save`, all vectors read (ms) | ratio | no `.save`, `derivative=:interpolated` (ms) | vectors |
 |---|---:|---:|---:|---:|---:|---:|
-| diode_bridge | 9 | 9.92 | 21.75 | 2.2× | 13.27 | 12 |
-| bjt_ce_tran | 12 | 9.38 | 22.01 | 2.3× | 11.16 | 22 |
-| opamp_filter | 12 | 8.38 | 13.82 | 1.6× | 10.80 | 26 |
-| transformer_rect | 8 | 29.23 | 53.98 | 1.8× | 37.11 | 12 |
-| diode_clipper_b | 7 | 6.69 | 11.18 | 1.7× | 8.93 | 8 |
-| buck_smooth | 8 | 63.80 | 114.29 | 1.8× | 70.63 | 11 |
-| cmos_ring_21 | 23 | 94.90 | 100.96 | 1.1× | 100.33 | 212 |
-| cmos_chain_100 | 105 | 160.80 | 190.22 | 1.2× | 187.86 | 1006 |
-| rc_ladder_1000 | 1002 | 37.75 | 65.31 | 1.7× | — | 3002 |
-| rc_ladder_10000 | 10002 | 415.94 | 878.50 | 2.1× | — | 30002 |
-| rlc_ladder_1000 | 3003 | 81.93 | 141.78 | 1.7× | — | 5005 |
-| rc_mesh_32x32 | 1026 | 57.00 | 96.36 | 1.7× | — | 4035 |
-| rc_mesh_100x100 | 10002 | 787.00 | 1468.73 | 1.9× | — | 39803 |
+| diode_bridge | 9 | 2.40 | 12.99 | 5.4× | 3.94 | 12 |
+| bjt_ce_tran | 12 | 1.32 | 10.21 | 7.8× | 2.12 | 22 |
+| opamp_filter | 12 | 2.11 | 6.88 | 3.3× | 2.91 | 26 |
+| transformer_rect | 8 | 6.85 | 32.69 | 4.8× | 9.23 | 12 |
+| diode_clipper_b | 7 | 1.57 | 5.70 | 3.6× | 2.13 | 8 |
+| buck_smooth | 8 | 16.11 | 42.51 | 2.6× | 18.88 | 11 |
+| cmos_ring_21 | 23 | 91.02 | 96.40 | 1.1× | 96.86 | 212 |
+| cmos_chain_100 | 105 | 155.02 | 186.22 | 1.2× | 183.59 | 1006 |
+| rc_ladder_1000 | 1002 | 36.50 | 70.95 | 1.9× | — | 3002 |
+| rc_ladder_10000 | 10002 | 424.61 | 902.66 | 2.1× | — | 30002 |
+| rlc_ladder_1000 | 3003 | 82.05 | 143.22 | 1.7× | — | 5005 |
+| rc_mesh_32x32 | 1026 | 53.53 | 97.16 | 1.8× | — | 4035 |
+| rc_mesh_100x100 | 10002 | 819.86 | 1553.76 | 1.9× | — | 39803 |
 
 **Time per phase.** Where a warm run spends its time
 (`benchmark/parity/profile_decks.jl`, decks with their `.save`). Columns are
@@ -409,25 +432,27 @@ overlap: output and projection work is part of "TD integration".
 
 | Deck | warm (ms) | model catalog load | parse + elaborate + compile | initial operating point | TD integration (incl. outputs) | adaptive: output samples (rate solve) | adaptive: dense-output projection | adaptive: device currents | linear: output record (currents, rate, energy) | result vectors (copy, names, .save) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| rc_ladder_1000 | 72.2 | 3 % | 19 % | 0 % | 50 % | 0 % | 0 % | 0 % | 1 % | 25 % |
-| rc_ladder_10000 | 502.6 | 0 % | 29 % | 0 % | 50 % | 0 % | 0 % | 0 % | 0 % | 15 % |
-| rc_ladder_100000 | 5259.5 | 0 % | 40 % | 0 % | 42 % | 0 % | 0 % | 0 % | 1 % | 13 % |
-| rc_mesh_32x32 | 58.5 | 2 % | 25 % | 0 % | 59 % | 0 % | 0 % | 0 % | 1 % | 10 % |
-| diode_bridge | 13.8 | 12 % | 4 % | 1 % | 81 % | 0 % | 32 % | 0 % | 0 % | 1 % |
-| bjt_ce_tran | 9.4 | 12 % | 3 % | 1 % | 80 % | 0 % | 32 % | 0 % | 0 % | 2 % |
-| cmos_ring_21 | 98.8 | 2 % | 6 % | 4 % | 88 % | 0 % | 0 % | 0 % | 0 % | 3 % |
-| cmos_chain_100 | 161.8 | 1 % | 11 % | 2 % | 84 % | 0 % | 0 % | 0 % | 0 % | 1 % |
-| opamp_filter | 8.6 | 13 % | 4 % | 1 % | 78 % | 0 % | 23 % | 0 % | 0 % | 3 % |
-| transformer_rect | 31.7 | 4 % | 1 % | 0 % | 89 % | 0 % | 25 % | 0 % | 0 % | 5 % |
-| buck_hard | 48.2 | 3 % | 1 % | 0 % | 92 % | 0 % | 0 % | 0 % | 0 % | 4 % |
+| rc_ladder_1000 | 123.7 | 0 % | 21 % | 1 % | 54 % | 0 % | 0 % | 0 % | 1 % | 20 % |
+| rc_ladder_10000 | 527.2 | 0 % | 31 % | 0 % | 53 % | 0 % | 0 % | 0 % | 1 % | 7 % |
+| rc_ladder_100000 | 5667.4 | 0 % | 38 % | 0 % | 44 % | 0 % | 0 % | 0 % | 3 % | 8 % |
+| rc_mesh_32x32 | 55.6 | 0 % | 34 % | 0 % | 49 % | 0 % | 0 % | 0 % | 2 % | 6 % |
+| diode_bridge | 2.9 | 0 % | 4 % | 2 % | 74 % | 0 % | 0 % | 0 % | 0 % | 6 % |
+| bjt_ce_tran | 1.6 | 0 % | 7 % | 6 % | 58 % | 0 % | 0 % | 0 % | 0 % | 8 % |
+| cmos_ring_21 | 91.1 | 0 % | 1 % | 3 % | 92 % | 0 % | 0 % | 0 % | 0 % | 2 % |
+| cmos_chain_100 | 155.4 | 0 % | 3 % | 2 % | 84 % | 0 % | 0 % | 0 % | 0 % | 5 % |
+| opamp_filter | 6.7 | 0 % | 6 % | 3 % | 66 % | 0 % | 0 % | 0 % | 0 % | 9 % |
+| transformer_rect | 7.2 | 0 % | 1 % | 1 % | 87 % | 0 % | 1 % | 0 % | 0 % | 5 % |
+| buck_hard | 12.3 | 0 % | 1 % | 1 % | 89 % | 0 % | 0 % | 0 % | 0 % | 3 % |
 
-With the deck's `.save` no rate solve and no device current is computed;
-the dense-output projection (up to 32 %) is the remaining per-output work.
-Rings and chains spend 84–88 % in the integration itself (their index-1 rate
-system is singular because of capacitor–source loops, so the engine takes
-output rates from the integration history and projects nothing). On the
-linear decks the output record is at most 1 %; parsing and compiling
-(19–40 %) and naming the result vectors (10–25 %) remain.
+With the deck's `.save` no rate solve and no device current is computed,
+and the dense-output projection takes at most 1 % (most steps pass the
+midpoint test or the step-level screen); the model catalog is built once per
+session and no longer appears. The device decks spend 58–89 % in the
+integration itself, rings and chains 84–92 % (their index-1 rate system is
+singular because of capacitor–source loops, so the engine takes output rates
+from the integration history and projects nothing). On the linear decks the
+output record is at most 3 %; parsing and compiling (21–38 %) and naming the
+result vectors (6–20 %) remain.
 
 **Adaptive engine on 2-D meshes.** The adaptive engine reuses the
 rate-system factorization while the matrix values are unchanged (once for a
@@ -460,15 +485,15 @@ three runs, insensitive to TSTEP):
 
 | Deck | outputs | CircuitDynamics.jl (ms) | 10× fewer | 100× fewer | LTspice log (ms), 1× / 10× / 100× | setup (ms) | µs per output | µs per step |
 |---|---:|---:|---:|---:|---|---:|---:|---:|
-| diode_bridge | 5001 | 8.98 | 3.16 | 2.68 | 3 / 2 / 3 | 1.47 | 1.3 | 5.1 |
-| bjt_ce_tran | 3001 | 9.35 | 2.67 | 2.06 | 4 / 2 / 2 | 1.27 | 2.5 | 9.3 |
-| cmos_ring_5 | 2001 | 12.53 | 10.24 | 10.16 | 9 / 9 / 9 | 1.97 | 1.2 | 6.7 |
-| cmos_chain_10 | 2001 | 12.35 | 9.45 | 8.81 | 15 / 14 / 15 | 2.70 | 1.8 | 12.1 |
-| opamp_filter | 6001 | 8.61 | 2.78 | 2.15 | 4 / 4 / 3 | 1.43 | 1.1 | 2.9 |
-| buck_smooth | 20001 | 65.57 | 20.60 | 16.05 | 13 / 14 / 14 | 1.21 | 2.5 | 3.9 |
-| buck_hard | 20001 | 45.42 | 16.56 | 13.70 | 9 / 8 / 7 | 1.25 | 1.6 | 3.2 |
-| transformer_rect | 20001 | 28.93 | 10.32 | 8.70 | 4 / 3 / 4 | 1.20 | 1.0 | 7.0 |
-| rc_ladder_100 (linear engine: steps = outputs) | 1001 | 5.84 | 2.90 | 2.74 | 15 / 16 / 17 | 0.86 | — | — |
+| diode_bridge | 5001 | 2.55 | 1.92 | 1.81 | 3 / 4 / 3 | 0.28 | 0.1 | 3.6 |
+| bjt_ce_tran | 3001 | 1.32 | 0.98 | 0.99 | 3 / 3 / 3 | 0.33 | 0.1 | 5.1 |
+| cmos_ring_5 | 2001 | 9.11 | 8.53 | 8.74 | 10 / 10 / 11 | 0.74 | 0.2 | 6.6 |
+| cmos_chain_10 | 2001 | 7.81 | 7.35 | 7.22 | 14 / 14 / 15 | 1.38 | 0.3 | 11.5 |
+| opamp_filter | 6001 | 2.20 | 1.51 | 1.46 | 3 / 4 / 4 | 0.34 | 0.1 | 2.9 |
+| buck_smooth | 20001 | 16.57 | 13.00 | 11.94 | 16 / 14 / 7 | 0.21 | 0.2 | 2.6 |
+| buck_hard | 20001 | 12.59 | 10.30 | 10.23 | 11 / 9 / 4 | 0.23 | 0.1 | 2.6 |
+| transformer_rect | 20001 | 7.29 | 5.27 | 5.31 | 3 / 5 / 3 | 0.20 | 0.1 | 3.0 |
+| rc_ladder_100 (linear engine: steps = outputs) | 1001 | 4.37 | 1.78 | 1.53 | 17 / 16 / 15 | 0.84 | — | — |
 
 ### Accuracy observations
 
@@ -491,12 +516,9 @@ three runs, insensitive to TSTEP):
 - **Transformer rectifier.** Both simulators' largest error is a narrow
   spike on the secondary at the diode's turn-off (≈ 61 µs; at most 37 output
   points above 10 % of the maximum): LTspice 4.46 V, CircuitDynamics.jl
-  default 8.49 V, matched `rt3e-05` 2.85 V. Away from the spike LTspice is
-  more accurate than the matched configuration (primary 0.020 vs 0.040 V,
-  output 0.013 vs 0.028 V), so the max-norm match favours CircuitDynamics.jl
-  on this deck. With `force_output_steps` (`rt1e-04+fos`) CircuitDynamics.jl
-  is 154× more accurate than LTspice's default in the max-norm, at 1.4× the
-  time of `rt3e-05`.
+  default 5.02 V, matched `rt3e-04` 3.34 V. With `force_output_steps`
+  (`rt1e-04+fos`) CircuitDynamics.jl is 480× more accurate than LTspice's
+  default in the max-norm (0.0093 V), at 3.8× the time of `rt3e-04`.
 - **Adaptive engine on the LC ladder.** At equal `reltol` the adaptive
   engine's error on the lumped line is 7× LTspice's (`rt1e-03` 0.020 V
   against 0.0027 V on 10³ sections; dispersive ringing behind the edges).
@@ -540,8 +562,9 @@ a new device combination compiles only its new device kernels. `B`-source
 expressions are evaluated by an allocation-free interpreter, so a new
 expression needs no compilation. A deck whose only time dependence is a `B`
 source of `time` specializes the transient engine on that source law, which
-costs about 0.9 s on first use (`diode_clipper_btime` in the cold-start
-table). `src/core/precompile_decks.jl` covers 17 representative decks: linear
+cost about 0.9 s on first use in the earlier cold-start measurement; the
+current cold-start table shows 0.35 s for `diode_clipper_btime` against
+0.31 s for `diode_clipper_b`. `src/core/precompile_decks.jl` covers 17 representative decks: linear
 decks (all source waveforms, E/G/F/H/K, `.step`, `.meas`, adaptive engine) and
 one deck per common device-model variant or ordered pair, with
 `.op/.ac/.dc/.tran`, `.ic` starts, `.raw` round trips and decks large enough to
@@ -553,7 +576,7 @@ the parity decks in sequence, best of two, host load 8–10) shows the effect of
 the precompile workloads on package size and first-run time. It was recorded
 before the device groups were type-erased; its `B`-source rows
 (`diode_clipper_b`, `diode_clipper_btime`) are superseded by the cold-start
-table (first runs 0.20 s and 0.86 s).
+table (first runs 0.31 s and 0.35 s).
 
 | | no workloads (PrecompileTools off) | package workloads, no parity decks | with parity decks (shipped) |
 |---|---:|---:|---:|
@@ -583,10 +606,8 @@ the `.op` code of `bjt_ce_op`).
 - **First-run compilation.** Device kernels outside the precompile
   workload compile on first use, and a `B` source of `time` specializes the
   transient engine on its source law (about 0.9 s on first use).
-- **Model catalog per call.** `run_netlist` loads the catalog unless a
-  `registry` is passed (up to 13 % of a small deck).
 - **Result naming.** `run_netlist` names every node vector before applying
-  `.save` (15–24 % of the linear decks).
+  `.save` (6–20 % of the linear decks).
 - **Default TMAX for linear decks.** When a deck gives no TMAX the linear
   engine steps at TSTEP, which is 2.2–2.8× less accurate than LTspice's
   default on the ladders and meshes; set TMAX = TSTEP/2 to match. The default

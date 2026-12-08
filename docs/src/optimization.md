@@ -318,11 +318,11 @@ landed = solve_transient(c, times; force_output_steps=true)
 landed.accepted_steps
 ```
 
-The output grid is also a cost. Each output point costs about 1–2.5 µs of
-dense output, projection and recording, which dominates small device decks:
-with 100× fewer output points the small decks of the LTspice comparison ran
-in 0.6–2.2× LTspice's time instead of 3–10×. Request the time resolution that
-is needed, not more.
+The output grid is also a cost. Each output point costs about 0.1–0.3 µs of
+dense output, projection screening and recording; on the small device decks
+of the LTspice comparison 100× fewer output points shorten a run by 1.3–1.5×
+(`benchmark/parity/overhead.jl`). Request the time resolution that is needed,
+not more.
 
 ### Choosing settings for accuracy-matched runs
 
@@ -345,12 +345,12 @@ Settings that matched LTspice's default accuracy:
 |---|---|
 | Linear interconnect (RC/RLC ladders, meshes) | linear engine (the default for decks without devices) with `TMAX = TSTEP/2`, or `TSTEP/4` for RLC lines |
 | Oscillators and logic chains | adaptive trapezoidal at `reltol` from `1e-2` to `1e-4`, usually with `force_output_steps=true` |
-| Small device circuits | `reltol=3e-5`, or `reltol` from `3e-3` to `3e-4` with `force_output_steps=true`; switching converters matched at or near the defaults |
+| Small device circuits | the defaults, or `reltol` from `3e-3` to `3e-4`; `reltol=3e-4` for the transformer rectifier's turn-off spike |
 
-The default `trtol = 7` follows SPICE3; LTspice documents `trtol = 1`. At
-default settings CircuitDynamics.jl therefore takes larger steps than LTspice
-on device circuits, and its error was 7–20× larger on the small decks of the
-comparison.
+The default `trtol = 7` follows SPICE3; LTspice documents `trtol = 1`. With
+the algebraic midpoint check of the adaptive engine the default error was
+nevertheless at or below LTspice's on the small device decks of the
+comparison, except the transformer rectifier (1.1×).
 
 ## Level 2: outputs
 

@@ -384,6 +384,7 @@ struct _SpiceSetup
     engine::Symbol
     step::Dict{String,Float64}
     overrides::NamedTuple
+    instances::Any          # device instances of `circuit` (reused by the `.ic` hold circuit)
 end
 
 _spice_nonlinear(setup) = setup.compiled isa CompiledNonlinearCircuit
@@ -623,8 +624,8 @@ function _spice_held_state(setup, elements)
         NetlistElement(e.name, e.kind, e.positive, e.negative; dc=e.waveform(0.0), ac=e.ac) : e for e in held]
     circuit = SpiceCircuit(sc.title, Netlist(held; title=sc.title), sc.devices, sc.parameters,
         Dict{String,Float64}(), Dict{String,Float64}(), sc.nodeset)
-    compiled = spice_compile(circuit; registry=setup.registry,
-        engine=setup.compiled isa CompiledNonlinearCircuit ? :nonlinear : :linear)
+    compiled = _spice_compile(circuit, setup.registry,
+        setup.compiled isa CompiledNonlinearCircuit ? :nonlinear : :linear, setup.instances)
     values = Dict{String,Float64}()
     if compiled isa LinearCircuit
         x = real.(vec(solve_dc(compiled).state))
@@ -674,7 +675,7 @@ function _spice_tran(setup, card, name)
         solve_transient(c, times; method, maxstep, initial, selection..., overrides...)
     end
     keep = findall(t -> t >= a.tstart * (1 - 1e-12), result.time)
-    X = result.state[:, keep]
+    X = length(keep) == length(result.time) ? result.state : result.state[:, keep]
     # Lazy: a current (and the rates it needs) is computed only when its vector
     # is read (`.save`, `.meas`, result access; all of them without `.save`).
     currents = Dict{String,Any}(k => (() -> result.currents[k][keep]) for k in keys(result.currents))
@@ -900,7 +901,7 @@ function run_netlist(source::Union{AbstractString,SpiceDeck}; parameters=Dict(),
     measurements = Dict{String,Vector{Any}}(m.name => Any[] for m in measures)
     errors = Dict{String,Vector{String}}(m.name => String[] for m in measures)
     first_circuit, first_compiled = nothing, nothing
-    registry = registry === nothing ? load_model_catalog() : registry
+    registry = registry === nothing ? _default_model_catalog() : registry
     engine in (:auto, :linear, :nonlinear) || throw(ArgumentError("engine must be :auto, :linear or :nonlinear"))
     deck_options = _spice_options_cards(deck, base_scope)
     signal_tolerance_keys = (:xtol_abs, :signal_magnitudes, :tolerance_fraction)
@@ -919,7 +920,8 @@ function run_netlist(source::Union{AbstractString,SpiceDeck}; parameters=Dict(),
         # `.options gmin` also sets the junction GMIN of
         # SPICE devices whose model card does not set it (SPICE semantics).
         haskey(deck_options.dc, :gmin_min) && _spice_device_gmin!(sc.devices, deck_options.dc[:gmin_min], registry)
-        compiled = spice_compile(sc; registry, engine)
+        instances = !isempty(sc.devices) && engine != :linear ? _spice_instances(registry, sc) : nothing
+        compiled = _spice_compile(sc, registry, engine, instances)
         # Output-driven optimization of the compiled circuit for the saved and
         # measured vectors (`optimize_for_selection`); vector names are unchanged.
         if optimize !== :none
@@ -930,7 +932,7 @@ function run_netlist(source::Union{AbstractString,SpiceDeck}; parameters=Dict(),
         scope = _spice_global_scope(deck, merged)
         step = merge(Dict{String,Float64}(step_parameters), step_sources)
         setup = _SpiceSetup(deck, sc, compiled, scope, _spice_options_cards(deck, scope), registry, engine,
-            step, (; dc, tran, saved))
+            step, (; dc, tran, saved), instances)
         if first_circuit === nothing
             first_circuit, first_compiled = sc, compiled
         end

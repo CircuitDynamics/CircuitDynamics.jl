@@ -14,14 +14,17 @@ reproduction commands, is in the repository file
 
 ## Summary
 
-- **Large linear interconnect is faster**: 1.9–3.8× on RC ladders of 10² to
-  10⁵ sections, 1.2–2.3× on RLC ladders, and 2.4×, 10.4× and 37.9× on 2-D RC
+- **Linear interconnect is faster**: 2.4–3.8× on RC ladders of 10² to 10⁵
+  sections, 1.2–2.3× on RLC ladders, and 3.2×, 10.4× and 37.9× on 2-D RC
   meshes of 10², 32² and 100² nodes. The advantage grows with circuit size.
-- **Oscillators and logic from about ten stages are faster**: 1.4–2.3× on CMOS
-  ring oscillators of 11 to 101 stages and 2.4× on a 100-stage inverter chain.
-- **Small device circuits are slower**: 3–10× on circuits of 7–12 unknowns
-  (diode bridge, BJT amplifier, op-amp filter, rectifiers, clippers, buck
-  converters), which LTspice completes in 2–11 ms.
+- **Oscillators and logic are at parity or faster**: 1.0× on a 5-stage CMOS
+  ring oscillator, 1.7–2.3× from 11 to 101 stages, and 1.1× and 2.4× on
+  inverter chains of 10 and 100 stages.
+- **Small device circuits are mostly at parity or faster**: on circuits of
+  7–12 unknowns, which LTspice completes in 2–13 ms, CircuitDynamics.jl is
+  1.0–2.1× as fast as LTspice on the diode bridge, BJT amplifier, op-amp
+  filter, diode clippers and the abrupt buck converter, and slower on the
+  smooth buck converter (0.76×) and the transformer rectifier (0.34×).
 - **Cold start is slower**: a fresh Julia process needs about 1.7–2.4 s to the
   first result; an LTspice process about 0.06–0.1 s.
 - **The device models agree** to 10⁻⁶–10⁻⁴ of the signal swing, with the
@@ -92,33 +95,33 @@ values above 1 mean CircuitDynamics.jl is faster. Configuration labels:
 
 | Family | Size | Unknowns | LTspice (s) | CircuitDynamics.jl (s) | Matched configuration | Speed-up |
 |---|---:|---:|---:|---:|---|---:|
-| RC ladder | 100 | 102 | 0.016 | 0.0084 | `lin_h2` | 1.9× |
+| RC ladder | 100 | 102 | 0.017 | 0.0059 | `rt3e-03` | 2.9× |
 | RC ladder | 1000 | 1002 | 0.157 | 0.064 | `lin_h2` | 2.4× |
 | RC ladder | 10000 | 10002 | 2.78 | 0.740 | `lin_h2` | 3.8× |
 | RC ladder | 100000 | 100002 | 73.3 | 23.4 | `rt1e-04` | 3.1× ¹ |
-| RLC ladder | 100 | 303 | 0.031 | 0.017 | `lin_h2` | 1.9× |
+| RLC ladder | 100 | 303 | 0.031 | 0.015 | `lin_h2` | 2.0× |
 | RLC ladder | 1000 | 3003 | 0.309 | 0.262 | `lin_h4` | 1.2× |
 | RLC ladder | 10000 | 30003 | 6.29 | 2.79 | `lin_h4` | 2.3× |
-| RC mesh | 10×10 | 102 | 0.025 | 0.010 | `lin_h2` | 2.4× |
+| RC mesh | 10×10 | 102 | 0.025 | 0.0079 | `rt3e-04` | 3.2× |
 | RC mesh | 32×32 | 1026 | 0.961 | 0.093 | `lin_h2` | 10.4× |
 | RC mesh | 100×100 | 10002 | 49.6 | 1.31 | `lin_h2` | 37.9× |
 | RC mesh | 316×316 | 99858 | did not finish in 1800 | 39.4 (default) | — | — ¹ |
-| CMOS ring oscillator | 5 stages | 7 | 0.009 | 0.013 | `rt1e-02+fos` | 0.72× |
-| CMOS ring oscillator | 11 stages | 13 | 0.056 | 0.039 | `rt1e-03+fos` | 1.4× |
+| CMOS ring oscillator | 5 stages | 7 | 0.010 | 0.0096 | `rt1e-02+fos` | 1.0× |
+| CMOS ring oscillator | 11 stages | 13 | 0.057 | 0.034 | `rt1e-03+fos` | 1.7× |
 | CMOS ring oscillator | 21 stages | 23 | 0.192 | 0.101 | `rt1e-03+fos` | 1.9× |
 | CMOS ring oscillator | 51 stages | 53 | 1.14 | 0.653 | `rt3e-04+fos` | 1.7× |
 | CMOS ring oscillator | 101 stages | 103 | 4.41 | 1.90 | `rt3e-04` | 2.3× |
-| CMOS inverter chain | 10 stages | 15 | 0.015 | 0.018 | `rt1e-04` | 0.82× |
+| CMOS inverter chain | 10 stages | 15 | 0.014 | 0.012 | `rt1e-04` | 1.1× |
 | CMOS inverter chain | 100 stages | 105 | 0.379 | 0.156 | `rt1e-02+fos` | 2.4× |
 | CMOS inverter chain | 1000 stages | 1005 | 33.3 | 23.8 | `rt3e-04` | 1.4× ¹ ² |
-| Diode bridge | | 9 | 0.003 | 0.012 | `rt3e-05` | 0.26× |
-| BJT amplifier | | 12 | 0.003 | 0.015 | `rt3e-04+fos` | 0.20× |
-| Op-amp filter | | 12 | 0.003 | 0.0093 | `rt3e-05` | 0.32× |
-| Transformer rectifier | | 8 | 0.003 | 0.030 | `rt3e-05` | 0.10× |
-| Diode clipper, `B` source of `V()` | | 7 | 0.002 | 0.0086 | `rt3e-03+fos` | 0.23× |
-| Diode clipper, `B` source of `time` | | 7 | 0.002 | 0.0087 | `rt1e-03+fos` | 0.23× |
-| Buck converter, smooth switch | | 8 | 0.007 | 0.066 | `default` | 0.11× |
-| Buck converter, abrupt switch | | 8 | 0.011 | 0.049 | `rt3e-03` | 0.23× |
+| Diode bridge | | 9 | 0.004 | 0.0027 | `default` | 1.5× |
+| BJT amplifier | | 12 | 0.003 | 0.0014 | `default` | 2.1× |
+| Op-amp filter | | 12 | 0.004 | 0.0026 | `rt3e-04` | 1.5× |
+| Transformer rectifier | | 8 | 0.003 | 0.0088 | `rt3e-04` | 0.34× |
+| Diode clipper, `B` source of `V()` | | 7 | 0.002 | 0.0020 | `rt3e-04` | 1.0× |
+| Diode clipper, `B` source of `time` | | 7 | 0.002 | 0.0017 | `rt3e-03` | 1.2× |
+| Buck converter, smooth switch | | 8 | 0.013 | 0.017 | `default` | 0.76× |
+| Buck converter, abrupt switch | | 8 | 0.013 | 0.013 | `rt3e-03` | 1.0× |
 
 ¹ Large-tier run; not repeated with the current transient output path.
 ² Verified against CircuitDynamics.jl's reference only: LTspice's tight
@@ -129,7 +132,7 @@ result: CircuitDynamics.jl could not produce a tight reference for it (see
 [Known limitations](#Known-limitations)).
 
 **Operating point and AC.** On the BJT amplifier, CircuitDynamics.jl's `.op`
-takes 1.9 ms and its `.ac` 3.1 ms warm (LTspice: 1 ms and 2 ms logged); the
+takes 0.39 ms and its `.ac` 1.0 ms warm (LTspice: 1 ms each, logged); the
 two simulators' results agree to 3·10⁻⁶ V (operating point) and 1.5·10⁻⁶
 relative (AC).
 
@@ -137,12 +140,11 @@ relative (AC).
 least 1000 unknowns are 0.85–1.11× their single-thread times, so the results
 above are representative of multi-threaded runs at these sizes.
 
-**Cold start.** In a fresh process `using CircuitDynamics` takes 1.4–1.5 s,
+**Cold start.** In a fresh process `using CircuitDynamics` takes 1.4–1.8 s,
 and the first `run_netlist` of a deck covered by the precompiled workloads
-0.08–0.5 s; the first result of a small deck arrives 1.7–2.1 s after the
-process starts (2.4 s for the clipper driven by a `B` source of `time`, whose
-source law specializes the transient engine on first use). An LTspice batch
-process takes 0.06–0.1 s for the same small decks.
+0.07–0.5 s; the first result of a small deck arrives 1.7–2.4 s after the
+process starts. An LTspice batch process takes 0.06–0.1 s for the same small
+decks.
 
 ## When to expect CircuitDynamics.jl to be faster or slower
 
@@ -159,22 +161,26 @@ reuse keep the cost per step low as the number of devices grows: from 5 to
 101 ring stages LTspice's time per accepted step grows 29× and
 CircuitDynamics.jl's 7×.
 
-**Slower: small device circuits.** When the whole LTspice run takes a few
-milliseconds, fixed and per-output costs dominate in CircuitDynamics.jl:
+**Small device circuits: at parity, with two exceptions.** When the whole
+LTspice run takes a few milliseconds, the cost per step and the number of
+steps decide:
 
-- *Per-output work.* Dense output at every requested time point, including
-  the projection of fast or algebraic unknowns onto their quasi-static
-  values, costs about 1–2.5 µs per output point. With 100× fewer output points
-  the same decks take 0.6–2.2× LTspice's time.
-- *Setup.* Parsing, elaboration and compilation take 1.2–2.7 ms per deck, and
-  `run_netlist` loads the model catalog on every call unless a `registry` is
-  passed (up to 13 % of a small deck's run time).
-- *Step control.* The default `trtol = 7` (SPICE3 semantics) allows larger
-  steps than LTspice's documented `trtol = 1`, so at default settings
-  CircuitDynamics.jl's error is 7–20× LTspice's on these decks, and matching
-  LTspice's accuracy needs a tighter `reltol`.
+- *Cost per step.* An accepted step costs about 2.6–5 µs on these decks,
+  against about 2 µs for LTspice; the buck converter with a smooth switch
+  (0.76×) takes fewer steps than LTspice and is slower per step.
+- *Steps for the max-norm match.* The transformer rectifier's error is a
+  narrow spike at the diode turn-off; matching LTspice's maximum error needs
+  `reltol=3e-4` (0.34×).
+- *Per-output work and setup* are small: about 0.1–0.3 µs per output point,
+  with fast or algebraic unknowns projected only where the step's midpoint
+  check or a step-level screen does not already pass, and 0.2–1.4 ms for
+  parsing, elaboration and compilation. The default model catalog is built
+  once per session.
+- *Step control.* The default `trtol = 7` follows SPICE3 (LTspice documents
+  `trtol = 1`); with the algebraic midpoint check the default error is at or
+  below LTspice's on these decks except the transformer rectifier (1.1×).
 
-**Slower: cold start.** Loading the package image takes about 1.5 s per
+**Slower: cold start.** Loading the package image takes about 1.5–1.8 s per
 process, and device kernels not covered by the precompiled workloads compile
 on first use. For repeated runs,
 keep one Julia session open; for command-line use, build a system image as
