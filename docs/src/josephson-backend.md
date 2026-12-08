@@ -159,13 +159,6 @@ Exact finite current-phase polynomials retain their full degree, independent
 of this approximation setting. Recognized sinusoidal Josephson relations
 use JC's exact sine rather than its Taylor expansion.
 
-For example, the existing `KineticInductor` defines
-`Q(i) = (Lgeo + Lkin)*i + Lkin*i^3/(3*Istar^2)`. Generic series inversion
-automatically gives JC's normalized coefficients
-`[1, 0, -a/3, 0, a^2/3, ...]`, where
-`a = (Lkin/(Lgeo+Lkin))*(phi_bar/((Lgeo+Lkin)*Istar))^2`.
-No kinetic-inductor-specific descriptor or extra model parameter is needed.
-
 A finite polynomial is a local approximation, not an exact re-expression
 of the device or a global error guarantee. Every result must still satisfy
 the original unapproximated CircuitDynamics equations on the original HB
@@ -173,6 +166,103 @@ grid, at the requested outer tolerances. An insufficient expansion is an
 error, never a successful fallback. Increase `approximation_order`, refine
 harmonics/sampling, or use `backend=:native` if necessary. A larger order
 does not guarantee convergence outside the series' domain.
+
+### (a) Direct translation: an exact current-phase law
+
+Consider a model whose existing constitutive equations are
+
+```math
+i = Gv + C\frac{dv}{dt} + J(\delta), \qquad
+v = \bar{\phi}\frac{d\delta}{dt}, \qquad
+J(\delta) = a_1\delta + a_2\delta^2 + a_3\delta^3,
+```
+
+with reduced phase ``\delta``, positive ``a_1`` and ``\bar{\phi}``, and
+nonnegative shunt conductance ``G`` and capacitance ``C``. This is already
+the kind of nonlinear inductive relation JC represents. The compiler
+derives the small-signal inductance ``L_0 = \bar{\phi}/a_1`` and normalized
+polynomial coefficients `[1, a2/a1, a3/a1]` from the existing equations.
+No Taylor truncation, fitted coefficients or second model definition is
+needed. This example works with `approximate=false`; a lower
+`approximation_order` does not discard terms from an exact polynomial.
+
+The sinusoidal Josephson relation ``J(\delta) = I_c\sin\delta`` also
+translates exactly, using JC's sine implementation rather than a polynomial
+approximation. Likewise, a linear flux-current law ``\Phi = Li`` is exact.
+These are statements about translation of the declared model, not guarantees
+that a polynomial is physically valid at arbitrarily large phase.
+
+### (b) Lowering with approximation: a nonlinear flux-current law
+
+Consider an inductor defined by
+
+```math
+\Phi(i) = Li + \beta i^3, \qquad
+v = \frac{d\Phi(i)}{dt}, \qquad L > 0,\quad \beta > 0.
+```
+
+These equations completely specify the device, but JC needs current as a
+function of flux/phase, not flux as a function of current. The inverse
+is generally not a finite polynomial. Generic series inversion gives
+
+```math
+i(\Phi) = \frac{\Phi}{L}
+    - \frac{\beta}{L^4}\Phi^3
+    + \frac{3\beta^2}{L^7}\Phi^5
+    + O(\Phi^7).
+```
+
+The existing `KineticInductor` is an example, with
+`L = Lgeo + Lkin` and `beta = Lkin/(3*Istar^2)`. Its fifth-degree
+approximation automatically gives JC's normalized coefficients
+`[1, 0, -a/3, 0, a^2/3]`, where
+`a = (Lkin/(Lgeo+Lkin))*(phi_bar/((Lgeo+Lkin)*Istar))^2`.
+Here `phi_bar` denotes the backend's flux-per-phase normalization, not
+an additional kinetic-inductor parameter.
+No kinetic-inductor-specific descriptor or extra model parameter is needed.
+An analytic phase law such as ``J(\delta) = I_0(e^\delta-1)``, with
+``I_0 > 0``, similarly needs a finite Taylor approximation in this path.
+
+These examples require approximation permission: `approximate=false`
+rejects them unless the instance is explicitly permitted through
+`model_approximations`. JC's default permission allows the attempt, but
+omitting `approximate` still emits the acknowledgment warning.
+`approximation_order` controls the truncation, and acceptance still requires
+the original unapproximated residual to pass. Too little order, too much
+drive, or a trajectory outside the series' useful domain can cause rejection.
+
+### (c) Unsupported even with approximation permission: different device physics
+
+Consider a nonlinear capacitor defined by
+
+```math
+Q(v) = Cv + \gamma v^3, \qquad
+i = \frac{dQ(v)}{dt}
+  = (C + 3\gamma v^2)\frac{dv}{dt}, \qquad C > 0,\quad \gamma > 0.
+```
+
+Although its charge is already a finite polynomial, this is nonlinear
+**voltage-dependent charge storage**, not a nonlinear current-phase
+relation. The current JC lowering path supports linear capacitance and
+polynomial inductive CPRs; changing the degree of the latter cannot
+represent this capacitor without changing its constitutive equations.
+It is rejected even with `approximate=true`, rather than silently
+linearizing the capacitance or dropping its nonlinear storage.
+
+Similarly, a model with an independent thermal state that changes its
+conductance cannot have that state discarded and be treated as a
+memoryless CPR. Extra dynamics, unsupported sources and the circuit-level
+limitations listed above remain compatibility errors regardless of
+approximation permission. Use the native backend for these models.
+
+Here, "unsupported" means **not lowerable by the current JC translation
+path**, not mathematically impossible to approximate by any method.
+A compatible physical law may also fail because its kernel uses
+state-dependent control flow, converts state-dependent values to a concrete
+numeric type, or uses an operation the tracer does not implement.
+Those are implementation limits, distinct
+from the capacitor's incompatible equation form; `approximate=true` does
+not bypass either kind of restriction.
 
 ## Lazy Jacobians
 
