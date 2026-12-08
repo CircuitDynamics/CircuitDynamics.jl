@@ -383,7 +383,7 @@ function _compile_nonlinear(assembly::ModelAssembly, native_multiports::Bool)
     nn,nb = length(nodes),length(branches)
     branch_index = Dict{String,Int}(b => k for (k, b) in enumerate(branches))
     n = nn+nb+sum((length(m.implementation.coordinates)-1)::Int for m in models;init=0)+
-        sum(length(m.implementation.states)::Int for m in terminal;init=0)+
+        sum(_nl_state_count(m.implementation)::Int for m in terminal;init=0)+
         sum((length(m.ports)+size(m.implementation.A, 1))::Int for m in rf;init=0)
     n>0 || throw(ArgumentError("empty nonlinear assembly"))
     K, E = _NLTriplets(), _NLTriplets()
@@ -479,17 +479,20 @@ function _compile_nonlinear(assembly::ModelAssembly, native_multiports::Bool)
     ucol = 0
     sensed = nothing
     sizehint!(devices, length(terminal))
-    # The per-device lowering dispatches on the device type; the accumulators
-    # travel as one argument (a run-time dispatch per device is cheaper with
-    # few arguments).
     acc = (; names, quantities, units, rownames, rowquantities, rowunits, qnames, qunits,
         K, E, S, DQ, U, storage_names, storage_units)
-    for instance in terminal
-        if any(_is_branch_sense, instance.terminals) && sensed === nothing
-            sensed = Dict{String,Int}(name => k for (k, name) in enumerate(names))
+    # Devices are lowered in instance order, one run-time dispatch per run of
+    # consecutive instances of the same device type.
+    run_start = 1
+    while run_start <= length(terminal)
+        T = typeof(terminal[run_start].implementation)
+        run_stop = run_start
+        while run_stop < length(terminal) && typeof(terminal[run_stop+1].implementation) === T
+            run_stop += 1
         end
-        ucol, next = _nl_lower_terminal!(devices, instance, instance.implementation, next, index, sensed, acc,
-            ucol)::Tuple{Int,Int}
+        ucol, next, sensed = _nl_lower_terminal_run!(devices, terminal, run_start, run_stop, T, next, index, sensed,
+            acc, ucol)::Tuple{Int,Int,Union{Nothing,Dict{String,Int}}}
+        run_start = run_stop+1
     end
     Ks, Es = _nl_sparse(K, n, n), _nl_sparse(E, n, n)
     all(isfinite,nonzeros(Ks)) && all(isfinite,nonzeros(Es)) ||
@@ -580,6 +583,21 @@ function _nl_lower_multiports!(rf, index, n, next, K, E, S, names, quantities, u
     end
     return blocks, nextstate
 end
+# Number of internal states of a terminal device (one dispatch per instance).
+_nl_state_count(m::TerminalDevice) = length(m.states)
+
+function _nl_lower_terminal_run!(devices, terminal, run_start, run_stop, ::Type{M}, next::Int, index, sensed, acc,
+        ucol::Int) where {M}
+    for k in run_start:run_stop
+        instance = terminal[k]
+        if sensed === nothing && any(_is_branch_sense, instance.terminals)
+            sensed = Dict{String,Int}(name => j for (j, name) in enumerate(acc.names))
+        end
+        ucol, next = _nl_lower_terminal!(devices, instance, instance.implementation::M, next, index, sensed, acc, ucol)
+    end
+    return ucol, next, sensed
+end
+
 # One N-terminal device instance lowered into the assembled MNA (function
 # barrier: specialized on the concrete device type).
 function _nl_lower_terminal!(devices, instance, m::TerminalDevice, next::Int, index, sensed, acc, ucol::Int)
@@ -611,7 +629,7 @@ function _nl_lower_terminal!(devices, instance, m::TerminalDevice, next::Int, in
         push!(qnames, string(instance.name, ".", st.name))
         push!(qunits, rq == :current ? :coulomb : :weber)
     end
-    linear === nothing || _nl_fold_stamps!(E, K, linear, rows, cols)
+    fold_q = linear === nothing ? false : _nl_fold_stamps!(E, K, linear, rows, cols)::Bool
     # Declared storage coordinates mapped onto the global unknowns (rows that
     # vanish because their terminals share a node or ground are omitted).
     for k in axes(m.storage, 1)
@@ -634,7 +652,7 @@ function _nl_lower_terminal!(devices, instance, m::TerminalDevice, next::Int, in
         push!(storage_names, string(instance.name, ".", m.storage_labels[k]))
         push!(storage_units, m.storage_units[k])
     end
-    if !_fold_charges(linear) && size(m.storage, 1) > 0
+    if !fold_q && size(m.storage, 1) > 0
         y0 = zero(SVector{L,_terminal_scalar_type(m, Float64)})
         dq = Float64.(_dvalue.(_terminal_jacobian(m, y0)[3]))
         all(isfinite, dq) || throw(DomainError(y0, "device $(instance.name) has a nonfinite charge Jacobian at zero"))
@@ -665,7 +683,7 @@ function _nl_fold_stamps!(E, K, linear, rows, cols)
             r == 0 || c == 0 || iszero(v) || _nl_push!(T, r, c, v)
         end
     end
-    return nothing
+    return _fold_charges(linear)
 end
 
 # Sparse dynamic/algebraic splitting of the assembled nonlinear MNA.
