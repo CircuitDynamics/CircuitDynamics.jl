@@ -9,7 +9,7 @@ export LinearStateSpaceBlock, state_space_instance, port_block
 
 """
     LinearStateSpaceBlock(E, A, B, C, D; energy=nothing, passive=nothing,
-                          terminals=nothing, name="", check_stability=:auto)
+                          terminals=nothing, name="", check_stability=:auto, storage=:auto)
 
 Generic linear N-port: the one representation of linear
 multiport components in the nonlinear DAE (vector-fitted data, PRIMA
@@ -39,8 +39,23 @@ Metadata:
 - `energy`: the energy contract `:passive`, `:lossless`, `:external` (active,
   needs a reservoir) or `:unverified` (default; `passive=true` means
   `:passive`); `passive` is `true` for `:passive`/`:lossless`, otherwise the
-  declared value (`nothing` = unknown). Energy is metadata: TD energy
-  bookkeeping does not cover blocks (`NaN`, like all N-terminal devices);
+  declared value (`nothing` = unknown);
+- `storage`: a storage function `S(x) = xᵀ P x / 2` (`P`, `n × n` symmetric
+  positive semidefinite) used by TD energy bookkeeping, or `nothing`. With
+  `storage=:auto` (default) it is computed for certified (`:passive`,
+  `:lossless`) regular blocks of at most 64 states: `P = E` when `E` is
+  symmetric and certifies the dissipation inequality (physical
+  realizations, e.g. PRIMA congruence or `E = diag(L, C)`), otherwise the
+  stabilizing solution of the positive-real (KYP) Riccati equation of
+  `(E⁻¹A, E⁻¹B, C, D)` (regularized by a small `D + Dᵀ` shift when singular),
+  accepted only when `P ⪰ 0` and the dissipation form below is positive
+  semidefinite to 1e-6 relative. A matrix gives `P` explicitly (it must
+  depend on `x` only through `E x`: `P = EᵀQE`); `storage=nothing` disables it.
+  The block's stored energy is `S(x)` and its dissipated power
+  `vᵀ(Cx + Dv) - xᵀEᵀQ(Ax + Bv)` (port power minus the storage rate; `≥ 0`
+  for a certified `P`). Blocks without a storage function report the energy
+  absorbed at their ports (`absorbed` in [`energy_terms`](@ref)) instead of
+  splitting it into stored and dissipated energy;
 - `terminals`: optional default port bindings for `state_space_instance`.
 
 Producers: `LinearStateSpaceBlock(::RationalModel)` (also
@@ -60,7 +75,10 @@ struct LinearStateSpaceBlock
     energy::Symbol
     terminals::Vector{Tuple{String,String}}
     name::String
+    storage::Union{Nothing,Matrix{Float64}}
 end
+LinearStateSpaceBlock(E, A, B, C, D, regular, stable, passive, energy, terminals, name) =
+    LinearStateSpaceBlock(E, A, B, C, D, regular, stable, passive, energy, terminals, name, nothing)
 
 nports(b::LinearStateSpaceBlock) = size(b.D, 1)
 _ss_states(b::LinearStateSpaceBlock) = size(b.A, 1)
@@ -154,8 +172,122 @@ function _ss_energy(energy, passive)
     return energy, certified ? true : passive
 end
 
+# ---------------------------------------------------------------------------
+# Storage functions (TD energy bookkeeping)
+
+const _SS_STORAGE_MAX_STATES = 64
+
+# `storage` keyword: `nothing`, `:auto` or an explicit `P`.
+function _ss_storage_option(storage, E, A, B, C, D, contract, regular)
+    storage === nothing && return nothing
+    n = size(A, 1)
+    if storage === :auto
+        n == 0 && return zeros(0, 0)
+        contract in (:passive, :lossless) && regular && n <= _SS_STORAGE_MAX_STATES || return nothing
+        return _ss_auto_storage(E, A, B, C, D)
+    end
+    storage isa AbstractMatrix ||
+        throw(ArgumentError("storage must be :auto, nothing or an n × n symmetric matrix"))
+    P = _ss_matrix(storage, n, n, "storage")
+    scale = maximum(abs, P; init=0.0)
+    maximum(abs, P - P'; init=0.0) <= 1e-10*scale ||
+        throw(ArgumentError("storage P must be symmetric"))
+    P = (P + P')/2
+    n == 0 || eigmin(Symmetric(P)) >= -1e-10*scale ||
+        throw(ArgumentError("storage P must be positive semidefinite"))
+    _ss_storage_gain(E, P) === nothing &&
+        throw(ArgumentError("storage P must depend on the state only through E x (P = EᵀQE for some Q)"))
+    return P
+end
+
+# `G = EᵀQ` with `EᵀQE = P` (`xᵀPẋ = xᵀG(Ax + Bv)` along `Eẋ = Ax + Bv`), or
+# `nothing` when `P` is not of that form.
+function _ss_storage_gain(E, P)
+    n = size(P, 1)
+    n == 0 && return zeros(0, 0)
+    Ep = pinv(E)
+    Q = Ep'*P*Ep
+    G = E'*Q
+    maximum(abs, G*E - P) <= 1e-8*max(maximum(abs, P), floatmin()) || return nothing
+    return G
+end
+
+# Symmetric dissipation form `M` with `d(x, v) = [x; v]ᵀ M [x; v]` for storage gain `G`.
+function _ss_dissipation_form(A, B, C, D, G)
+    X = -(G*A + A'*G')/2
+    Y = (C' - G*B)/2
+    return [X Y; Y' (D + D')/2]
+end
+
+# Positive semidefinite to a relative tolerance, scale-free (rows normalized).
+function _ss_psd(M, tol)
+    isempty(M) && return true
+    all(isfinite, M) || return false
+    s = [r > 0 ? 1/sqrt(r) : 1.0 for r in (norm(view(M, i, :)) for i in axes(M, 1))]
+    Ms = Symmetric((M .* s) .* s')
+    return eigmin(Ms) >= -tol
+end
+
+function _ss_certifies(E, A, B, C, D, P)
+    _ss_psd(P, 1e-8) || return false
+    G = _ss_storage_gain(E, P)
+    G === nothing && return false
+    return _ss_psd(_ss_dissipation_form(A, B, C, D, G), 1e-6)
+end
+
+function _ss_auto_storage(E, A, B, C, D)
+    # Physical realizations: the descriptor matrix itself is the storage.
+    if maximum(abs, E - E') <= 1e-12*maximum(abs, E)
+        P = Matrix((E + E')/2)
+        _ss_certifies(E, A, B, C, D, P) && return P
+    end
+    F = lu(E; check=false)
+    issuccess(F) && cond(E, 1) < 1e10 || return nothing
+    At, Bt = F\A, F\B
+    R = D + D'
+    p = size(D, 1)
+    σ = max(opnorm(R, 1), opnorm(C, 1)*opnorm(Bt, 1)/max(opnorm(At, 1), floatmin()), floatmin())
+    shifts = isposdef(Symmetric(R)) ? (0.0, 1e-10σ, 1e-8σ, 1e-6σ) : (1e-10σ, 1e-8σ, 1e-6σ)
+    for ε in shifts
+        Pt = _ss_kyp_riccati(At, Bt, C, R + ε*I(p))
+        Pt === nothing && continue
+        _ss_certifies(E, A, B, C, D, Pt) && return Pt
+    end
+    return nothing
+end
+
+# Stabilizing solution of the positive-real Riccati equation
+# `ÃᵀP + PÃ + (PB̃ - Cᵀ)R⁻¹(B̃ᵀP - C) = 0` (Hamiltonian Schur method), or `nothing`.
+function _ss_kyp_riccati(A, B, C, R)
+    n = size(A, 1)
+    Rf = cholesky(Symmetric(R); check=false)
+    issuccess(Rf) || return nothing
+    # State scaling x = Tz balancing input and output gains (|B_z| ≈ |C_z| per
+    # state) keeps the Hamiltonian's quadratic terms comparable.
+    t = map(1:n) do i
+        b, c = norm(view(B, i, :)), norm(view(C, :, i))
+        b > 0 && c > 0 ? sqrt(b/c) : 1.0
+    end
+    Az, Bz, Cz = (A .* t') ./ t, B ./ t, C .* t'
+    F = Az - Bz*(Rf\Cz)
+    H = [F Bz*(Rf\Bz'); -Cz'*(Rf\Cz) -F']
+    all(isfinite, H) || return nothing
+    S = schur(H)
+    scale = max(maximum(abs, S.values), floatmin())
+    any(λ -> abs(real(λ)) <= 1e-9*scale, S.values) && return nothing
+    select = real.(S.values) .< 0
+    count(select) == n || return nothing
+    S = ordschur(S, select)
+    U11, U21 = S.Z[1:n, 1:n], S.Z[n+1:2n, 1:n]
+    issuccess(lu(U11; check=false)) || return nothing
+    Pz = U21/U11
+    P = (Pz ./ t) ./ t'
+    all(isfinite, P) || return nothing
+    return (P + P')/2
+end
+
 function LinearStateSpaceBlock(E, A, B, C, D; energy=nothing, passive::Union{Nothing,Bool}=nothing,
-                               terminals=nothing, name="", check_stability=:auto)
+                               terminals=nothing, name="", check_stability=:auto, storage=:auto)
     D isa AbstractMatrix || throw(ArgumentError("D must be a p × p matrix"))
     A isa AbstractMatrix || throw(ArgumentError("A must be an n × n matrix"))
     p, n = size(D, 1), size(A, 1)
@@ -170,7 +302,8 @@ function LinearStateSpaceBlock(E, A, B, C, D; energy=nothing, passive::Union{Not
     contract, certified = _ss_energy(energy, passive)
     regular = n == 0 || _ss_check_regular(Em, Am)
     stable = _ss_stability(Em, Am, check_stability, regular)
-    return LinearStateSpaceBlock(Em, Am, Bm, Cm, Dm, regular, stable, certified, contract, pairs, String(name))
+    P = _ss_storage_option(storage, Em, Am, Bm, Cm, Dm, contract, regular)
+    return LinearStateSpaceBlock(Em, Am, Bm, Cm, Dm, regular, stable, certified, contract, pairs, String(name), P)
 end
 
 """
@@ -350,7 +483,10 @@ reduced to a diagonal by an SVD (singular values below `16n·eps·σmax` are
 algebraic), each state is divided by its largest response to a unit port
 voltage (`|(sE - A)⁻¹B|` at DC and three fractions of the pencil scale), so
 states are port-voltage-like (volts), and state rows are scaled so that their
-`A` entries are at most one in magnitude.
+`A` entries are at most one in magnitude. `energy` is the block's storage
+function in original coordinates (`nothing` without one, see
+`LinearStateSpaceBlock`): `P` (stored `xᵀPx/2`), the storage gain `G = EᵀQ`
+and `A`, `B` (storage rate `xᵀG(Ax + Bv)`).
 """
 struct _StateSpaceKernel
     ports::Int
@@ -358,7 +494,9 @@ struct _StateSpaceKernel
     dq::SparseMatrixCSC{Float64,Int}
     df::SparseMatrixCSC{Float64,Int}
     transform::Matrix{Float64}
+    energy::Any
 end
+_StateSpaceKernel(ports, states, dq, df, transform) = _StateSpaceKernel(ports, states, dq, df, transform, nothing)
 
 function (k::_StateSpaceKernel)(y::SVector{L,T}, p) where {L,T}
     yv = Vector(y)
@@ -467,7 +605,9 @@ function _state_space_device(b::LinearStateSpaceBlock)
     p, n = nports(b), _ss_states(b)
     E, A, B, C, T = _ss_realization(b)
     dq, df = _ss_local(E, A, B, C, b.D, p)
-    kernel = _StateSpaceKernel(p, n, dq, df, T)
+    G = b.storage === nothing ? nothing : _ss_storage_gain(b.E, b.storage)
+    ssenergy = G === nothing ? nothing : (; P=b.storage, G, A=b.A, B=b.B)
+    kernel = _StateSpaceKernel(p, n, dq, df, T, ssenergy)
     L = 2p+n
     keep = [j for j in 1:n if !iszero(E[j, j])]
     storage = zeros(length(keep), L)
@@ -506,8 +646,10 @@ The device states are a diagonalized, scaled realization of the block's
 response to a unit port voltage (labelled volts), which gives the TD error
 control (`vntol`, `reltol`) and Newton tests port-voltage-like tolerances;
 port currents are exact. Terminal currents are reported (TD `currents`, `device_currents`) as
-`"<name>.p<k>"`/`"<name>.n<k>"`. Like other N-terminal devices, a block makes
-TD stored energy `NaN`. Blocks that are not certified passive are
+`"<name>.p<k>"`/`"<name>.n<k>"`. TD energy bookkeeping uses the block's
+`storage` function (stored `xᵀPx/2`, dissipated port power minus storage
+rate) or, without one, reports the energy absorbed at its ports
+([`energy_terms`](@ref)). Blocks that are not certified passive are
 `:unverified` and default their energy `reservoir` to the instance name.
 Blocks with right-half-plane poles (`block.stable == false`) are rejected
 unless `allow_unstable=true`.

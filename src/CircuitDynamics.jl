@@ -9,6 +9,7 @@ import ForwardDiff
 using StaticArrays: SVector, SMatrix, MVector, MMatrix, @SVector, @SMatrix
 import FFTW
 import Krylov
+import QuadGK
 using PrecompileTools: @setup_workload, @compile_workload
 
 include("network.jl")
@@ -138,6 +139,7 @@ include("analysis/transient/superconducting_events.jl")
 include("reduction/port_block.jl")
 include("reduction/nonlinear_mor.jl")
 include("reduction/selection.jl")
+include("analysis/transient/energy.jl")
 include("core/precompile_decks.jl")
 include("core/lazy_vectors.jl")
 include("core/output_selection.jl")

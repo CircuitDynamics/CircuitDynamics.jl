@@ -14,8 +14,9 @@ mutable struct _TDLazy
     lock::ReentrantLock
     derivative::Any         # Matrix{Float64} or thunk
     energy::Any             # (stored, balance) or thunk
+    terms::Any              # itemized energy terms (`_TDEnergyTerms`) or nothing
 end
-_TDLazy(derivative, energy) = _TDLazy(ReentrantLock(), derivative, energy)
+_TDLazy(derivative, energy, terms=nothing) = _TDLazy(ReentrantLock(), derivative, energy, terms)
 function _td_lazy_get!(l::_TDLazy, field::Symbol)
     lock(l.lock) do
         v = getfield(l, field)
@@ -880,7 +881,10 @@ function _linear_lazy_outputs(circuit, descriptor, branches, terms, laws, time, 
         stored = [_circuit_energy(circuit, terms, view(X, :, j)) for j in 1:nt]
         (stored, stored .- initial_energy .- work)
     end
-    return currents, _TDLazy(nothing, energy)
+    names = [b.element.name for b in branches]
+    itemized = _TDEnergyTerms(components -> _energy_terms_series(time, X, S, terms, names, (), nothing,
+        nothing, String[], nothing, components), nothing)
+    return currents, _TDLazy(nothing, energy, itemized)
 end
 
 function solve_transient(circuit::LinearCircuit{T}, times; engine::Symbol=:legacy, kwargs...) where T
@@ -921,8 +925,8 @@ engine (method of characteristics, `delays.jl`): the fixed-step linear engine
 has no delay history. Keywords: `waveforms`, `initial` (storage dictionary;
 omitted C voltages/L currents are zero, as in the linear engine), `method`,
 `maxstep`, `breakpoints`, `maxsteps`, `minstep`, and adaptive-engine keywords
-(`reltol`, `vntol`, `abstol`, ...). Energies are `NaN` (energy in flight on the
-line is not tracked).
+(`reltol`, `vntol`, `abstol`, `energy`, ...). Stored energy includes the energy
+in flight on the lines (see the nonlinear `solve_transient`).
 """
 function _solve_tline_linear_transient(circuit::LinearCircuit, times; initial=nothing, kwargs...)
     options = Dict{Symbol,Any}(k => v for (k, v) in kwargs if !(k in _TLINE_LINEAR_DROPPED))
@@ -935,9 +939,10 @@ function _solve_tline_linear_transient(circuit::LinearCircuit, times; initial=no
         init = Dict{String,Float64}(name => Float64(get(given, name, 0.0)) for name in c.storage_names)
     end
     r = solve_transient(c, times; initial=init, options...)
-    return TransientResult(circuit, r.time, r.state, r.currents, r.sources, r.stored_energy,
-        r.energy_balance, r.method, r.steps, Dict{String,Vector{Float64}}(),
-        Dict{String,Vector{Bool}}(), HotspotEvent[])
+    # Energies stay lazy (shared with the nonlinear result).
+    return TransientResult(circuit, r.time, r.state, r.currents, r.sources, Float64[],
+        Float64[], r.method, r.steps, Dict{String,Vector{Float64}}(),
+        Dict{String,Vector{Bool}}(), HotspotEvent[], getfield(r, :lazy))
 end
 
 solve_transient(netlist::Netlist, times; kwargs...) =

@@ -40,8 +40,13 @@ $supply
         out = node_voltage(r, "out")
         @test out[1] ≈ 1.8 atol=1e-3                     # input low → output high
         @test minimum(out) < 0.1                         # switches low while input is high
-        @test all(isnan, r.stored_energy) && all(isnan, r.energy_balance)
-        @test_throws ArgumentError solve_transient(c, t; waveforms=Dict("vin"=>W2_PULSE), energy=true)
+        # Energy bookkeeping covers the devices (conservative overlap/junction
+        # charges, static channel and diode currents).
+        @test all(isfinite, r.stored_energy) && all(isfinite, r.energy_balance)
+        tracked = solve_transient(c, t; waveforms=Dict("vin"=>W2_PULSE), reltol=1e-5, trtol=1, energy=true)
+        terms = energy_terms(tracked)
+        @test tracked.energy_tracking && terms.supplied[end] > 0
+        @test maximum(abs, tracked.energy_balance) < 1e-2 * terms.supplied[end]
     end
 
     @testset "Ring oscillator with an ideal supply (C across V source) via run_netlist" begin

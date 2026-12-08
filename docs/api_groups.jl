@@ -18,6 +18,7 @@ const API_REFERENCE_GROUPS = (
         :compile_nonlinear, :compile_dae, :CircuitDAE, :CompiledModelCircuit,
         :CompiledNonlinearCircuit, Symbol("@device"), :DeviceTemplate, :TerminalDevice,
         :device_values, :device_storage, :device_states, :device_terminals,
+        :device_energy, :device_energy_class,
         :device_instance, :register_device!, :behavioral_device, :behavioral_instance,
         :SpiceDiode, :SpiceBJT, :SpiceMOSFET, :SpiceJFET, :SmoothSwitch,
         :HystereticSwitch, :BranchConstitutive, :AbstractConstitutiveModel,
@@ -44,7 +45,7 @@ const API_REFERENCE_GROUPS = (
         :TransientResult, :ModelTransientResult, :NonlinearTransientResult,
         :TransientEvent, :event_times, :event_count, :event_device, :event_guards!,
         :event_apply!, :event_initialize!, :event_freeze!, :event_state,
-        :event_state!, :event_guard_scale,
+        :event_state!, :event_guard_scale, :energy_terms, :EnergyTerms,
     ),
     :hb => (
         :solve_hb, :solve_harmonics, :HBProblem, :HBBranch, :HBWorkspace, :HBResult,
