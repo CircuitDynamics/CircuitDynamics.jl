@@ -303,7 +303,7 @@ polynomial. For differential unknowns that is as accurate as the steps. For
 node when a diode turns on, a clipper output) the interpolant alone can miss
 the waveform, so the adaptive engine projects such outputs back onto their
 quasi-static values whenever the interpolant misses them by more than the
-step's local-error tolerance, and the step control checks the
+step's local-error tolerance, and the step control checks (and corrects) the
 interpolant of algebraic unknowns at each step midpoint
 (see [Transient analysis](transient.md)). Output errors therefore follow
 `reltol`. `projection=:none` keeps the plain interpolant and the step control

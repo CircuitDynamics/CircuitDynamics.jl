@@ -137,8 +137,12 @@ Outputs at `times` come from the method's interpolating polynomial unless a
 step lands on them. Dense outputs of fast or algebraic unknowns (nodes without
 storage, or behind time constants far below the step) are projected onto
 their quasi-static values when the interpolant misses them by more than the
-step's local-error tolerance; `projection=:none` keeps the plain interpolant
-and the step control without the midpoint check.
+step's local-error tolerance. Where the step control evaluated the midpoint
+correction, the step's dense output carries it as a quadratic bump (zero at
+the step points), which removes most of the interpolation error of algebraic
+unknowns and keeps the output a polynomial with consistent rates.
+`projection=:none` keeps the plain interpolant and the step control without
+the midpoint check.
 `force_output_steps=true` lands a step on every output time, and
 `save_steps=true` also returns every accepted step (`step_times`).
 
