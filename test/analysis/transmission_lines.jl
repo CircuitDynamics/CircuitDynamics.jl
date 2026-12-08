@@ -61,7 +61,9 @@ end
             @test maximum(abs, node_voltage(r, "a") .- [tl_lattice(t, Rs, Z0, RL, TD, tr; port=:in) for t in times]) < 1e-12
             # Port currents: i1 into the line at a, i2 = -v(b)/RL into it at b.
             @test branch_current(r, "t1") ≈ (node_voltage(r, "in") .- node_voltage(r, "a")) ./ Rs atol=1e-12
-            @test all(isnan, r.stored_energy)
+            # Energy in flight on the line closes the balance.
+            @test all(isfinite, r.stored_energy) && r.stored_energy[1] == 0
+            @test maximum(abs, r.energy_balance) < 1e-3 * maximum(r.stored_energy)
         end
         # Nonlinear engine directly: steps never exceed the delay; delay
         # breakpoints land on every wave arrival.
@@ -70,8 +72,10 @@ end
         @test maximum(diff(r.step_times)) <= TD * (1 + 1e-12)
         @test all(k -> any(s -> abs(s - (0.1e-9 + k * TD)) < 1e-18, r.step_times), 1:9)
         @test maximum(abs, node_voltage(r, "b") .- [tl_lattice(t, 25.0, 50.0, 150.0, TD, tr) for t in r.time]) < 1e-12
-        @test isempty(r.events) && all(isnan, r.energy_balance)
-        @test_throws ArgumentError solve_transient(nl, times; energy=true)
+        @test isempty(r.events) && maximum(abs, r.energy_balance) < 1e-3 * maximum(r.stored_energy)
+        tracked = solve_transient(nl, times; energy=true)
+        @test tracked.energy_tracking && tracked.stored_energy ≈ r.stored_energy[[argmin(abs.(r.time .- τ)) for τ in times]]
+        @test maximum(abs, tracked.energy_balance) < 2e-3 * maximum(tracked.stored_energy)
         @test_throws ArgumentError solve_transient(nl, times; minstep=2e-9)
     end
 

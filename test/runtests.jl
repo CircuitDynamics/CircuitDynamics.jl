@@ -79,5 +79,6 @@ using CircuitDynamics
     include("analysis/gear.jl")
     include("regression/device_goldens.jl")
     include("analysis/td_outputs.jl")
+    include("analysis/energy_bookkeeping.jl")
     include("analysis/output_selection.jl")
 end

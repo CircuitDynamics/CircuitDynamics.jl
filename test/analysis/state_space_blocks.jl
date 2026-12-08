@@ -192,7 +192,10 @@ end
         # Block terminal currents (into the block) equal the R2–C2 branch current.
         @test maximum(abs, r.currents["xb.p1"] - branch_current(rf, "r2")) <= 2e-8
         @test r.currents["xb.n1"] ≈ -r.currents["xb.p1"]
-        @test all(isnan, r.stored_energy)          # no energy contract for blocks
+        # Certified block: storage function P = E (the capacitor energy).
+        @test _ssb_series_rc(R, C).storage == fill(C, 1, 1)
+        @test r.stored_energy ≈ rf.stored_energy rtol=1e-3 atol=1e-6 * maximum(rf.stored_energy)
+        @test energy_terms(r).dissipated ≈ energy_terms(rf).dissipated rtol=1e-3
         # Fixed-step legacy mode of the nonlinear engine
         rl = solve_transient(c, T; adaptive=false, maxstep=2e-8)
         @test maximum(abs, node_voltage(rl, "a") - node_voltage(rf, "a")) <= 1e-4
