@@ -733,6 +733,21 @@ function _td_midpoint_correct!(x,rate,A::_TDAlgebraicCheck,τ,t0,t1)
     return x
 end
 
+# Whether the midpoint update of the step (t0, t1) already passes the
+# dense-output projection's test (`_td_project_dense!`) on the screened
+# unknowns. δ is that projection's first update at the midpoint, where the
+# bump-shaped interpolation error peaks, and the corrected output removes most
+# of it, so outputs inside the step keep the corrected interpolant without
+# another evaluation.
+function _td_midpoint_within(A::_TDAlgebraicCheck,mask,S,trtol,reltol,atols,t0,t1)
+    _td_close(A.t0,t0) && _td_close(A.t1,t1) || return false
+    @inbounds for i in eachindex(A.delta)
+        mask[i] || continue
+        abs(A.delta[i]) <= trtol*(reltol*max(S.xmax[i],abs(S.x[i])) + atols[i]) || return false
+    end
+    return true
+end
+
 # ---------------------------------------------------------------------------
 # Specialized corrector Newton (one LinearSolveCache per run).
 
@@ -1750,7 +1765,9 @@ interpolant misses it by more than the step's local-error tolerance
 constants far below the step (source-driven nodes behind junction
 capacitances), are re-solved at the output time with the slow states held
 (chord/Newton iterations on the corrector's factorization; not with events,
-ideal lines or history rates). `projection=:none` keeps the plain
+ideal lines or history rates; a step whose midpoint update δ already
+passes this test on the screened unknowns keeps its corrected outputs without
+further evaluation). `projection=:none` keeps the plain
 interpolant (and SPICE's step control without the midpoint check); a
 collection of unknown names restricts the screening to those unknowns (a
 projected sample is still solved as a whole); with
@@ -2281,12 +2298,16 @@ function _td_integrate(c,w,laws,t,x_init,user_breaks,options)
         landing = _td_close(tnew,stop) || h_try == gap
         landing && (tnew = stop)
         # Dense output strictly inside the step.
+        # Outputs keep the midpoint-corrected interpolant without projection
+        # where the step's midpoint update already passes its test.
+        project = projection !== nothing && !(algebraic !== nothing && next_out <= length(t) &&
+            t[next_out] < tnew && _td_midpoint_within(algebraic,projection.mask,S,tr,rel,atols,current,tnew))
         while next_out <= length(t) && t[next_out] < tnew && !_td_close(t[next_out],tnew)
             _td_dense!(xbuf,S,method,order,t[next_out],tnew)
             rate_outputs && _td_dense!(rbuf,S,method,order,t[next_out],tnew;rate=true)
             algebraic === nothing ||
                 _td_midpoint_correct!(xbuf,rate_outputs ? rbuf : nothing,algebraic,t[next_out],current,tnew)
-            projection === nothing ||
+            project && projection !== nothing &&
                 _td_project_dense!(projection,w,S,method,order,laws,t[next_out],tnew,xbuf,tr,rel,atols)
             record_output!(t[next_out],xbuf,true,work,power,rbuf)
             next_out += 1

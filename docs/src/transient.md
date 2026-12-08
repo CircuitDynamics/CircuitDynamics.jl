@@ -140,7 +140,9 @@ their quasi-static values when the interpolant misses them by more than the
 step's local-error tolerance. Where the step control evaluated the midpoint
 correction, the step's dense output carries it as a quadratic bump (zero at
 the step points), which removes most of the interpolation error of algebraic
-unknowns and keeps the output a polynomial with consistent rates.
+unknowns and keeps the output a polynomial with consistent rates; when the
+midpoint correction is already within the projection's tolerance, the step's
+outputs are not evaluated again.
 `projection=:none` keeps the plain interpolant and the step control without
 the midpoint check.
 `force_output_steps=true` lands a step on every output time, and
