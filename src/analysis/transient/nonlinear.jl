@@ -572,20 +572,65 @@ function _TDProjection(c,n,nlaws,limiting::Bool,mask::BitVector)
 end
 
 function _td_project_dense!(P::_TDProjection,w,S,method,order,laws,τ,tnew,x,trtol,reltol,atols)
+    _td_projection_update!(P,w,S,method,order,laws,τ,tnew,x) || return x
+    _td_projection_small(P,S,x,trtol,reltol,atols) && return x
+    return _td_project_newton!(P,w,w.cache_a,x)
+end
+
+# First update of the projection at the interpolant `x` (into `P.dx`, with
+# `P.q0`, `P.qd`, `P.b` set for the iterations); false if it cannot be formed.
+function _td_projection_update!(P::_TDProjection,w,S,method,order,laws,τ,tnew,x)
     a = w.cache_a
-    isfinite(a) && a > 0 && w.cache.valid || return x
+    isfinite(a) && a > 0 && w.cache.valid || return false
     _nl_rhs!(P.b,P.values,laws,τ)
-    _td_try_evaluate!(P.ev,x;jacobian=false) || return x
+    _td_try_evaluate!(P.ev,x;jacobian=false) || return false
     copyto!(P.q0,P.ev.q)
     _td_dense_charge_rate!(P.qd,S,method,order,τ,tnew)
     @. P.r = P.qd + P.ev.f - P.b
     solve!(P.dx,w.cache,P.r)
+    return true
+end
+
+# Whether the screened unknowns of `P.dx` are within `scale` × the step's
+# local-error tolerance.
+function _td_projection_small(P::_TDProjection,S,x,trtol,reltol,atols,scale=1.0)
     @inbounds for i in eachindex(x)
         P.mask[i] || continue
-        abs(P.dx[i]) <= trtol*(reltol*max(S.xmax[i],abs(x[i])) + atols[i]) && continue
-        return _td_project_newton!(P,w,a,x)
+        abs(P.dx[i]) <= scale*(trtol*(reltol*max(S.xmax[i],abs(x[i])) + atols[i])) || return false
     end
-    return x
+    return true
+end
+
+# Step-level screening of the dense outputs `t[first:last]` inside one step.
+# Across one step the first projection update is a smooth, low-degree
+# function of the output time (interpolation and rate-interpolation errors of
+# the step polynomials). It is evaluated at five outputs spread evenly over
+# the step's outputs (middle, quarters, ends); when all are within
+# `_TD_SCREEN_MARGIN` of the tolerance, the other outputs are within the
+# tolerance as well (a quartic through five such samples stays within about
+# 0.55 of it: Lebesgue constant 2.2) and keep the interpolant without being
+# screened one by one. Otherwise every output is screened and projected as
+# usual. Steps with fewer than `_TD_SCREEN_MIN_OUTPUTS` dense outputs are
+# always screened per output.
+const _TD_SCREEN_MIN_OUTPUTS = 8
+const _TD_SCREEN_MARGIN = 0.25
+
+function _td_screen_step(P::_TDProjection,A,w,S,method,order,laws,t,first,last,t0,tnew,x,trtol,reltol,atols)
+    last-first+1 >= _TD_SCREEN_MIN_OUTPUTS || return false
+    for f in (0.5,0.25,0.75,0.0,1.0)
+        j = first+round(Int,f*(last-first))
+        _td_screen_output(P,A,w,S,method,order,laws,t[j],t0,tnew,x,trtol,reltol,atols) || return false
+    end
+    return true
+end
+
+# The screened output is the one that would be recorded: the dense output,
+# midpoint-corrected where the algebraic check computed the step's update.
+function _td_screen_output(P,A,w,S,method,order,laws,τ,t0,tnew,x,trtol,reltol,atols)
+    _td_dense!(x,S,method,order,τ,tnew)
+    A === nothing || _td_midpoint_correct!(x,nothing,A,τ,t0,tnew)
+    return _td_projection_update!(P,w,S,method,order,laws,τ,tnew,x) &&
+        _td_projection_small(P,S,x,trtol,reltol,atols,_TD_SCREEN_MARGIN)
 end
 
 function _td_project_newton!(P,w,a,x)
@@ -1782,7 +1827,11 @@ further evaluation). `projection=:none` keeps the plain
 interpolant (and SPICE's step control without the midpoint check); a
 collection of unknown names restricts the screening to those unknowns (a
 projected sample is still solved as a whole); with
-`save`, `:all` screens the unknowns behind the saved outputs.
+`save`, `:all` screens the unknowns behind the saved outputs. A step with
+eight or more dense outputs is screened as a whole first: when the first
+projection update at five outputs spread evenly over the step is within a
+quarter of the tolerance, the step's outputs keep the (corrected) interpolant
+without being screened one by one.
 
 `save` ([`OutputSelection`](@ref): `:all`, the default, or selectors such as
 `"V(out)"`, `"V(a,b)"`, `"I(R1)"`, `"I(x_d1)"`, `"I(xm1.d)"` and the classes
@@ -2325,11 +2374,19 @@ function _td_integrate(c,w,laws,t,x_init,user_breaks,options)
         landing = _td_close(tnew,stop) || h_try == gap
         landing && (tnew = stop)
         # Dense output strictly inside the step.
+        last_out = next_out
+        while last_out <= length(t) && t[last_out] < tnew && !_td_close(t[last_out],tnew)
+            last_out += 1
+        end
+        last_out -= 1
         # Outputs keep the midpoint-corrected interpolant without projection
-        # where the step's midpoint update already passes its test.
-        project = projection !== nothing && !(algebraic !== nothing && next_out <= length(t) &&
-            t[next_out] < tnew && _td_midpoint_within(algebraic,projection.mask,S,tr,rel,atols,current,tnew))
-        while next_out <= length(t) && t[next_out] < tnew && !_td_close(t[next_out],tnew)
+        # where the step's midpoint update already passes its test, or where
+        # the step-level screen passes.
+        project = projection !== nothing && !(algebraic !== nothing && next_out <= last_out &&
+            _td_midpoint_within(algebraic,projection.mask,S,tr,rel,atols,current,tnew))
+        project && _td_screen_step(projection,algebraic,w,S,method,order,laws,t,next_out,last_out,current,tnew,
+            xbuf,tr,rel,atols) && (project = false)
+        while next_out <= last_out
             _td_dense!(xbuf,S,method,order,t[next_out],tnew)
             rate_outputs && _td_dense!(rbuf,S,method,order,t[next_out],tnew;rate=true)
             algebraic === nothing ||
