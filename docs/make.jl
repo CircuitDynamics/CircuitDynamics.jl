@@ -50,6 +50,7 @@ makedocs(;
             "Overview" => "analyses.md",
             "Transient analysis" => "transient.md",
             "Harmonic balance" => "harmonic-balance.md",
+            "JosephsonCircuits HB backend" => "josephson-backend.md",
             "Noise analysis" => "noise.md",
             "RF networks and vector fitting" => "rf-networks.md",
             "Model reduction and output selection" => "reduction.md",

@@ -48,8 +48,10 @@ To use it from another project:
 takes about two minutes; afterwards `using CircuitDynamics` takes about 1.5 s
 and the precompiled analyses return their first results in well under a
 second. Runtime dependencies are FFTW, ForwardDiff, KLU, Krylov,
-PrecompileTools, StaticArrays and standard libraries; Symbolics and SciMLBase
-integrations are optional package extensions.
+PrecompileTools, StaticArrays and standard libraries; Symbolics, SciMLBase and
+the JosephsonCircuits HB backend are optional package extensions. The
+[JosephsonCircuits backend guide](docs/src/josephson-backend.md) describes the
+supported upstream revision and automatic lowering of compatible HB problems.
 
 ## Quick start: a SPICE deck
 

@@ -16,16 +16,19 @@ StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
 
 [weakdeps]
+JosephsonCircuits = "23a5dba6-321f-4fcf-be1e-689e290df087"
 SciMLBase = "0bca4576-84f4-4d90-8ffe-ffa030f20462"
 Symbolics = "0c5d862f-8b57-4792-8d23-62f2024744c7"
 
 [extensions]
+CircuitDynamicsJosephsonCircuitsExt = "JosephsonCircuits"
 CircuitDynamicsSciMLBaseExt = "SciMLBase"
 CircuitDynamicsSymbolicsExt = "Symbolics"
 
 [compat]
 FFTW = "1"
 ForwardDiff = "0.10, 1"
+JosephsonCircuits = "0.5.4"
 KLU = "0.6.0"
 Krylov = "0.9, 0.10"
 PrecompileTools = "1"

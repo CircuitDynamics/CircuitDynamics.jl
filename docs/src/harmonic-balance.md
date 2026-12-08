@@ -70,8 +70,37 @@ Newton accepts a solution when the scaled residual infinity norm is at most
 `atol + rtol·max(1, ‖source‖)`, with Armijo backtracking; domain-invalid trial
 points are rejected. Failures raise [`NonlinearConvergenceError`](@ref) with
 the reason (`:domain`, `:maxiter`, `:line_search`, `:singular`,
-`:continuation`). The converged Jacobian (`result.jacobian`) is checked for
-singularity and stored dense up to 2000 coordinates, sparse above.
+`:continuation`). The converged Jacobian is checked for singularity even when
+its result storage is lazy.
+
+### Result Jacobians
+
+All native HB frontends (general MNA, nodal and multi-tone) default to
+`store_jacobian=:lazy`. `result.jacobian` remains an
+`AbstractMatrix{Float64}` in the real Fourier coordinates below. Reading the
+property, its `size` or its `eltype` does not materialize it. Entry access,
+matrix operations, `lu`, `factorize`, `Matrix`, `copy` or `sparse` materialize
+and cache the Jacobian on first use. `hb_jacobian(result)` always returns an
+**owned materialized copy**: modifying that copy does not modify the result.
+`copy(result.jacobian)` and `sparse(result.jacobian)` also return owned matrices.
+
+Lazy storage snapshots the converged derivative data, including nonlinear
+storage and linear blocks. Later changes to `result.state`, nodal
+`result.voltage`, problem arrays, or a reused nodal workspace do not change
+the stored linearization. Re-solve to obtain a new linearization.
+Materialization is dense up to `dense_jacobian_limit=2000` real coordinates,
+sparse above. To request eager storage explicitly, use
+`store_jacobian=:auto` (the same threshold), `:dense` or `:sparse`.
+
+Lazy storage does **not** make Newton or its safety checks lazy. The direct
+solver still assembles and factors sparse Jacobians for Newton steps. General
+MNA and multi-tone solves also factor the converged Jacobian when direct-sized
+(including small Krylov solves); this unavoidable singularity check is reused
+by the lazy result, with dense conversion deferred. A factorization already
+valid at exactly the converged iterate is not repeated. Large Krylov solves
+instead check preconditioner pivots and a deterministic GMRES probe, without
+assembling the full converged matrix. Their lazy results retain per-sample
+derivative snapshots until matrix access.
 
 ### Initial guesses and continuation
 
