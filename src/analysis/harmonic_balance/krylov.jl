@@ -135,7 +135,7 @@ end
 
 function _hb_direct_solve!(x, e::_HBEngine, ls::_HBLinearSolver, b)
     if ls.factored != e.jacobian_evaluations
-        factorize!(ls.direct, _hb_assemble(e); context="HB Jacobian")
+        factorize!(ls.direct, _hb_assemble!(e); context="HB Jacobian")
         ls.factored = e.jacobian_evaluations
     end
     solve!(x, ls.direct, b)

@@ -180,6 +180,14 @@ mutable struct _HBEngine{EV,TA<:Array{Float64},CA<:Array{ComplexF64},CV<:Array{C
     evs::Vector{EV}
     protos::Vector{Any}
     pre_slots::Vector{SparseMatrixCSC{ComplexF64,Int}}
+    position::Vector{Int}
+    difference::Matrix{Int}
+    summation::Matrix{Int}
+    jac::SparseMatrixCSC{Float64,Int}
+    jac_slot::Vector{Int}
+    jac_first::BitVector
+    jac_version::Int
+    jac_evaluation::Int
 end
 
 """
@@ -272,7 +280,11 @@ function _HBEngine(side::_HBDeviceSide, dims::Vector{Int}, mixing::Vector{Vector
         pre_real, pre_complex, caches, false, zeros(n), zeros(n),
         zeros(ComplexF64, n), zeros(ComplexF64, n), 0, 0, 0,
         term_list, term_positions, pre_map, zeros(ComplexF64, pmax), zeros(ComplexF64, pmax),
-        nt, chunks, evs, protos, pre_slots)
+        nt, chunks, evs, protos, pre_slots,
+        [_hb_grid_index(mv, dims, false) for mv in mixing],
+        [_hb_grid_index(mixing[a] - mixing[b], dims, false) for a in 1:m, b in 1:m],
+        [_hb_grid_index(mixing[a] + mixing[b], dims, false) for a in 1:m, b in 1:m],
+        spzeros(0, 0), Int[], falses(0), -1, -1)
 end
 
 # Union of the device pattern and every linear-term footprint (`A*Y*Aᵀ`), with
@@ -353,22 +365,68 @@ function _hb_terms_apply!(y::AbstractVector, e::_HBEngine, x::AbstractVector)
     return y
 end
 
-# Real-coordinate triplets of every linear term (assembly and reference paths).
-function _hb_terms_triplets!(I, J, V, terms, n, m)
+# Assembly sinks. A triplet sink collects `(i, j, v)` for `sparse(I, J, V)`;
+# a slot sink writes the same sequence into a fixed CSC pattern in place,
+# summing duplicates left to right as `sparse` does (bitwise identical values).
+mutable struct _HBTripletSink
+    I::Vector{Int}
+    J::Vector{Int}
+    V::Vector{Float64}
+    k::Int
+end
+_HBTripletSink(capacity::Integer=0) =
+    _HBTripletSink(Vector{Int}(undef, capacity), Vector{Int}(undef, capacity), Vector{Float64}(undef, capacity), 0)
+@inline function _hb_emit!(s::_HBTripletSink, i::Int, j::Int, v::Float64)
+    k = s.k + 1
+    if k > length(s.I)
+        capacity = max(2k, 16)
+        resize!(s.I, capacity); resize!(s.J, capacity); resize!(s.V, capacity)
+    end
+    @inbounds begin
+        s.I[k] = i; s.J[k] = j; s.V[k] = v
+    end
+    s.k = k
+    return nothing
+end
+_hb_trim!(s::_HBTripletSink) = (resize!(s.I, s.k); resize!(s.J, s.k); resize!(s.V, s.k); s)
+
+mutable struct _HBSlotSink
+    values::Vector{Float64}
+    slot::Vector{Int}
+    first::BitVector
+    k::Int
+end
+@inline function _hb_emit!(s::_HBSlotSink, ::Int, ::Int, v::Float64)
+    k = s.k + 1
+    s.k = k
+    p = s.slot[k]
+    @inbounds s.values[p] = s.first[k] ? v : s.values[p] + v
+    return nothing
+end
+
+# Real-coordinate entries of every linear term (assembly and reference paths).
+function _hb_terms_emit!(sink, terms, n, m)
     for t in terms
         _hb_term_products(t) do i, j, a, b, w
             y0 = t.Y[1][a, b]
-            push!(I, i); push!(J, j); push!(V, w * real(y0))
+            _hb_emit!(sink, i, j, w * real(y0))
             for c in 1:m
                 y = w * t.Y[c + 1][a, b]
                 ro, io = (2c - 1) * n, 2c * n
-                push!(I, ro + i); push!(J, ro + j); push!(V, real(y))
-                push!(I, ro + i); push!(J, io + j); push!(V, -imag(y))
-                push!(I, io + i); push!(J, ro + j); push!(V, imag(y))
-                push!(I, io + i); push!(J, io + j); push!(V, real(y))
+                _hb_emit!(sink, ro + i, ro + j, real(y))
+                _hb_emit!(sink, ro + i, io + j, -imag(y))
+                _hb_emit!(sink, io + i, ro + j, imag(y))
+                _hb_emit!(sink, io + i, io + j, real(y))
             end
         end
     end
+    return nothing
+end
+# Append the linear-term entries to `I`, `J`, `V`.
+function _hb_terms_triplets!(I, J, V, terms, n, m)
+    sink = _HBTripletSink(I, J, V, length(I))
+    _hb_terms_emit!(sink, terms, n, m)
+    _hb_trim!(sink)
     return nothing
 end
 
@@ -605,18 +663,201 @@ function _hb_jvp!(y::AbstractVector, e::_HBEngine, v::AbstractVector)
 end
 
 """
+Inputs of the sparse HB Jacobian assembly at one Jacobian evaluation: the
+structural device pattern, its harmonic-coupled (`varying`) subset, the
+per-sample device derivatives and the fixed spectral index tables.
+"""
+struct _HBJacobianInputs
+    n::Int
+    m::Int
+    ns::Int
+    dims::Vector{Int}
+    rowval::Vector{Int}
+    column::Vector{Int}
+    varying::BitVector
+    DQ::Matrix{Float64}
+    DF::Matrix{Float64}
+    omega::Vector{Float64}
+    position::Vector{Int}
+    difference::Matrix{Int}
+    summation::Matrix{Int}
+    terms::Vector{_HBLinearTerm}
+end
+
+_hb_jacobian_inputs(e::_HBEngine) = _HBJacobianInputs(e.n, e.m, e.ns, e.dims, e.pattern.rowval,
+    e.column, e.varying, e.DQ, e.DF, e.omega, e.position, e.difference, e.summation, e.terms)
+
+# Emit every Jacobian entry in a fixed order (the triplet order of the sparse
+# assembly). Entries whose device derivatives are time invariant contribute only
+# their exact block-diagonal (`G`, `jωC`) terms; time-varying entries carry the
+# full harmonic conversion blocks from the FFT of their sample series.
+function _hb_assemble_into!(sink, a::_HBJacobianInputs, Gf::Array{ComplexF64}, Gq::Array{ComplexF64}, plan)
+    n, m, ns = a.n, a.m, a.ns
+    d = 2m + 1
+    rv, column, varying, DF, DQ, omega = a.rowval, a.column, a.varying, a.DF, a.DQ, a.omega
+    position, difference, summation = a.position, a.difference, a.summation
+    scale = 1 / ns
+    @inbounds for p in eachindex(varying)
+        i, j = rv[p], column[p]
+        if !varying[p]
+            g, c = DF[p, 1], DQ[p, 1]
+            for k in 1:d
+                _hb_emit!(sink, (k - 1) * n + i, (k - 1) * n + j, g)
+            end
+            for k in 1:m
+                re, im = 2k - 1, 2k
+                _hb_emit!(sink, re * n + i, im * n + j, -omega[k] * c)
+                _hb_emit!(sink, im * n + i, re * n + j, omega[k] * c)
+            end
+            continue
+        end
+        for s in 1:ns
+            Gf[s] = DF[p, s]; Gq[s] = DQ[p, s]
+        end
+        plan * Gf
+        plan * Gq
+        _hb_emit!(sink, i, j, real(Gf[1]) * scale)
+        for b in 1:m
+            g = Gf[position[b]] * scale
+            _hb_emit!(sink, i, (2b - 1) * n + j, 2real(g))
+            _hb_emit!(sink, i, 2b * n + j, 2imag(g))
+        end
+        for k in 1:m
+            ω = omega[k]
+            ra, ia = (2k - 1) * n + i, 2k * n + i
+            g, q = Gf[position[k]] * scale, Gq[position[k]] * scale
+            _hb_emit!(sink, ra, j, real(g) - ω * imag(q))
+            _hb_emit!(sink, ia, j, imag(g) + ω * real(q))
+            for b in 1:m
+                fd, fs = Gf[difference[k, b]] * scale, Gf[summation[k, b]] * scale
+                qd, qs = Gq[difference[k, b]] * scale, Gq[summation[k, b]] * scale
+                P, M, PQ, MQ = fd + fs, fd - fs, qd + qs, qd - qs
+                rb, ib = (2b - 1) * n + j, 2b * n + j
+                _hb_emit!(sink, ra, rb, real(P) - ω * imag(PQ))
+                _hb_emit!(sink, ia, rb, imag(P) + ω * real(PQ))
+                _hb_emit!(sink, ra, ib, -imag(M) - ω * real(MQ))
+                _hb_emit!(sink, ia, ib, real(M) - ω * imag(MQ))
+            end
+        end
+    end
+    _hb_terms_emit!(sink, a.terms, n, m)
+    return sink
+end
+
+# Emit every entry into triplet lists.
+function _hb_assemble_triplets(a::_HBJacobianInputs, Gf, Gq, plan)
+    m = a.m
+    d = 2m + 1
+    nz = length(a.varying)
+    nv = count(a.varying)
+    sink = _HBTripletSink((nz - nv) * (d + 2m) + nv * d * d)
+    return _hb_trim!(_hb_assemble_into!(sink, a, Gf, Gq, plan))
+end
+
+"""
+    _hb_csc_slots(I, J, N) -> (colptr, rowval, slot, first)
+
+`N × N` CSC pattern of the triplet positions `(I[k], J[k])` (the pattern of
+`sparse(I, J, V, N, N)`, stored zeros included) and the pattern position
+`slot[k]` of every triplet; `first[k]` marks the first triplet of each
+position. Accumulating `V` in triplet order into the slots reproduces the
+duplicate sums of `sparse` bit for bit. Counting sorts, O(length(I) + N).
+"""
+function _hb_csc_slots(I::Vector{Int}, J::Vector{Int}, N::Int)
+    T = length(I)
+    rowptr = zeros(Int, N + 1)
+    @inbounds for k in 1:T
+        rowptr[I[k] + 1] += 1
+    end
+    rowptr[1] = 1
+    for r in 1:N
+        rowptr[r + 1] += rowptr[r]
+    end
+    byrow, next = Vector{Int}(undef, T), rowptr[1:N]
+    @inbounds for k in 1:T
+        r = I[k]
+        byrow[next[r]] = k
+        next[r] += 1
+    end
+    # Unique positions per column: rows are visited in increasing order, so
+    # duplicates of a position are met while their row is current.
+    mark, colptr = zeros(Int, N), zeros(Int, N + 1)
+    @inbounds for r in 1:N, q in rowptr[r]:(rowptr[r + 1] - 1)
+        c = J[byrow[q]]
+        mark[c] == r && continue
+        mark[c] = r
+        colptr[c + 1] += 1
+    end
+    colptr[1] = 1
+    for c in 1:N
+        colptr[c + 1] += colptr[c]
+    end
+    rowval = Vector{Int}(undef, colptr[N + 1] - 1)
+    slot, first = Vector{Int}(undef, T), falses(T)
+    fill!(mark, 0)
+    last, fill_at = zeros(Int, N), colptr[1:N]
+    @inbounds for r in 1:N, q in rowptr[r]:(rowptr[r + 1] - 1)
+        k = byrow[q]
+        c = J[k]
+        if mark[c] != r
+            mark[c] = r
+            position = fill_at[c]
+            fill_at[c] += 1
+            rowval[position] = r
+            last[c] = position
+            first[k] = true
+        end
+        slot[k] = last[c]
+    end
+    return colptr, rowval, slot, first
+end
+
+# Sparse matrix of triplets on their `_hb_csc_slots` pattern.
+function _hb_sparse_slots(t::_HBTripletSink, N::Int)
+    colptr, rowval, slot, first = _hb_csc_slots(t.I, t.J, N)
+    values = zeros(length(rowval))
+    @inbounds for k in eachindex(slot)
+        p = slot[k]
+        values[p] = first[k] ? t.V[k] : values[p] + t.V[k]
+    end
+    return SparseMatrixCSC{Float64,Int}(N, N, colptr, rowval, values), slot, first
+end
+
+"""
+    _hb_assemble!(engine) -> SparseMatrixCSC
+
+Sparse real-coordinate HB Jacobian at the last Jacobian evaluation, in an
+engine-owned matrix that the next assembly overwrites. The CSC pattern and the
+entry-to-slot map are built once per structure version (they depend only on
+the sticky harmonic-coupled entry set); later assemblies fill the nonzeros in
+place, bitwise identical to `sparse(I, J, V)` of the same entries. Repeated
+calls at one Jacobian evaluation return the matrix without reassembly.
+"""
+function _hb_assemble!(e::_HBEngine)
+    e.jacobian_ready || throw(ArgumentError("HB assembly requires a Jacobian evaluation"))
+    current = e.jac_version == e.structure_version
+    current && e.jac_evaluation == e.jacobian_evaluations && return e.jac
+    inputs = _hb_jacobian_inputs(e)
+    if current
+        sink = _hb_assemble_into!(_HBSlotSink(nonzeros(e.jac), e.jac_slot, e.jac_first, 0),
+            inputs, e.conv_f, e.conv_q, e.conv_plan)
+        sink.k == length(e.jac_slot) || error("HB Jacobian entry count changed within a structure version")
+    else
+        triplets = _hb_assemble_triplets(inputs, e.conv_f, e.conv_q, e.conv_plan)
+        e.jac, e.jac_slot, e.jac_first = _hb_sparse_slots(triplets, e.n * e.d)
+        e.jac_version = e.structure_version
+    end
+    e.jac_evaluation = e.jacobian_evaluations
+    return e.jac
+end
+
+"""
     _hb_assemble(engine) -> SparseMatrixCSC
 
-Sparse real-coordinate HB Jacobian at the last Jacobian evaluation. Entries
-whose device derivatives are time invariant contribute only their exact
-block-diagonal (`G`, `jωC`) terms; time-varying entries carry the full
-harmonic conversion blocks computed from the FFT of their sample series
-(including the same aliasing as the collocation residual).
+Owned copy of the sparse real-coordinate HB Jacobian at the last Jacobian
+evaluation (see `_hb_assemble!`).
 """
-function _hb_assemble(e::_HBEngine)
-    e.jacobian_ready || throw(ArgumentError("HB assembly requires a Jacobian evaluation"))
-    return _hb_assemble_snapshot(e)
-end
+_hb_assemble(e::_HBEngine) = copy(_hb_assemble!(e))
 
 # Snapshot only assembly inputs: no evaluator, mutable workspace or circuit
 # state is retained by an unmaterialized result Jacobian.
@@ -629,63 +870,12 @@ function _hb_jacobian_snapshot(e::_HBEngine)
         terms=deepcopy(e.terms))
 end
 
-function _hb_assemble_snapshot(e)
-    n, m, d, ns, dims = e.n, e.m, e.d, e.ns, e.dims
-    nz = length(e.varying)
-    nv = count(e.varying)
-    capacity = (nz - nv) * (d + 2m) + nv * d * d
-    I, J, V = Vector{Int}(undef, 0), Vector{Int}(undef, 0), Vector{Float64}(undef, 0)
-    sizehint!(I, capacity); sizehint!(J, capacity); sizehint!(V, capacity)
-    rv = e.pattern.rowval
-    position = [_hb_grid_index(mv, dims, false) for mv in e.mixing]
-    difference = [_hb_grid_index(e.mixing[a] - e.mixing[b], dims, false) for a in 1:m, b in 1:m]
-    summation = [_hb_grid_index(e.mixing[a] + e.mixing[b], dims, false) for a in 1:m, b in 1:m]
-    scale = 1 / ns
-    push3!(i, j, v) = (push!(I, i); push!(J, j); push!(V, v))
-    @inbounds for p in 1:nz
-        i, j = rv[p], e.column[p]
-        if !e.varying[p]
-            g, c = e.DF[p, 1], e.DQ[p, 1]
-            for a in 1:d
-                push3!((a - 1) * n + i, (a - 1) * n + j, g)
-            end
-            for a in 1:m
-                re, im = 2a - 1, 2a
-                push3!(re * n + i, im * n + j, -e.omega[a] * c)
-                push3!(im * n + i, re * n + j, e.omega[a] * c)
-            end
-            continue
-        end
-        Gf, Gq = e.conv_f, e.conv_q
-        for s in 1:ns
-            Gf[s] = e.DF[p, s]; Gq[s] = e.DQ[p, s]
-        end
-        e.conv_plan * Gf
-        e.conv_plan * Gq
-        push3!(i, j, real(Gf[1]) * scale)
-        for b in 1:m
-            g = Gf[position[b]] * scale
-            push3!(i, (2b - 1) * n + j, 2real(g))
-            push3!(i, 2b * n + j, 2imag(g))
-        end
-        for a in 1:m
-            ω = e.omega[a]
-            ra, ia = (2a - 1) * n + i, 2a * n + i
-            g, q = Gf[position[a]] * scale, Gq[position[a]] * scale
-            push3!(ra, j, real(g) - ω * imag(q))
-            push3!(ia, j, imag(g) + ω * real(q))
-            for b in 1:m
-                fd, fs = Gf[difference[a, b]] * scale, Gf[summation[a, b]] * scale
-                qd, qs = Gq[difference[a, b]] * scale, Gq[summation[a, b]] * scale
-                P, M, PQ, MQ = fd + fs, fd - fs, qd + qs, qd - qs
-                rb, ib = (2b - 1) * n + j, 2b * n + j
-                push3!(ra, rb, real(P) - ω * imag(PQ))
-                push3!(ia, rb, imag(P) + ω * real(PQ))
-                push3!(ra, ib, -imag(M) - ω * real(MQ))
-                push3!(ia, ib, real(M) - ω * imag(MQ))
-            end
-        end
-    end
-    _hb_terms_triplets!(I, J, V, e.terms, n, m)
-    return sparse(I, J, V, n * d, n * d)
+function _hb_assemble_snapshot(s)
+    dims, mixing, m = s.dims, s.mixing, s.m
+    inputs = _HBJacobianInputs(s.n, m, s.ns, dims, s.pattern.rowval, s.column, s.varying,
+        s.DQ, s.DF, s.omega, [_hb_grid_index(mv, dims, false) for mv in mixing],
+        [_hb_grid_index(mixing[a] - mixing[b], dims, false) for a in 1:m, b in 1:m],
+        [_hb_grid_index(mixing[a] + mixing[b], dims, false) for a in 1:m, b in 1:m], s.terms)
+    triplets = _hb_assemble_triplets(inputs, s.conv_f, s.conv_q, s.conv_plan)
+    return first(_hb_sparse_slots(triplets, s.n * s.d))
 end

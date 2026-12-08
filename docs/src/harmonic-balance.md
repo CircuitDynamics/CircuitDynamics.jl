@@ -57,7 +57,10 @@ gives the minimal ``N \ge 2H + 1``. An explicit `samples=N` must satisfy
   evaluator computes ``q`` and ``f`` per sample, and a forward FFT projects them
   and applies ``i\omega_k`` to the charge. Cost ``O(N\cdot\text{devices} + n N \log N)``.
 - `solver=:direct` assembles the sparse real-coordinate HB Jacobian and
-  factors it with KLU.
+  factors it with KLU. The sparsity pattern is built once per solve (again only
+  if more device entries become time varying) and the values are refilled in
+  place each Newton iteration, so later iterations (and
+  continuation steps) only refactor numerically, reusing the symbolic analysis.
 - `solver=:krylov` uses inexact Newton with restarted GMRES and a right
   preconditioner that is block diagonal in the harmonics
   (``\bar G + i\omega_k \bar C`` with time-averaged device Jacobians). A stalled

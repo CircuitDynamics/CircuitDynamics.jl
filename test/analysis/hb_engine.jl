@@ -441,4 +441,45 @@ end
         @test norm(y - result.jacobian * v, Inf) <= 1e-10 * norm(y, Inf)
         @test (@elapsed CircuitDynamics._hb_jvp!(y, engine, v)) < 0.1
     end
+
+    @testset "In-place Jacobian assembly on a fixed pattern" begin
+        same(A, B) = A.colptr == B.colptr && A.rowval == B.rowval && isequal(nonzeros(A), nonzeros(B))
+        Lb, Cb, Rb = 1e-2, 1e-6, 50.0
+        rlc(f) = fill(1 / (2π * im * f * Lb + 1 / (1 / Rb + 2π * im * f * Cb)), 1, 1)
+        for (c, blocks) in ((cases[end][1], []), (cases[1][1], [LinearBlock(rlc, ["a"])]), (cases[2][1], []))
+            h = 5
+            f0 = c === cases[end][1] ? 1e8 : 1000.0
+            problem = NonlinearHBProblem(c, f0, h; source_spectra=Dict("v1" => hbe_spectrum(h, 0.2, 0.1)),
+                linear_blocks=blocks)
+            engine = CircuitDynamics._hb_engine(problem)
+            n, d = length(c.unknown_names), 2h + 1
+            x0 = hb_coordinates(hcat(complex.((isempty(blocks) ? solve_dc(c) : solve_dc(c, blocks)).state), zeros(ComplexF64, n, h)))
+            r = similar(x0)
+            random_state() = x0 .+ 0.05 .* randn(rng, n * d) .* repeat(c.state_scales, d)
+            in_place = 0
+            previous = nothing
+            for _ in 1:4
+                version = engine.jac_version
+                CircuitDynamics._hb_residual!(r, engine, random_state(); jacobian=true)
+                # Reference: triplets + `sparse` at the same evaluation.
+                t = CircuitDynamics._hb_assemble_triplets(CircuitDynamics._hb_jacobian_inputs(engine),
+                    engine.conv_f, engine.conv_q, engine.conv_plan)
+                reference = sparse(t.I, t.J, t.V, n * d, n * d)
+                # Lazy-result snapshots assemble the same matrix after later evaluations.
+                if previous !== nothing
+                    @test same(CircuitDynamics._hb_assemble_snapshot(first(previous)), last(previous))
+                end
+                previous = (CircuitDynamics._hb_jacobian_snapshot(engine), reference)
+                in_place += version == engine.structure_version
+                J = CircuitDynamics._hb_assemble!(engine)
+                @test same(J, reference)
+                @test CircuitDynamics._hb_assemble!(engine) === J
+                owned = CircuitDynamics._hb_assemble(engine)
+                @test same(owned, J) && owned !== J
+                fill!(nonzeros(owned), 0.0)
+                @test same(J, reference)
+            end
+            @test in_place >= 2
+        end
+    end
 end
