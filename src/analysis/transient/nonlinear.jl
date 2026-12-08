@@ -1670,6 +1670,17 @@ _td_unit_tolerance(unit,vntol,abstol,chgtol) =
 
 _td_close(a,b) = abs(a-b) <= 8eps(max(abs(a),abs(b)))
 
+# The first output time `_td_close` to `v`, else `v`. Output times are
+# strictly increasing and non-negative, so only the neighbours of `v`'s
+# insertion point can be that close.
+function _td_snap(t,v)
+    i = searchsortedfirst(t,v)
+    for k in max(1,i-2):min(length(t),i+1)
+        _td_close(t[k],v) && return t[k]
+    end
+    return v
+end
+
 """
     solve_transient(c::CompiledNonlinearCircuit, times; waveforms=Dict(),
         initial=nothing, guess=nothing, method=:trapezoidal, adaptive=true,
@@ -2102,8 +2113,7 @@ function _td_integrate(c,w,laws,t,x_init,user_breaks,options)
             t[1]+l.delay < t[end] && push!(restarts,t[1]+l.delay)
         end
     end
-    snap(v) = (k = findfirst(s->_td_close(s,v),t); k === nothing ? v : t[k])
-    restarts = sort!(unique(snap.(filter(v->t[1]<v<=t[end],restarts))))
+    restarts = sort!(unique(_td_snap.(Ref(t),filter(v->t[1]<v<=t[end],restarts))))
     stops = adaptive && !force_output_steps ? vcat(restarts,t[end]) : vcat(restarts,t[2:end])
     stops = sort!(unique(stops))
     # Never schedule a sub-minstep sliver between nearly coincident stops.
