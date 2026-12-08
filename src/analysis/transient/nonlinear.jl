@@ -118,7 +118,8 @@ steps (`NaN` in legacy mode).
 over every accepted step (`true`) or over the output samples only (`false`).
 `derivative`, `currents[name]`, `stored_energy` and `energy_balance` are
 computed from the stored states on first access and cached (demand-driven
-outputs; identical to an eager computation).
+outputs; identical to an eager computation); [`energy_terms`](@ref) itemizes
+the energies.
 """
 struct NonlinearTransientResult
     circuit::CompiledNonlinearCircuit
@@ -157,21 +158,12 @@ function Base.getproperty(r::NonlinearTransientResult, s::Symbol)
     return getfield(r, s)
 end
 
-# Extension points for devices outside `c.blocks` (N-terminal devices,
-# `c.devices`/terminal-device groups): stored energy and dissipated power at state `x`, and terminal
+# Devices outside `c.blocks` (N-terminal devices, `c.devices`/terminal-device
+# groups): stored energy and non-stored absorbed power at state `x`
+# (`_nl_device_energy`, `_nl_device_dissipation`, energy.jl), and terminal
 # currents added to the result's `currents` from the `state`/`derivative`
-# sample matrices. Defaults: no such devices. Energy-contract checks for those
-# devices belong in `_nl_device_energy`.
-#
-# N-terminal `TerminalDevice` charges are not generally conservative (e.g. Meyer
-# gate capacitances), so their stored energy is undefined: circuits with such
-# devices report `NaN` stored energy / balance and reject `energy=true`.
+# sample matrices.
 _nl_has_terminal_devices(c) = hasproperty(c, :devices) && !isempty(c.devices)
-# Stored energy is not tracked with N-terminal devices or ideal T lines (energy
-# travelling on a line).
-_nl_energy_undefined(c) = _nl_has_terminal_devices(c) || _has_tlines(c)
-_nl_device_energy(c,x) = _nl_energy_undefined(c) ? NaN : 0.0
-_nl_device_dissipation(c,x) = _nl_energy_undefined(c) ? NaN : 0.0
 # `events`/`times`: event devices are evaluated in the mode valid at each sample.
 function _nl_device_currents!(currents,c,state,derivative,events=nothing,times=nothing)
     _nl_has_terminal_devices(c) || return currents
@@ -242,22 +234,24 @@ function _nl_terminal_currents!(out,m::TerminalDevice{N,S,L},cols,state,derivati
     return out
 end
 
+# State energy (ideal lines carry energy in flight, added from their history
+# by `_td_output_energy`).
 function _nl_energy(c,x,branches=_transient_branches(c))
-    _nl_energy_undefined(c) && return NaN
     energy = _transient_energy(branches,x)
     for b in c.blocks
         b.instance.implementation.energy == :unverified &&
             throw(ArgumentError("TD energy bookkeeping needs a declared constitutive energy/loss contract"))
         energy += constitutive_energy(b.instance.implementation,b.map*x)
     end
+    _nl_has_terminal_devices(c) && (energy += _nl_device_energy(c,x))
     return _hb_device_value(energy,"stored energy")
 end
 function _nl_power(c,x,values,branches=_transient_branches(c))
-    _nl_energy_undefined(c) && return NaN
     p = _transient_power(branches,x,values)
     for b in c.blocks
         p -= constitutive_dissipation(b.instance.implementation,b.map*x)
     end
+    _nl_has_terminal_devices(c) && (p -= _nl_device_dissipation(c,x))
     return _hb_device_value(p,"source power minus losses")
 end
 
@@ -278,7 +272,7 @@ struct _NLEnergyWorkspace
     terms::_BranchTerms
     groups::Vector{Any}
     unverified::Bool
-    undefined::Bool
+    devices::Base.RefValue{Any}   # `_NLDeviceEnergy` (energy.jl), built on first use
 end
 function _NLEnergyWorkspace(c,branches=_transient_branches(c))
     keys,groups = Any[],Any[]
@@ -304,7 +298,7 @@ function _NLEnergyWorkspace(c,branches=_transient_branches(c))
         end
     end
     unverified = any(b->b.instance.implementation.energy == :unverified,c.blocks)
-    return _NLEnergyWorkspace(c,_branch_terms(branches),groups,unverified,_nl_energy_undefined(c))
+    return _NLEnergyWorkspace(c,_branch_terms(branches),groups,unverified,Ref{Any}(nothing))
 end
 @inline function _nl_block_local!(g::_NLBlockGroup,k,x)
     y = g.y
@@ -336,19 +330,19 @@ end
 function _nl_energy(w::_NLEnergyWorkspace,x)
     w.unverified &&
         throw(ArgumentError("TD energy bookkeeping needs a declared constitutive energy/loss contract"))
-    w.undefined && return NaN
     energy = _transient_energy(w.terms,x)
     for g in w.groups
         energy += _nl_group_energy(g,x)
     end
+    energy += _nl_device_energy(w,x)
     return _hb_device_value(energy,"stored energy")
 end
 function _nl_power(w::_NLEnergyWorkspace,x,values)
-    w.undefined && return NaN
     p = _transient_power(w.terms,x,values)
     for g in w.groups
         p -= _nl_group_loss(g,x)
     end
+    p -= _nl_device_dissipation(w,x)
     return _hb_device_value(p,"source power minus losses")
 end
 
@@ -438,28 +432,6 @@ function _td_output_rates(c,ev,laws,T,X,threads::Bool)
         e === nothing || throw(e)
     end
     return derivative
-end
-
-# Stored energy and balance at the samples (`track`: against the power
-# integrated over every accepted step, `W`; otherwise trapezoidal over the
-# samples).
-function _td_output_energy(ew,T,X,S,startenergy,track,W)
-    nt = size(X,2)
-    stored,balance = zeros(nt),zeros(nt)
-    previous_power,grid_work = 0.0,0.0
-    for k in 1:nt
-        x = view(X,:,k)
-        stored[k] = _nl_energy(ew,x)
-        if track
-            balance[k] = stored[k]-startenergy-W[k]
-        else
-            p = _nl_power(ew,x,view(S,:,k))
-            k > 1 && (grid_work += (T[k]-T[k-1])*(previous_power+p)/2)
-            previous_power = p
-            balance[k] = stored[k]-startenergy-grid_work
-        end
-    end
-    return stored,balance
 end
 
 # Lazy current entries: branch currents (capacitors and N-terminal devices
@@ -1774,15 +1746,24 @@ in `events`, see `event_times`); lines use the method of characteristics with
 steps at most the shortest delay and delay breakpoints. See
 [Transient analysis](https://www.itstorque.com/CircuitDynamics.jl/stable/transient/#Events-and-event-devices).
 
-Energy: `stored_energy` is evaluated at the reported samples (`NaN`, with
-`energy_balance`, for circuits containing N-terminal devices, whose charges need
-not be conservative, or ideal `T` lines; `energy=true` is then rejected). Terminal currents of
-N-terminal devices are reported in `currents` as `"<instance>.<terminal>"`
-(into the device, including displacement current).
-`energy_balance = stored - initial - work`, where `work` integrates source
-power minus losses with the trapezoidal rule over every accepted step when
-`energy=true` (default only in legacy mode) or over the reported samples
-when `energy=false` (cheap, coarse diagnostic).
+Energy: `stored_energy` is the stored energy at the reported samples:
+capacitors, inductors and couplings, constitutive branch models, N-terminal
+devices with conservative charges (symmetric charge Jacobian: `∫ y⋅dq` by
+quadrature, or a declared `stored_energy`; see `device_energy_class`),
+state-space blocks with a storage function (`xᵀPx/2`) and the energy in flight
+on ideal `T` lines (`Σ_k ∫_{t-TD}^{t} w_k² ds/(4Z0)` of the history waves
+`w_k = v_k + Z0 i_k`). `energy_balance = stored - initial + nonconservative -
+work`, where `work` integrates source power minus losses (resistors,
+constitutive losses, device static power `y⋅f(y)`, block dissipation and the
+port power of blocks without a storage function) and `nonconservative` is
+`∫ y⋅dq` of device charges without a stored-energy function (e.g. Meyer gate
+charges); both are integrated over every accepted step when `energy=true`
+(trapezoidal/chord rule; default only in legacy mode for circuits without
+N-terminal devices or lines) or over the reported samples when
+`energy=false` (cheap diagnostic). [`energy_terms`](@ref) itemizes supplied,
+dissipated, non-conservative and absorbed energy (also per component).
+Terminal currents of N-terminal devices are reported in `currents` as
+`"<instance>.<terminal>"` (into the device, including displacement current).
 """
 function solve_transient(c::CompiledNonlinearCircuit,times;waveforms=Dict(),
         initial=nothing,guess=nothing,method=:trapezoidal,adaptive::Bool=true,
@@ -1847,11 +1828,10 @@ function solve_transient(c::CompiledNonlinearCircuit,times;waveforms=Dict(),
     row_atols = _nl_tolerance_vector(
         [_td_unit_tolerance(u,atols_by_unit...) for u in c.row_units],
         c.row_names,c.row_units,residual_abstol,"residual_abstol";strict=true)
-    track = energy === nothing ? !adaptive && !_nl_energy_undefined(c) : energy
+    # Default per-step tracking only in legacy mode for circuits without
+    # N-terminal devices or ideal lines (device evaluations per step are opt-in).
+    track = energy === nothing ? !adaptive && !_nl_has_terminal_devices(c) && !_has_tlines(c) : energy
     track isa Bool || throw(ArgumentError("energy must be true, false or nothing"))
-    track && _nl_energy_undefined(c) && throw(ArgumentError(
-        "energy=true is unsupported with N-terminal devices (their charges need not be conservative) " *
-        "or ideal T lines (energy on the line is not tracked); stored_energy and energy_balance are reported as NaN"))
     newton_limit = maxiter === nothing ? (adaptive ? 10 : 80) : _hb_integer(maxiter,"maxiter")
     init_limit = maxiter === nothing ? 80 : newton_limit
     backtracks = max_backtracks === nothing ? (adaptive ? 8 : 40) : _hb_integer(max_backtracks,"max_backtracks")
@@ -2025,6 +2005,7 @@ function _td_integrate(c,w,laws,t,x_init,user_breaks,options)
     step_work = save_steps ? [0.0] : Float64[]
     work = 0.0
     power = track ? _nl_power(ew,x0,S.values) : 0.0
+    track && _nl_nc_start!(ew,x0)
     next_out = 2
     accepted,rejected,attempts = 0,0,0
     # Adaptive TR/BDF2 restart with one first-order step (LTE needs history);
@@ -2045,7 +2026,7 @@ function _td_integrate(c,w,laws,t,x_init,user_breaks,options)
             if partial
                 _nl_rhs!(S.b,S.values,laws,τ)
                 p = _nl_power(ew,x,S.values)
-                push!(out_work,work + (τ-S.ts[1])*(power+p)/2)
+                push!(out_work,work + (τ-S.ts[1])*(power+p)/2 - _nl_nc_work!(ew,x,false))
             else
                 push!(out_work,work)
             end
@@ -2181,7 +2162,7 @@ function _td_integrate(c,w,laws,t,x_init,user_breaks,options)
         if track
             _nl_rhs!(S.b,S.values,laws,tnew)
             p = _nl_power(ew,S.x,S.values)
-            work += (tnew-current)*(power+p)/2
+            work += (tnew-current)*(power+p)/2 - _nl_nc_work!(ew,S.x,true)
             power = p
         end
         _td_accept!(S,tnew)
@@ -2298,7 +2279,6 @@ function _td_integrate(c,w,laws,t,x_init,user_breaks,options)
         sources[:,k] .= values
     end
     source_values = Dict(l.name=>vec(sources[j,:]) for (j,l) in enumerate(laws))
-    startenergy = _nl_energy(ew,x0)
     inner = _td_inner(ev)
     derivative_of = if rate_outputs
         D = zeros(n,nt)
@@ -2309,7 +2289,8 @@ function _td_integrate(c,w,laws,t,x_init,user_breaks,options)
     else
         () -> _td_output_rates(c,inner,laws,T,state,output_threads)
     end
-    lazy = _TDLazy(derivative_of,() -> _td_output_energy(ew,T,state,sources,startenergy,track,W))
+    lazy = _TDLazy(derivative_of,() -> _td_output_energy(ew,T,state,sources,x0,track,W,events,delays),
+        _TDEnergyTerms(components -> _td_energy_terms(ew,T,state,sources,laws,events,delays,components),nothing))
     currents = _td_lazy_currents(c,branches,state,() -> _td_lazy_get!(lazy,:derivative),source_values,events,T,
         restrict ? selected : nothing)
     return NonlinearTransientResult(result_circuit,T,state,zeros(0,0),currents,source_values,Float64[],Float64[],

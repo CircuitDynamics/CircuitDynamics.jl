@@ -1,5 +1,5 @@
 export TerminalDevice, device_terminals, device_states, device_storage, device_values,
-    device_linearity
+    device_linearity, device_energy, device_energy_class
 
 const _TERMINAL_ENERGY = (:passive, :lossless, :unverified, :external)
 
@@ -17,7 +17,7 @@ end
 """
     TerminalDevice(name, terminals, kernel; states=(), parameters=(;),
                    jacobian=nothing, limiter=nothing, limit_pairs=(),
-                   energy=:unverified, linear=nothing)
+                   energy=:unverified, linear=nothing, stored_energy=nothing)
 
 N-terminal device with `S` internal states. Local coordinates
 are `y = [v_1, …, v_N, z_1, …, z_S]`: the absolute node voltages of the bound
@@ -38,9 +38,27 @@ space and range must have equal dimension (index-1 storage). See
 `device_storage`; labels read `v(a,b)` for terminal voltage differences.
 
 `limiter`/`limit_pairs` declare SPICE-style junction limiting (`pnjlim`,
-`fetlim`, `limvds`; see `limit_step!`). `energy` is metadata (`:passive`,
-`:lossless`, `:unverified` or `:external`); terminal devices do not take part in
-the nonlinear TD stored-energy bookkeeping.
+`fetlim`, `limvds`; see `limit_step!`). `energy` is the contract metadata
+(`:passive`, `:lossless`, `:unverified` or `:external`; `:external` devices,
+e.g. behavioral sources, count as sources in [`energy_terms`](@ref)).
+
+Energy bookkeeping (nonlinear TD `stored_energy`, `energy_balance`,
+[`energy_terms`](@ref)): the power absorbed by a device splits into the static
+part `y⋅f(y)` (dissipated, summed over terminals and internal states) and the
+storage part `y⋅dq/dt`. Charges with a symmetric Jacobian `∂q/∂y` (detected at
+the deterministic sample states, see [`device_energy_class`](@ref)) are
+conservative: their stored energy is the state function
+`W(y) = ∫₀ʸ y'⋅dq(y') = y⋅q(y) - ∫₀¹ y⋅q(s y) ds` (path independent, computed
+by adaptive Gauss–Kronrod quadrature on first use). `stored_energy(y,
+parameters) -> W` declares it in closed form instead; it must satisfy
+`∇W = (∂q/∂y)ᵀ y` (checked at sample states, `ArgumentError` otherwise) and be
+generic in the number type. Non-conservative charges (e.g. Meyer gate
+charges) have no stored-energy function: `∫ y⋅dq` along the trajectory is
+reported separately as non-conservative storage work. Internal-state rows
+must be written in power-conjugate form (`z⋅row` is the power into the
+device: currents/charges for `:voltage` states, voltages/fluxes for
+`:current` states, as in `d q/dt + f = 0`) for the split to be physical; the
+balance closes in any case.
 
 Linear folding: the kernel is traced once with exact affine tracer numbers.
 When every charge (and every current) is an affine function of the local
@@ -71,13 +89,19 @@ struct TerminalDevice{N,S,L,P,F,J,LM} <: AbstractConstitutiveModel
     charge_range::Matrix{Float64}
     energy::Symbol
     linear::Any
+    stored_energy::Any
 end
 
-# Positional construction without a linearity classification (not folded).
+# Positional construction without a linearity classification (not folded) or
+# declared stored energy.
 (::Type{T})(name, terminals, states, parameters, kernel, jacobian, limiter, storage, labels,
     units, range, energy) where {T<:TerminalDevice} =
     T(name, terminals, states, parameters, kernel, jacobian, limiter, storage, labels, units,
       range, energy, nothing)
+(::Type{T})(name, terminals, states, parameters, kernel, jacobian, limiter, storage, labels,
+    units, range, energy, linear) where {T<:TerminalDevice} =
+    T(name, terminals, states, parameters, kernel, jacobian, limiter, storage, labels, units,
+      range, energy, linear, nothing)
 
 """
     device_terminals(device::TerminalDevice) -> Vector{String}
@@ -128,7 +152,8 @@ end
 
 function TerminalDevice(name, terminals, kernel; states=(), parameters=NamedTuple(),
                         jacobian=nothing, limiter=nothing, limit_pairs=(),
-                        energy::Symbol=:unverified, linear::Union{Nothing,Bool}=nothing)
+                        energy::Symbol=:unverified, linear::Union{Nothing,Bool}=nothing,
+                        stored_energy=nothing)
     label = string(name)
     isempty(strip(label)) && throw(ArgumentError("device name must be nonempty"))
     _terminal_parameters_finite(parameters) ||
@@ -162,8 +187,9 @@ function TerminalDevice(name, terminals, kernel; states=(), parameters=NamedTupl
     cached = lock(() -> get(_TERMINAL_STORAGE_CACHE, key, nothing), _TERMINAL_STORAGE_LOCK)
     if cached !== nothing
         rows, labels, units, range, affine = cached
+        stored_energy === nothing || _terminal_check_energy(proto, stored_energy)
         return T(label, terms, st, parameters, kernel, jacobian, lim, copy(rows), copy(labels),
-            copy(units), copy(range), energy, _terminal_linear(label, affine, linear))
+            copy(units), copy(range), energy, _terminal_linear(label, affine, linear), stored_energy)
     end
     # Validate the kernel protocol (shapes; values may be singular at some states,
     # e.g. sqrt at 0, which the evaluator reports as DomainError when reached).
@@ -197,8 +223,9 @@ function TerminalDevice(name, terminals, kernel; states=(), parameters=NamedTupl
         length(_TERMINAL_STORAGE_CACHE) >= 10_000 && empty!(_TERMINAL_STORAGE_CACHE)
         _TERMINAL_STORAGE_CACHE[key] = (copy(rows), copy(labels), copy(units), copy(range), affine)
     end
+    stored_energy === nothing || _terminal_check_energy(proto, stored_energy)
     return T(label, terms, st, parameters, kernel, jacobian, lim, rows, labels, units, range, energy,
-        _terminal_linear(label, affine, linear))
+        _terminal_linear(label, affine, linear), stored_energy)
 end
 
 # Folding decision from the affine classification (stamps or a reason string)

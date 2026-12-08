@@ -15,9 +15,12 @@ struct DeviceTemplate{K,LF,NT<:NamedTuple}
     limiter::LF
     energy::Symbol
     linear::Union{Nothing,Bool}
+    stored_energy::Any
 end
 DeviceTemplate(name, terminals, states, defaults, kernel, limit_pairs, limiter, energy) =
     DeviceTemplate(name, terminals, states, defaults, kernel, limit_pairs, limiter, energy, nothing)
+DeviceTemplate(name, terminals, states, defaults, kernel, limit_pairs, limiter, energy, linear) =
+    DeviceTemplate(name, terminals, states, defaults, kernel, limit_pairs, limiter, energy, linear, nothing)
 
 _device_parameter_value(x::Real) = x isa Bool ? x : Float64(x)
 _device_parameter_value(x) = x
@@ -34,7 +37,8 @@ function (t::DeviceTemplate)(; kwargs...)
             throw(ArgumentError("device $(t.name) parameter $key must be finite"))
     end
     return TerminalDevice(t.name, t.terminals, t.kernel; states=t.states, parameters,
-        limiter=t.limiter, limit_pairs=t.limit_pairs, energy=t.energy, linear=t.linear)
+        limiter=t.limiter, limit_pairs=t.limit_pairs, energy=t.energy, linear=t.linear,
+        stored_energy=t.stored_energy)
 end
 
 # ---------------------------------------------------------------------------
@@ -75,8 +79,16 @@ function _device_index(slots, s, context)
 end
 
 # Rewrite V/I/Q in the body into local-coordinate reads and accumulator updates.
-function _device_rewrite(ex, slots, y, qacc, facc)
+# `stored_energy(expression)` adds to `eacc` (energy function) or is dropped
+# (`eacc === nothing`: the charge/current kernel).
+function _device_rewrite(ex, slots, y, qacc, facc, eacc=nothing)
     ex isa Expr || return ex
+    if _device_iscall(ex, :stored_energy)
+        length(ex.args) == 2 || error("@device: stored_energy(expression) expects one expression")
+        eacc === nothing && return :nothing
+        value = _device_rewrite(ex.args[2], slots, y, qacc, facc, eacc)
+        return :($eacc += $value)
+    end
     if ex.head == :call && ex.args[1] === :(<=) && length(ex.args) == 3 &&
             (_device_iscall(ex.args[2], :I) || _device_iscall(ex.args[2], :Q))
         target = ex.args[2]
@@ -84,7 +96,7 @@ function _device_rewrite(ex, slots, y, qacc, facc)
         nodes = target.args[2:end]
         1 <= length(nodes) <= 2 || error("@device: $(target.args[1])(a) or $(target.args[1])(a, b) expected")
         idx = [_device_index(slots, s, string(target.args[1])) for s in nodes]
-        value = _device_rewrite(ex.args[3], slots, y, qacc, facc)
+        value = _device_rewrite(ex.args[3], slots, y, qacc, facc, eacc)
         tmp = gensym("contribution")
         body = Any[:($tmp = $value), :($(acc[idx[1]]) += $tmp)]
         length(idx) == 2 && push!(body, :($(acc[idx[2]]) -= $tmp))
@@ -97,8 +109,9 @@ function _device_rewrite(ex, slots, y, qacc, facc)
     elseif ex.head == :call && (ex.args[1] === :I || ex.args[1] === :Q)
         error("@device: $(ex.args[1])(...) may only appear on the left of `<=` contributions")
     end
-    return Expr(ex.head, (_device_rewrite(a, slots, y, qacc, facc) for a in ex.args)...)
+    return Expr(ex.head, (_device_rewrite(a, slots, y, qacc, facc, eacc) for a in ex.args)...)
 end
+_device_declares_energy(ex) = ex isa Expr && (_device_iscall(ex, :stored_energy) || any(_device_declares_energy, ex.args))
 
 function _device_limit_target(v, slots, aliases)
     if v isa Symbol
@@ -120,6 +133,7 @@ end
         I(t1, t2) <= expression          # static current t1 → device → t2 (I(t) to ground)
         Q(t1, t2) <= expression          # charge t1 → t2 (its time derivative flows)
         I(x) <= expression; Q(x) <= ...  # equation of an internal state: d Q/dt + I = 0
+        stored_energy(expression)        # optional closed-form stored energy W (J)
         limit(v, :pn; vt=..., is=...)    # optional SPICE limiting (:pn, :fet, :vds, function)
     end
 
@@ -131,8 +145,13 @@ flow and functions may be used. Parameters are bound as local variables;
 numeric defaults are stored as `Float64`, a parameter without default is
 required (`p::T` type annotations are accepted and ignored). Jacobians are
 derived with ForwardDiff, so the body must be generic in the number type.
-`limit` keyword arguments may only depend on parameters. Energy metadata
-(default `:unverified`) goes between header and body:
+`limit` keyword arguments may only depend on parameters.
+`stored_energy(expression)` (optional, may appear several times: the values
+add) declares the stored energy `W(y)` in joules, a potential of the charges
+(`∇W = (∂Q/∂y)ᵀ y`, i.e. `dW = Σ V⋅dQ`; checked at construction), used by TD
+energy bookkeeping instead of the automatic quadrature (see
+`TerminalDevice`). Energy metadata (default `:unverified`) goes between header
+and body:
 `@device Name(a, b; R=1.0) energy=:passive begin ... end`. `linear=true`
 (checked: construction fails unless the body is affine in the terminal
 voltages and states) or `linear=false` (never fold) may be given the same way;
@@ -245,6 +264,31 @@ macro device(call, args...)
             return ($(SVector){$L}($(qacc...)), $(SVector){$L}($(facc...)))
         end
     end
+    energyfn = :nothing
+    if any(_device_declares_energy, statements)
+        eacc = gensym("energy")
+        efn = gensym(string(name, "_energy"))
+        erewritten = Any[]
+        for st in statements
+            if st isa Expr && st.head == :(=) && st.args[1] isa Symbol && _device_iscall(st.args[2], :state)
+                push!(erewritten, :($(st.args[1]) = $y[$(slots[st.args[1]])]))
+            else
+                push!(erewritten, _device_rewrite(st, slots, y, qacc, facc, eacc))
+            end
+        end
+        energyfn = efn
+        kernel = quote
+            $kernel
+            function $efn($y::$(SVector){$L,$T}, $p) where {$T}
+                $(unpack...)
+                $((:($a = $(zero)($T)) for a in qacc)...)
+                $((:($a = $(zero)($T)) for a in facc)...)
+                $eacc = $(zero)($T)
+                $(erewritten...)
+                return $eacc
+            end
+        end
+    end
     limiter = :nothing
     pairs = Tuple{Int,Int}[]
     lfn = gensym(string(name, "_limiter"))
@@ -272,7 +316,7 @@ macro device(call, args...)
     isempty(pnames) && (defaults = :(NamedTuple()))
     template = :($(DeviceTemplate)($(string(name)), $([string(t) for t in terminals]),
         $(ConstitutiveQuantity)[$((:($(_terminal_state)($s)) for s in states)...)],
-        $defaults, $kfn, $(pairs), $limiter, $(QuoteNode(energy)), $linear))
+        $defaults, $kfn, $(pairs), $limiter, $(QuoteNode(energy)), $linear, $energyfn))
     assignment = Expr(:macrocall, GlobalRef(Base, Symbol("@__doc__")), __source__, :($name = $template))
     return esc(quote
         $kernel
