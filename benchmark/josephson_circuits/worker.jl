@@ -62,7 +62,10 @@ function observe_analyses(backend, case, tolerance, mode, repetitions)
     end
     record["warm_samples"] = samples
     record["warm_seconds"] = median([s["end_to_end_seconds"] for s in samples])
+    record["warm_min_seconds"] = minimum(s["end_to_end_seconds"] for s in samples)
+    record["warm_max_seconds"] = maximum(s["end_to_end_seconds"] for s in samples)
     record["warm_bytes"] = median([s["allocated_bytes"] for s in samples])
+    record["warm_gc_seconds"] = median([s["gc_seconds"] for s in samples])
     for key in ("preparation_seconds", "solve_seconds")
         record[key] = median([s[key] for s in samples])
     end
@@ -125,9 +128,9 @@ function worker_main(request_path)
                 packages["JosephsonCircuits"] == "0.5.4" ||
                     error("this adapter requires the pinned JosephsonCircuits 0.5.4 release")
             else
-                scikit = Base.loaded_modules[Base.PkgId(
+                package = Base.loaded_modules[Base.PkgId(
                     Base.UUID("f4d8e93b-706e-4e50-a216-845ac83d7f13"), "CircuitDynamics")]
-                abspath(pathof(scikit)) == joinpath(ROOT, "src", "CircuitDynamics.jl") ||
+                abspath(pathof(package)) == joinpath(ROOT, "src", "CircuitDynamics.jl") ||
                     error("CircuitDynamics was loaded from a different checkout")
             end
             BLAS.set_num_threads(request["threads"])

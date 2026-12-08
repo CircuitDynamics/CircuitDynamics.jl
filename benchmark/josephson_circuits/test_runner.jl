@@ -20,11 +20,14 @@ const JC = JosephsonComparison
     @test_throws ArgumentError JC.assert_source_revision("main")
     @test JC.assert_source_revision(JC.git_output("rev-parse", "HEAD")) ==
         JC.git_output("rev-parse", "HEAD")
+    tree_ids = JC.solver_tree_ids(JC.git_output("rev-parse", "HEAD"))
+    @test sort(collect(keys(tree_ids))) == sort(JC.SOLVER_PATHS)
+    @test all(id -> occursin(r"^[0-9a-f]{40}$", id), values(tree_ids))
 
     cases = JC.JosephsonBenchmarkModels.case_registry(; smoke=true)
     @test !isempty(cases)
     for case in cases
-        request = JC.make_request(JC.Options(), case, :scikitrf, "cold", 1e-10)
+        request = JC.make_request(JC.Options(), case, :circuitdynamics, "cold", 1e-10)
         @test request["repetitions"] == 1
         @test JC.make_request(JC.Options(), case, :josephson, "warm", 1e-10)["repetitions"] == 5
         @test JC.JosephsonBenchmarkModels.case_metadata(JC.requested_case(request))["name"] ==
@@ -40,7 +43,7 @@ const JC = JosephsonComparison
         @test_throws ArgumentError JC.prepare_output(JC.Options(output=output))
         @test read(joinpath(output, "keep.txt"), String) == "do not replace"
         if !isnothing(Sys.which("false"))
-            request = JC.make_request(JC.Options(), first(cases), :scikitrf, "validate", 1e-10)
+            request = JC.make_request(JC.Options(), first(cases), :circuitdynamics, "validate", 1e-10)
             result = JC.launch_worker(JC.Options(julia=Sys.which("false")), request, directory, "failed")
             @test result["status"] == "missing_worker_result"
             @test result["process_wall_seconds"] > 0

@@ -30,12 +30,12 @@ function reset_observations()
 end
 
 @testset "Actual observation lifecycle, without simulator timing" begin
-    @test_throws ArgumentError observe_analyses(:scikitrf, nothing, 1e-10, "cold", 2)
-    @test_throws ArgumentError observe_analyses(:scikitrf, nothing, 1e-10, "warm", 0)
-    @test_throws ArgumentError observe_analyses(:scikitrf, nothing, 1e-10, "unknown", 1)
+    @test_throws ArgumentError observe_analyses(:circuitdynamics, nothing, 1e-10, "cold", 2)
+    @test_throws ArgumentError observe_analyses(:circuitdynamics, nothing, 1e-10, "warm", 0)
+    @test_throws ArgumentError observe_analyses(:circuitdynamics, nothing, 1e-10, "unknown", 1)
     for mode in ("cold", "validate")
         reset_observations()
-        solution, measurements, audits, count = observe_analyses(:scikitrf, nothing, 1e-10, mode, 1)
+        solution, measurements, audits, count = observe_analyses(:circuitdynamics, nothing, 1e-10, mode, 1)
         @test count == 1
         @test JosephsonBenchmarkModels.prepared_ids == [1]
         @test JosephsonBenchmarkModels.solved_ids == [1]
@@ -45,18 +45,20 @@ end
         @test mode != "validate" || isempty(measurements)
     end
     reset_observations()
-    solution, measurements, audits, count = observe_analyses(:scikitrf, nothing, 1e-10, "warm", 4)
+    solution, measurements, audits, count = observe_analyses(:circuitdynamics, nothing, 1e-10, "warm", 4)
     @test count == 6
     @test JosephsonBenchmarkModels.prepared_ids == collect(1:6)
     @test JosephsonBenchmarkModels.solved_ids == collect(1:6)
     @test length(audits) == 6
     @test length(measurements["warm_samples"]) == 4
     @test measurements["warm_seconds"] > 0
+    @test measurements["warm_min_seconds"] <= measurements["warm_seconds"] <= measurements["warm_max_seconds"]
+    @test measurements["warm_gc_seconds"] >= 0
     @test all(sample["end_to_end_seconds"] ==
         sample["preparation_seconds"] + sample["solve_seconds"] for sample in measurements["warm_samples"])
     reset_observations()
     JosephsonBenchmarkModels.audit_failure[] = 3
-    _, _, audits, _ = observe_analyses(:scikitrf, nothing, 1e-10, "warm", 4)
+    _, _, audits, _ = observe_analyses(:circuitdynamics, nothing, 1e-10, "warm", 4)
     @test !all(a -> a["passed"], audits)
     @test audits[3]["passed"] == false
     @test audits[end]["passed"] == true

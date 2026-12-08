@@ -12,7 +12,7 @@ using .JosephsonBenchmarkModels
     @test_throws ArgumentError case_by_name("missing")
     @test_throws ArgumentError case_registry(;smoke=1)
     @test_throws ArgumentError load_backend!(:unknown)
-    @test_throws ArgumentError prepare_backend(:scikitrf,first(registry))
+    @test_throws ArgumentError prepare_backend(:circuitdynamics,first(registry))
     @test_throws ArgumentError with_harmonics(first(registry),7)
     @test_throws ArgumentError Solution([0],["x"],fill(NaN,1,1),[1e-9])
     @test_throws DimensionMismatch Solution([0],["x"],zeros(1,1),[1e-9,1e-9])
@@ -54,7 +54,7 @@ using .JosephsonBenchmarkModels
     end
 end
 
-backend = Symbol(get(ENV,"JOSEPHSON_BENCHMARK_BACKEND","scikitrf"))
+backend = Symbol(get(ENV,"JOSEPHSON_BENCHMARK_BACKEND","circuitdynamics"))
 load_backend!(backend)
 
 function correctness_solve(backend,case;tolerance)
@@ -173,6 +173,6 @@ end
             end
         end
     end
-    @test_throws ArgumentError load_backend!(backend == :scikitrf ? :josephson : :scikitrf)
+    @test_throws ArgumentError load_backend!(backend == :circuitdynamics ? :josephson : :circuitdynamics)
     @test_throws ArgumentError solve_backend(backend,prepare_backend(backend,first(cases));tolerance=NaN)
 end

@@ -2,7 +2,7 @@ using TOML
 using Statistics
 
 const PROTOCOL_VERSION = 1
-const BACKENDS = (:scikitrf, :josephson)
+const BACKENDS = (:circuitdynamics, :josephson)
 
 function positive_number(value, label)
     value isa Real && !(value isa Bool) && isfinite(value) && value > 0 ||
@@ -193,16 +193,17 @@ function comparison_row(name, analysis, candidates, confidence; smoke=false)
         chosen = fastest_accepted(filter(c -> c["backend"] == string(backend), candidates))
         isnothing(chosen) && continue
         prefix = string(backend)
-        for key in ("warm_seconds", "warm_bytes", "preparation_seconds", "solve_seconds",
+        for key in ("warm_seconds", "warm_min_seconds", "warm_max_seconds", "warm_bytes",
+                    "warm_gc_seconds", "preparation_seconds", "solve_seconds",
                     "normalized_error", "tolerance", "cold_wall_seconds")
             haskey(chosen, key) && (row["$(prefix)_$key"] = chosen[key])
         end
     end
     if !smoke && confidence["passed"] &&
-       haskey(row, "scikitrf_warm_seconds") && haskey(row, "josephson_warm_seconds")
+       haskey(row, "circuitdynamics_warm_seconds") && haskey(row, "josephson_warm_seconds")
         row["status"] = "budget_matched"
-        row["speed_ratio_josephson_over_scikitrf"] =
-            row["josephson_warm_seconds"] / row["scikitrf_warm_seconds"]
+        row["speed_ratio_josephson_over_circuitdynamics"] =
+            row["josephson_warm_seconds"] / row["circuitdynamics_warm_seconds"]
     elseif !smoke && confidence["passed"]
         row["status"] = "no_accepted_candidate"
     end

@@ -6,14 +6,17 @@ csv_escape(value) = "\"" * replace(string(value), "\"" => "\"\"") * "\""
 
 const REPORT_COLUMNS = [
     "case", "analysis", "status", "validation_passed", "reference_kind", "reference_confident",
-    "scikitrf_warm_seconds", "josephson_warm_seconds",
-    "speed_ratio_josephson_over_scikitrf",
-    "scikitrf_preparation_seconds", "josephson_preparation_seconds",
-    "scikitrf_solve_seconds", "josephson_solve_seconds",
-    "scikitrf_warm_bytes", "josephson_warm_bytes",
-    "scikitrf_normalized_error", "josephson_normalized_error",
-    "scikitrf_tolerance", "josephson_tolerance",
-    "scikitrf_cold_wall_seconds", "josephson_cold_wall_seconds",
+    "circuitdynamics_warm_seconds", "josephson_warm_seconds",
+    "speed_ratio_josephson_over_circuitdynamics",
+    "circuitdynamics_preparation_seconds", "josephson_preparation_seconds",
+    "circuitdynamics_solve_seconds", "josephson_solve_seconds",
+    "circuitdynamics_warm_min_seconds", "josephson_warm_min_seconds",
+    "circuitdynamics_warm_max_seconds", "josephson_warm_max_seconds",
+    "circuitdynamics_warm_bytes", "josephson_warm_bytes",
+    "circuitdynamics_warm_gc_seconds", "josephson_warm_gc_seconds",
+    "circuitdynamics_normalized_error", "josephson_normalized_error",
+    "circuitdynamics_tolerance", "josephson_tolerance",
+    "circuitdynamics_cold_wall_seconds", "josephson_cold_wall_seconds",
 ]
 
 function write_csv(path, rows; columns=REPORT_COLUMNS)
@@ -29,14 +32,14 @@ function timing_svg(rows)
     measured = filter(row -> get(row, "status", "") == "budget_matched", rows)
     isempty(measured) && return "<p>No verified performance ratios are available.</p>"
     width, height = 800, 70 + 70length(measured)
-    limit = maximum(max(row["scikitrf_warm_seconds"], row["josephson_warm_seconds"]) for row in measured)
+    limit = maximum(max(row["circuitdynamics_warm_seconds"], row["josephson_warm_seconds"]) for row in measured)
     io = IOBuffer()
     print(io, "<svg viewBox=\"0 0 $width $height\" role=\"img\" aria-label=\"Verified warm end-to-end timings\">")
     print(io, "<text x=\"200\" y=\"20\">Blue: CircuitDynamics; orange: JosephsonCircuits. Fresh preparation + solve.</text>")
     for (i, row) in enumerate(measured)
         y = 45 + 70(i - 1)
         print(io, "<text x=\"5\" y=\"$(y + 12)\">$(html_escape(row["case"]))</text>")
-        for (offset, backend, color) in ((0, "scikitrf", "#2563eb"), (25, "josephson", "#ea580c"))
+        for (offset, backend, color) in ((0, "circuitdynamics", "#2563eb"), (25, "josephson", "#ea580c"))
             seconds = row["$(backend)_warm_seconds"]
             bar = 450seconds / limit
             label = @sprintf("%.4g ms", 1000seconds)

@@ -59,7 +59,7 @@ end
     @test valid_worker_result(warm; mode="warm")
     @test_throws ArgumentError valid_worker_result(merge(warm, Dict("analysis_invocations" => 1)); mode="warm")
 
-    good = Dict{String,Any}("backend" => "scikitrf", "passed" => true, "warm_seconds" => 0.2,
+    good = Dict{String,Any}("backend" => "circuitdynamics", "passed" => true, "warm_seconds" => 0.2,
         "normalized_error" => 0.5)
     bad = merge(good, Dict("passed" => false, "warm_seconds" => 0.001))
     other = merge(good, Dict("backend" => "josephson", "warm_seconds" => 0.4))
@@ -67,14 +67,14 @@ end
     @test isnothing(fastest_accepted([bad]))
     confidence = Dict("kind" => "independent_analytic", "passed" => true)
     row = comparison_row("rlc", "ac", [bad, good, other], confidence)
-    @test row["speed_ratio_josephson_over_scikitrf"] == 2
+    @test row["speed_ratio_josephson_over_circuitdynamics"] == 2
     @test row["status"] == "budget_matched"
     @test !haskey(comparison_row("rlc", "ac", [good, other],
-        Dict("kind" => "unverified", "passed" => false)), "speed_ratio_josephson_over_scikitrf")
+        Dict("kind" => "unverified", "passed" => false)), "speed_ratio_josephson_over_circuitdynamics")
     smoke = comparison_row("rlc", "ac", [good, other], confidence; smoke=true)
     @test smoke["status"] == "validation_only"
-    @test !haskey(smoke, "scikitrf_warm_seconds")
-    @test !haskey(smoke, "speed_ratio_josephson_over_scikitrf")
+    @test !haskey(smoke, "circuitdynamics_warm_seconds")
+    @test !haskey(smoke, "speed_ratio_josephson_over_circuitdynamics")
     @test !occursin("<svg", timing_svg([smoke]))
 
     mktempdir() do directory

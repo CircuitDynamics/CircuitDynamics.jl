@@ -1,10 +1,10 @@
-struct _SCPrepared
+struct _CDPrepared
     case::CaseSpec
     circuit::Any
     problem::Any
 end
 
-function _sc_linear_netlist(c)
+function _cd_linear_netlist(c)
     p, lines = c.parameters, String[]
     n, r = c.cells, p["port_resistance_ohm"]
     # netlist_network adds these matched loads internally for both excitations.
@@ -22,59 +22,59 @@ function _sc_linear_netlist(c)
     return join(lines,"\n")
 end
 
-function _sc_junction_circuit(c)
-    sc, p = _BACKEND_MODULE[], c.parameters
-    registry = sc.ModelRegistry()
-    model = sc.JosephsonJunction(critical_current=p["critical_current_a"],
+function _cd_junction_circuit(c)
+    CD, p = _BACKEND_MODULE[], c.parameters
+    registry = CD.ModelRegistry()
+    model = CD.JosephsonJunction(critical_current=p["critical_current_a"],
         resistance=p["junction_resistance_ohm"], capacitance=p["junction_capacitance_f"],
         phi_bar=p["phi_bar_wb"])
-    sc.register_model!(registry, sc.ModelDefinition("benchmark.matched_jj", 1, _->model;
+    CD.register_model!(registry, CD.ModelDefinition("benchmark.matched_jj", 1, _->model;
         description="Finite-R RCSJ with exact JosephsonCircuits v0.5.4 phi0",
-        ports=[sc.ModelPort("branch","p","n")], capabilities=[:dc,:ac,:td,:hb],
+        ports=[CD.ModelPort("branch","p","n")], capabilities=[:dc,:ac,:td,:hb],
         validity="subcritical stationary or librating zero-well phase", energy=:passive))
     lines = ["Iinput 0 1 DC $(p["dc_current_a"])"]
-    instances = sc.ModelInstance[]
+    instances = CD.ModelInstance[]
     if c.family == :single_jj
-        push!(instances, sc.instantiate_model(registry,"benchmark.matched_jj","xjj1";
+        push!(instances, CD.instantiate_model(registry,"benchmark.matched_jj","xjj1";
             ports=Dict("branch"=>("1","0"))))
     else
         r, n = p["port_resistance_ohm"], c.cells
         push!(lines,"Rport1 1 0 $r", "Rport2 $(n+2) 0 $r",
                     "Ccouple 1 2 $(p["coupling_capacitance_f"])")
         for j in 1:n
-            push!(instances, sc.instantiate_model(registry,"benchmark.matched_jj","xjj$j";
+            push!(instances, CD.instantiate_model(registry,"benchmark.matched_jj","xjj$j";
                 ports=Dict("branch"=>(string(j+1),string(j+2)))))
         end
         for node in 2:n+2
             push!(lines,"Cg$node $node 0 $(p["ground_capacitance_f"])")
         end
     end
-    return sc.compile_models(sc.ModelAssembly(registry,sc.parse_netlist(join(lines,"\n")); instances))
+    return CD.compile_models(CD.ModelAssembly(registry,CD.parse_netlist(join(lines,"\n")); instances))
 end
 
-function _prepare_scikitrf(c::CaseSpec)
-    sc = _BACKEND_MODULE[]
+function _prepare_circuitdynamics(c::CaseSpec)
+    CD = _BACKEND_MODULE[]
     if c.analysis == :ac
-        return _SCPrepared(c,sc.compile_netlist(sc.parse_netlist(_sc_linear_netlist(c))),nothing)
+        return _CDPrepared(c,CD.compile_netlist(CD.parse_netlist(_cd_linear_netlist(c))),nothing)
     end
-    circuit = _sc_junction_circuit(c)
-    c.analysis == :dc && return _SCPrepared(c,circuit,nothing)
+    circuit = _cd_junction_circuit(c)
+    c.analysis == :dc && return _CDPrepared(c,circuit,nothing)
     spectrum = zeros(ComplexF64,c.harmonics+1)
     spectrum[1], spectrum[2] = c.parameters["dc_current_a"], c.parameters["peak_current_a"]/2
-    problem = sc.NonlinearHBProblem(circuit,only(c.frequencies_hz),c.harmonics;
+    problem = CD.NonlinearHBProblem(circuit,only(c.frequencies_hz),c.harmonics;
         source_spectra=Dict("iinput"=>spectrum),oversample=2)
-    return _SCPrepared(c,circuit,problem)
+    return _CDPrepared(c,circuit,problem)
 end
 
-function _solve_scikitrf(prepared::_SCPrepared, tolerance)
-    sc, c = _BACKEND_MODULE[], prepared.case
-    p, m = c.parameters, Dict{String,Any}("backend"=>"scikitrf",
-        "package_version"=>string(Base.pkgversion(sc)), "retained_modes"=>_modes(c),
+function _solve_circuitdynamics(prepared::_CDPrepared, tolerance)
+    CD, c = _BACKEND_MODULE[], prepared.case
+    p, m = c.parameters, Dict{String,Any}("backend"=>"circuitdynamics",
+        "package_version"=>string(Base.pkgversion(CD)), "retained_modes"=>_modes(c),
         "analysis"=>String(c.analysis),
         "axis_units"=>c.analysis == :hb ? "harmonic number" : "Hz",
         "axis_frequency_hz"=>_axis_hz(c))
     if c.analysis == :ac
-        result = sc.netlist_network(prepared.circuit,sc.Frequency(c.frequencies_hz))
+        result = CD.netlist_network(prepared.circuit,CD.Frequency(c.frequencies_hz))
         values = reshape(copy(result.s),4,length(c.frequencies_hz))
         m["method"] = "netlist_network; both matched input-port RHS; full same-frequency two-port S"
         m["excited_input_ports"], m["output_ports"] = [1,2],[1,2]
@@ -87,30 +87,30 @@ function _solve_scikitrf(prepared::_SCPrepared, tolerance)
         # The package scales KCL rows by 1 μA; scale tolerances, not physical quantities.
         control = tolerance * 1e-2
         if c.analysis == :dc
-            result = sc.solve_dc(prepared.circuit; atol=control,rtol=control,homotopy=:none,
+            result = CD.solve_dc(prepared.circuit; atol=control,rtol=control,homotopy=:none,
                                  reltol=control,vntol=control,abstol=control*1e-6)
-            values = reshape(ComplexF64[sc.model_state(result,"xjj1.phase"),
-                                         sc.node_voltage(result,"1")],2,1)
+            values = reshape(ComplexF64[CD.model_state(result,"xjj1.phase"),
+                                         CD.node_voltage(result,"1")],2,1)
             m["method"], m["fft_samples"] = "solve_dc; stable RCSJ phase", 0
         else
             initial = zeros(ComplexF64,length(prepared.circuit.unknown_names),c.harmonics+1)
-            result = sc.solve_hb(prepared.problem; initial,atol=control,rtol=control,
+            result = CD.solve_hb(prepared.problem; initial,atol=control,rtol=control,
                 continuation=:none,threads=false,store_jacobian=:sparse)
             result.converged || error("CircuitDynamics returned unconverged HB")
             values = zeros(ComplexF64,length(_names(c)),c.harmonics+1)
             for j in 1:c.cells
-                values[j,:] = sc.model_state(result,"xjj$j.phase")
+                values[j,:] = CD.model_state(result,"xjj$j.phase")
                 a,b = c.family == :single_jj ? ("1","0") : (string(j+1),string(j+2))
-                values[c.cells+j,:] = sc.node_voltage(result,a,b)
+                values[c.cells+j,:] = CD.node_voltage(result,a,b)
             end
             if c.family == :jj_ladder
-                values[end-1,:] = sc.node_voltage(result,"1")
-                values[end,:] = sc.node_voltage(result,string(c.cells+2))
+                values[end-1,:] = CD.node_voltage(result,"1")
+                values[end,:] = CD.node_voltage(result,string(c.cells+2))
                 dcphase = maximum(abs,values[1:c.cells,1])
                 dcvolt = maximum(abs,values[c.cells+1:end,1])
                 dcphase <= 1e-9 && dcvolt <= 1e-12 ||
                     error("unbiased ladder violates the zero-mean symmetry required by JC dc=false")
-                m["sc_omitted_dc_phase_max_rad"], m["sc_omitted_dc_voltage_max_v"] = dcphase,dcvolt
+                m["cd_omitted_dc_phase_max_rad"], m["cd_omitted_dc_voltage_max_v"] = dcphase,dcvolt
                 m["internally_retained_modes"] = collect(0:c.harmonics)
                 values = values[:,2:end]
             end

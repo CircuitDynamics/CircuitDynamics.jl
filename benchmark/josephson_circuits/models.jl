@@ -137,10 +137,10 @@ end
 
 """Load exactly one package in a worker; selecting another requires a fresh process."""
 function load_backend!(backend::Symbol)
-    backend in (:scikitrf, :josephson) || throw(ArgumentError("unknown backend $backend"))
+    backend in (:circuitdynamics, :josephson) || throw(ArgumentError("unknown backend $backend"))
     _BACKEND[] in (:none,backend) || throw(ArgumentError("backend isolation requires a fresh worker"))
     if _BACKEND[] == :none
-        package = backend == :scikitrf ? :CircuitDynamics : :JosephsonCircuits
+        package = backend == :circuitdynamics ? :CircuitDynamics : :JosephsonCircuits
         Base.eval(@__MODULE__, Expr(:import, Expr(:., package)))
         _BACKEND_MODULE[] = getfield(@__MODULE__, package)
         _BACKEND[] = backend
@@ -154,7 +154,7 @@ function load_backend!(backend::Symbol)
 end
 
 function _require_backend(backend)
-    backend in (:scikitrf, :josephson) || throw(ArgumentError("unknown backend $backend"))
+    backend in (:circuitdynamics, :josephson) || throw(ArgumentError("unknown backend $backend"))
     _BACKEND[] == backend || throw(ArgumentError("call load_backend!($backend) first"))
     return _BACKEND_MODULE[]
 end
@@ -162,19 +162,19 @@ end
 function prepare_backend(backend::Symbol, case::CaseSpec)
     _require_backend(backend)
     # Imports at runtime create new methods; invokelatest crosses that world boundary.
-    return Base.invokelatest(backend == :scikitrf ? _prepare_scikitrf : _prepare_josephson, case)
+    return Base.invokelatest(backend == :circuitdynamics ? _prepare_circuitdynamics : _prepare_josephson, case)
 end
 
 function solve_backend(backend::Symbol, prepared; tolerance=1e-10)
     _require_backend(backend)
     tol = _positive(tolerance, "solver tolerance")
     tol <= 1e-3 || throw(ArgumentError("solver tolerance exceeds correctness-fixture limit"))
-    return Base.invokelatest(backend == :scikitrf ? _solve_scikitrf : _solve_josephson,
+    return Base.invokelatest(backend == :circuitdynamics ? _solve_circuitdynamics : _solve_josephson,
                             prepared, tol)
 end
 
 include("cases.jl")
-include("scikitrf.jl")
+include("circuitdynamics.jl")
 include("josephson.jl")
 
 end

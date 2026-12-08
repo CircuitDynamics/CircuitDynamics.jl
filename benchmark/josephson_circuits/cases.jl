@@ -84,7 +84,7 @@ function case_metadata(c::CaseSpec)::Dict{String,Any}
         "dc_retained"=>c.analysis != :ac && c.family != :jj_ladder,
         "odd_retained"=>c.analysis == :hb, "even_retained"=>c.analysis == :hb,
         "node_flux_dc_gauge"=>c.family == :jj_ladder ?
-            "JC dc=false; compare branch phase, SC DC checked zero before projection" : "ground reference",
+            "JC dc=false; compare branch phase, CD DC checked zero before projection" : "ground reference",
         "physical_dc_convention"=>"real by conjugate symmetry; JC imaginary DC RFFT storage is not a physical coefficient",
         "symmetry"=>c.family == :jj_ladder ?
             "unbiased cosine drive, zero-well branch: anti-periodic phase/voltage; zero DC/even by symmetry" :

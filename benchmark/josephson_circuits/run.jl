@@ -9,6 +9,7 @@ include("worker.jl")
 
 const ROOT = normpath(joinpath(@__DIR__, "..", ".."))
 const JC_ENV = joinpath(@__DIR__, "josephson_env")
+# Everything that can change what `using CircuitDynamics` loads or computes.
 const SOLVER_PATHS = ["src", "ext", "models", "helpers", "Project.toml"]
 
 Base.@kwdef struct Options
@@ -73,12 +74,19 @@ function assert_source_revision(revision)
     occursin(r"^[0-9a-fA-F]{7,40}$", revision) ||
         throw(ArgumentError("expected revision must be a hexadecimal commit ID"))
     resolved = git_output("rev-parse", "--verify", "$revision^{commit}")
+    for path in SOLVER_PATHS
+        success(`git -C $ROOT cat-file -e $resolved:$path`) ||
+            error("solver path $path is missing from revision $resolved; update SOLVER_PATHS")
+    end
     success(`git -C $ROOT diff --quiet $resolved -- $SOLVER_PATHS`) ||
         error("solver/model sources differ from expected revision $resolved")
     isempty(git_output("ls-files", "--others", "--exclude-standard", "--", SOLVER_PATHS...)) ||
         error("untracked solver/model files prevent a reproducible comparison")
     return resolved
 end
+
+solver_tree_ids(revision) =
+    Dict(path => git_output("rev-parse", "$revision:$path") for path in SOLVER_PATHS)
 
 function harness_hashes()
     files = filter(path -> endswith(path, ".jl"), readdir(@__DIR__; join=true))
@@ -127,7 +135,7 @@ function launch_worker(config, request, directory, tag)
         throw(ArgumentError("worker artifacts already exist for $tag"))
     request["output"] = result_path
     write_toml(request_path, request)
-    project = request["backend"] == "scikitrf" ? ROOT : JC_ENV
+    project = request["backend"] == "circuitdynamics" ? ROOT : JC_ENV
     command = `$(config.julia) --startup-file=no --threads=$(config.threads) --project=$project $(@__FILE__) --worker $request_path`
     command = addenv(command, "JULIA_NUM_THREADS" => string(config.threads),
         "OPENBLAS_NUM_THREADS" => string(config.threads), "OMP_NUM_THREADS" => string(config.threads),
@@ -203,7 +211,7 @@ function references(config, case, directory)
         solutions = Dict(key => read_solution(value["solution"]) for (key, value) in records)
         checks = [reference_confidence(solutions["$(backend)_coarse"],
             solutions["$(backend)_fine"],
-            solutions["$(backend == :scikitrf ? :josephson : :scikitrf)_fine"],
+            solutions["$(backend == :circuitdynamics ? :josephson : :circuitdynamics)_fine"],
             analysis; reltol=config.output_reltol) for backend in BACKENDS]
         confidence["passed"] = all(check -> check["passed"], checks)
         confidence["checks"] = checks
@@ -238,7 +246,8 @@ function benchmark_case(config, case, directory)
             candidate["normalized_error"] = solution_error(read_solution(result["solution"]),
                 reference, metadata["analysis"]; reltol=config.output_reltol)
             candidate["passed"] = confidence["passed"] && candidate["normalized_error"] <= 1
-            for key in ("warm_seconds", "warm_bytes", "preparation_seconds", "solve_seconds")
+            for key in ("warm_seconds", "warm_min_seconds", "warm_max_seconds", "warm_bytes",
+                        "warm_gc_seconds", "preparation_seconds", "solve_seconds")
                 haskey(result, key) && (candidate[key] = result[key])
             end
         end
@@ -297,6 +306,7 @@ function main(args=ARGS)
     manifest = Dict{String,Any}(
         "protocol_version" => PROTOCOL_VERSION, "mode" => config.mode,
         "source_revision" => source, "checkout_revision" => git_output("rev-parse", "HEAD"),
+        "solver_paths" => SOLVER_PATHS, "solver_tree_ids" => solver_tree_ids(source),
         "harness_sha256" => hashes, "julia" => config.julia, "threads" => config.threads,
         "repetitions" => config.repetitions, "timeout_seconds" => config.timeout,
         "output_reltol" => config.output_reltol, "solver_tolerances" => config.tolerances,
@@ -311,9 +321,9 @@ function main(args=ARGS)
     jc_manifest = joinpath(JC_ENV, "Manifest.toml")
     isfile(jc_manifest) || error("Josephson environment is missing; run benchmark/josephson_circuits/setup.jl")
     manifest["josephson_manifest_sha256"] = bytes2hex(sha256(read(jc_manifest)))
-    scikit_manifest = joinpath(ROOT, "Manifest.toml")
-    isfile(scikit_manifest) &&
-        (manifest["scikitrf_manifest_sha256"] = bytes2hex(sha256(read(scikit_manifest))))
+    cd_manifest = joinpath(ROOT, "Manifest.toml")
+    isfile(cd_manifest) &&
+        (manifest["circuitdynamics_manifest_sha256"] = bytes2hex(sha256(read(cd_manifest))))
     rows, candidates = Dict{String,Any}[], Dict{String,Any}[]
     for case in cases
         assert_source_revision(source)
@@ -328,7 +338,8 @@ function main(args=ARGS)
     harness_hashes() == hashes || error("benchmark code changed during the run")
     write_csv(joinpath(output, "candidates.csv"), candidates;
         columns=["case", "backend", "status", "passed", "tolerance", "normalized_error",
-            "warm_seconds", "warm_bytes", "preparation_seconds", "solve_seconds", "cold_wall_seconds",
+            "warm_seconds", "warm_min_seconds", "warm_max_seconds", "warm_bytes", "warm_gc_seconds",
+            "preparation_seconds", "solve_seconds", "cold_wall_seconds",
             "result", "stderr", "error", "rejection_reason"])
     write_reports(output, rows, manifest)
     println("Report: ", joinpath(output, "report.html"))
