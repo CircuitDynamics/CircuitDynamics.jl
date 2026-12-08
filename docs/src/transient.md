@@ -81,7 +81,21 @@ unknown satisfies `|err_i| ≤ trtol·(reltol·max|x_i| + atol_i)`, where
 `max|x_i|` is the largest magnitude the unknown has reached and `atol_i` is
 `vntol` (volts and dimensionless unknowns), `abstol` (amperes) or `chgtol`
 (coulombs). This is per-step control with SPICE semantics: the global error is
-not proportional to `reltol`. Rejected steps shrink by at most 8×; accepted
+not proportional to `reltol`. Unknowns without storage (source and branch
+currents, resistive and source-driven nodes) have no truncation error at the
+step points, but the step's polynomial also stands for them in between, for
+the dense output and for the charge integrated from them. With the
+second-order one-step methods the adaptive engine therefore also checks the
+dense output at each step midpoint: its residual, mapped through the Newton
+matrix, and the divided-difference estimate of the same interpolation error
+must be within `reltol·max|x_i| + atol_i` on those unknowns. This
+shortens steps across conduction pulses, junction turn-on/off and rail limits
+(a rectifier's reservoir charge, a clipper's clamp current), where every
+charge's divided differences can stay within tolerance; smooth stretches skip
+the midpoint evaluation. It applies with consistent rates (not with event
+devices, ideal lines or storage on source-determined nodes) and not to
+`method=:gear`; `projection=:none` turns it off. Rejected steps shrink by at
+most 8×; accepted
 steps follow a PI controller and grow by at most 2×. Newton starts from a
 polynomial predictor with at most `maxiter` (default 10) corrector iterations
 per step; reaching `minstep` raises [`NonlinearConvergenceError`](@ref).
@@ -123,7 +137,8 @@ Outputs at `times` come from the method's interpolating polynomial unless a
 step lands on them. Dense outputs of fast or algebraic unknowns (nodes without
 storage, or behind time constants far below the step) are projected onto
 their quasi-static values when the interpolant misses them by more than the
-step's local-error tolerance; `projection=:none` keeps the plain interpolant.
+step's local-error tolerance; `projection=:none` keeps the plain interpolant
+and the step control without the midpoint check.
 `force_output_steps=true` lands a step on every output time, and
 `save_steps=true` also returns every accepted step (`step_times`).
 
