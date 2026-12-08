@@ -131,7 +131,9 @@ function _transient_branches(circuit)
     lookup = _node_lookup(circuit.nodes)
     rows = Dict{String,Int}(name => length(circuit.nodes) + k for (k, name) in enumerate(circuit.branches))
     inductance = Dict{String,Float64}(e.name => e.value for e in circuit.netlist.elements if e.kind == :L)
-    source = 0
+    # A `Ref` counter: a reassigned variable captured by the closure below
+    # would be boxed and leave the branch records' type uninferred.
+    source = Ref(0)
     index(node) = node == "0" ? 0 : lookup[node]
     return map(circuit.netlist.elements) do element
         kind = element.kind
@@ -139,7 +141,7 @@ function _transient_branches(circuit)
         positive = index(element.positive)
         negative = index(element.negative)
         row = kind in (:L, :V, :E, :H, :T) ? rows[element.name] : 0
-        kind in (:V, :I) && (source += 1)
+        kind in (:V, :I) && (source[] += 1)
         # Controlled sources: control nodes (E/G) or control branch row (F/H);
         # K: `row`/`crow` are the coupled inductor rows and `mutual` is M.
         # T: port-2 nodes and port-2 current row.
@@ -149,7 +151,7 @@ function _transient_branches(circuit)
             kind == :T ? rows[_tline_port2(element.name)] : 0
         kind == :K && (row = rows[element.coupled[1]])
         mutual = kind == :K ? element.value * sqrt(inductance[element.coupled[1]] * inductance[element.coupled[2]]) : 0.0
-        (; element, incidence=a, row, source=kind in (:V, :I) ? source : 0, positive, negative,
+        (; element, incidence=a, row, source=kind in (:V, :I) ? source[] : 0, positive, negative,
             cpositive, cnegative, crow, mutual)
     end
 end

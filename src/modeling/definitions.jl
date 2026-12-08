@@ -84,7 +84,7 @@ struct ModelDefinition
         required <= length(terms) || throw(ArgumentError("required terminals exceed declared terminals"))
         allunique([p.name for p in params]) && !(isempty(pairs) && isempty(terms)) &&
             allunique([p.name for p in pairs]) || throw(ArgumentError("duplicate parameter/port names or empty ports"))
-        caps = Symbol.(capabilities)
+        caps = Symbol[Symbol(c) for c in capabilities]
         !isempty(caps) && allunique(caps) && all(x -> x in (:td, :ac, :linear_hb, :dc, :hb), caps) ||
             throw(ArgumentError("unsupported model capabilities"))
         !isempty(strip(description)) && !isempty(strip(validity)) ||

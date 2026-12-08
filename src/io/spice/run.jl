@@ -116,7 +116,8 @@ const _SPICE_IGNORED_OPTIONS = Set(["plotwinsize", "numdgt", "nomarch", "measdgt
 """`.options` → solver keywords (`dc`, `tran`) plus TD `method`/`maxstep`."""
 function _spice_options_cards(deck, scope)
     dc, tran = Dict{Symbol,Any}(), Dict{Symbol,Any}()
-    method, maxstep = nothing, nothing
+    # Set inside the closure below: `Ref`s, not reassigned (boxed) variables.
+    method, maxstep = Ref{Union{Nothing,Symbol}}(nothing), Ref{Union{Nothing,Float64}}(nothing)
     for card in deck.cards
         _spice_directive(card.tokens) in (".options", ".option", ".opt", ".opts") || continue
         _spice_located(card) do
@@ -135,7 +136,7 @@ function _spice_options_cards(deck, scope)
                 if key == "method"
                     m = get(_SPICE_METHODS, lowercase(text), nothing)
                     m === nothing && throw(ArgumentError("unsupported integration method '$text'"))
-                    method = m
+                    method[] = m
                     # SPICE gear defaults to maxord = 2 (ngspice).
                     m === :gear && (tran[:maxorder] = get(tran, :maxorder, 2))
                 elseif key in _SPICE_IGNORED_OPTIONS
@@ -158,7 +159,7 @@ function _spice_options_cards(deck, scope)
                     elseif key == "maxord"   # variable-order gear
                         tran[:maxorder] = round(Int, value)
                     elseif key == "maxstep"
-                        maxstep = value
+                        maxstep[] = value
                     else
                         throw(ArgumentError("unsupported .options parameter '$key'"))
                     end
@@ -166,7 +167,7 @@ function _spice_options_cards(deck, scope)
             end
         end
     end
-    return (; dc, tran, method, maxstep)
+    return (; dc, tran, method=method[], maxstep=maxstep[])
 end
 
 # --- sweeps -------------------------------------------------------------------
@@ -302,7 +303,9 @@ function _spice_terminal_currents!(names, vectors::AbstractDict{String,Vector{T}
         d = get(lookup, b.instance.name, nothing)
         d === nothing && continue
         name = d.name
-        terminals = b.instance.implementation.terminals
+        # Concrete (the implementation is stored type-erased): the code below
+        # then compiles once instead of dispatching per call at run time.
+        terminals = collect(String, b.instance.implementation.terminals)::Vector{String}
         values = if all(t -> haskey(currents, "$(b.instance.name).$t"), terminals)
             [currents["$(b.instance.name).$t"] for t in terminals]
         elseif vectors isa _LazyVectors
@@ -688,9 +691,13 @@ end
 # one, with `all`, with `.meas` (which may read any vector) or for a vector
 # that cannot be resolved.
 function _spice_td_save(setup)
-    saved = setup.overrides.saved
+    saved = setup.overrides.saved::Vector{String}
     (isempty(saved) || "all" in saved || !isempty(_spice_measures(setup.deck))) && return nothing
-    c = setup.compiled
+    return _spice_td_selectors(saved, setup.compiled, setup)
+end
+
+# Behind a function barrier: specialized on the compiled circuit's type.
+function _spice_td_selectors(saved::Vector{String}, c, setup)
     nodes = Set(lowercase.(c.nodes))
     elements = Set(lowercase(e.name) for e in c.netlist.elements)
     devices = Dict(lowercase(d.name) => d.instance for d in setup.circuit.devices)
@@ -808,8 +815,8 @@ function _spice_save(deck)
     saved = String[]
     for card in deck.cards
         _spice_directive(card.tokens) in (".save", ".probe", ".print", ".plot") || continue
-        text = join(card.tokens[2:end], " ")
-        text = replace(text, r"(?i)^\s*(tran|ac|dc|op)\b" => "")
+        # One binding (not reassigned): the closure below captures it unboxed.
+        text = replace(join(card.tokens[2:end], " "), r"(?i)^\s*(tran|ac|dc|op)\b" => "")
         _spice_located(card) do
             for m in eachmatch(r"(?i)\b([vi])\s*\(\s*([^()]*?)\s*\)|(\S+)", text)
                 if m.captures[1] !== nothing
@@ -963,7 +970,7 @@ function run_netlist(source::Union{AbstractString,SpiceDeck}; parameters=Dict(),
             push!(measurements[m.name], value)
             push!(errors[m.name], message)
         end
-        append!(results, [_spice_apply_save(r, saved) for r in step_results])
+        append!(results, AnalysisResult[_spice_apply_save(r, saved) for r in step_results])
     end
     return NetlistRun(deck.title, deck, first_circuit, first_compiled, steps, results, measurements, errors)
 end

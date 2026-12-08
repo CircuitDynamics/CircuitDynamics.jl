@@ -15,7 +15,7 @@ function _nl_capability(c,analysis)
 end
 function _nl_static_sources(c,overrides,field)
     elements = filter(e->e.kind in (:I,:V),c.netlist.elements)
-    values = _transient_overrides(overrides,getfield.(elements,:name),"source")
+    values = _transient_overrides(overrides,[e.name for e in elements],"source")
     result = Dict{String,Float64}()
     for e in elements
         value = get(values,e.name,getfield(e,field))

@@ -173,18 +173,41 @@ function _nl_assembly(K, E, n, index_check, devices=_TerminalBlock[])
         push!(tmembers[key], id)
     end
     pattern = sparse(PI, PJ, zeros(length(PI)), n, n)
-    tgroups = map(torder) do M
+    # The groups are stored type-erased: collecting them into `Any` and querying
+    # each behind its own method compiles no generic collection code per
+    # combination of device types.
+    tgroups = Any[]
+    limiting, scalar = false, Float64
+    for M in torder
         ids = tmembers[M]
-        models = M[devices[id].instance.implementation for id in ids]
-        _nl_terminal_group(models, Val(length(devices[first(ids)].cols)), ids, devices, pattern)
-    end
-    limiting = any(g -> any(m -> m.limiter !== nothing, g.models), tgroups)
-    scalar = Float64
-    for g in tgroups, m in g.models
-        scalar = _terminal_scalar_type(m, scalar)
+        g = _nl_terminal_group(_nl_group_models(M, ids, devices), Val(length(devices[first(ids)].cols)), ids,
+            devices, pattern)
+        push!(tgroups, g)
+        limiting |= _nl_group_limiting(g)
+        scalar = _nl_group_scalar(g, scalar)
     end
     return _NonlinearAssembly(pattern, _nl_scatter(pattern, E), _nl_scatter(pattern, K),
-        Any[tgroups...], limiting, index_check, scalar)
+        tgroups, limiting, index_check, scalar)
+end
+
+function _nl_group_models(::Type{M}, ids, devices) where {M}
+    models = Vector{M}(undef, length(ids))
+    for (k, id) in enumerate(ids)
+        models[k] = devices[id].instance.implementation
+    end
+    return models
+end
+function _nl_group_limiting(g)
+    for m in g.models
+        m.limiter === nothing || return true
+    end
+    return false
+end
+function _nl_group_scalar(g, scalar)
+    for m in g.models
+        scalar = _terminal_scalar_type(m, scalar)
+    end
+    return scalar
 end
 
 # Whether a device's charges are evaluated per iteration (stored and not folded).
@@ -299,6 +322,21 @@ function _nl_instances_of(instances::Vector{ModelInstance}, ::Type{T}) where {T}
     return selected
 end
 
+# Primitive R/L/C/V/I stamps placed in the assembled unknown ordering (behind a
+# function barrier: `primitive` is not inferred where it is built).
+function _nl_stamp_primitive!(K, E, sources, primitive, nn, nb, n)
+    np = length(primitive.nodes)
+    ix = vcat(1:np, nn .+ (1:nb))
+    for (A, T) in ((primitive.K, K), (primitive.E, E)), j in axes(A, 2), k in nzrange(A, j)
+        _nl_push!(T, ix[rowvals(A)[k]], ix[j], nonzeros(A)[k])
+    end
+    for (key,stamp) in primitive.sources
+        sources[key] = zeros(n)
+        sources[key][ix] .= stamp
+    end
+    return nothing
+end
+
 # `native_multiports=true` (linear model assemblies, `compile_models`) lowers
 # RealMultiport instances directly in their own power-wave coordinates (port
 # currents `i:<instance>.<port>`, states `<instance>.<state>`); otherwise they
@@ -319,7 +357,7 @@ function _compile_nonlinear(assembly::ModelAssembly, native_multiports::Bool)
             _meta_model_instance.(_nl_instances_of(instances, MetaComponent));
             components=assembly.registry.components)).elements)
     end
-    allunique(getfield.(elements,:name)) || throw(ArgumentError("duplicate assembled element names"))
+    allunique([e.name for e in elements]) || throw(ArgumentError("duplicate assembled element names"))
     models = _nl_instances_of(instances, BranchConstitutive)
     terminal = _nl_instances_of(instances, TerminalDevice)
     rf = _nl_instances_of(instances, RealMultiport)
@@ -344,23 +382,13 @@ function _compile_nonlinear(assembly::ModelAssembly, native_multiports::Bool)
     end
     nn,nb = length(nodes),length(branches)
     branch_index = Dict{String,Int}(b => k for (k, b) in enumerate(branches))
-    n = nn+nb+sum(length(m.implementation.coordinates)-1 for m in models;init=0)+
-        sum(length(m.implementation.states) for m in terminal;init=0)+
-        sum(length(m.ports)+size(m.implementation.A, 1) for m in rf;init=0)
+    n = nn+nb+sum((length(m.implementation.coordinates)-1)::Int for m in models;init=0)+
+        sum(length(m.implementation.states)::Int for m in terminal;init=0)+
+        sum((length(m.ports)+size(m.implementation.A, 1))::Int for m in rf;init=0)
     n>0 || throw(ArgumentError("empty nonlinear assembly"))
     K, E = _NLTriplets(), _NLTriplets()
     sources = Dict{String,Vector{Float64}}()
-    if primitive !== nothing
-        np = length(primitive.nodes)
-        ix = vcat(1:np, nn .+ (1:nb))
-        for (A, T) in ((primitive.K, K), (primitive.E, E)), j in axes(A, 2), k in nzrange(A, j)
-            _nl_push!(T, ix[rowvals(A)[k]], ix[j], nonzeros(A)[k])
-        end
-        for (key,stamp) in primitive.sources
-            sources[key] = zeros(n)
-            sources[key][ix] .= stamp
-        end
-    end
+    primitive === nothing || _nl_stamp_primitive!(K, E, sources, primitive, nn, nb, n)
     names = vcat(["v:$node" for node in nodes],["i:$b" for b in branches])
     quantities = vcat(fill(:voltage,nn),fill(:current,nb))
     units = vcat(fill(:volt,nn),fill(:ampere,nb))
@@ -451,14 +479,17 @@ function _compile_nonlinear(assembly::ModelAssembly, native_multiports::Bool)
     ucol = 0
     sensed = nothing
     sizehint!(devices, length(terminal))
+    # The per-device lowering dispatches on the device type; the accumulators
+    # travel as one argument (a run-time dispatch per device is cheaper with
+    # few arguments).
+    acc = (; names, quantities, units, rownames, rowquantities, rowunits, qnames, qunits,
+        K, E, S, DQ, U, storage_names, storage_units)
     for instance in terminal
         if any(_is_branch_sense, instance.terminals) && sensed === nothing
             sensed = Dict{String,Int}(name => k for (k, name) in enumerate(names))
         end
-        ucol = _nl_lower_terminal!(devices, instance, instance.implementation, next, index, sensed,
-            names, quantities, units, rownames, rowquantities, rowunits, qnames, qunits,
-            K, E, S, DQ, U, ucol, storage_names, storage_units)
-        next += length(instance.implementation.states)
+        ucol, next = _nl_lower_terminal!(devices, instance, instance.implementation, next, index, sensed, acc,
+            ucol)::Tuple{Int,Int}
     end
     Ks, Es = _nl_sparse(K, n, n), _nl_sparse(E, n, n)
     all(isfinite,nonzeros(Ks)) && all(isfinite,nonzeros(Es)) ||
@@ -551,9 +582,9 @@ function _nl_lower_multiports!(rf, index, n, next, K, E, S, names, quantities, u
 end
 # One N-terminal device instance lowered into the assembled MNA (function
 # barrier: specialized on the concrete device type).
-function _nl_lower_terminal!(devices, instance, m::TerminalDevice, next, index, sensed,
-        names, quantities, units, rownames, rowquantities, rowunits, qnames, qunits,
-        K, E, S, DQ, U, ucol, storage_names, storage_units)
+function _nl_lower_terminal!(devices, instance, m::TerminalDevice, next::Int, index, sensed, acc, ucol::Int)
+    (; names, quantities, units, rownames, rowquantities, rowunits, qnames, qunits,
+        K, E, S, DQ, U, storage_names, storage_units) = acc
     NT, NS = length(m.terminals), length(m.states)
     L = NT+NS
     cols = Vector{Int}(undef, L)
@@ -620,7 +651,7 @@ function _nl_lower_terminal!(devices, instance, m::TerminalDevice, next, index, 
             end
         end
     end
-    return ucol
+    return ucol, next+NS
 end
 
 # Folded (constant) charges/currents of a linear device, stamped into E/K like
@@ -794,6 +825,12 @@ function _nl_colnorm_max(B::SparseMatrixCSC)
     return m
 end
 
+# Block decompositions are named tuples of several types (dense SVD, QR,
+# trivial blocks); these small methods specialize on each instead of
+# dispatching every field access at run time.
+_nl_dec_smax(d, smax) = isempty(d.S) ? smax : max(smax, maximum(d.S))
+_nl_dec_rank(d, tol) = d.qr ? length(d.S) : count(>(tol), d.S)
+
 function _nl_decompose_blocks(blocks; left::Bool, tolerance, dense_limit::Int)
     small = [!_nl_large_block(size(B)..., dense_limit) for B in blocks]
     dec = Vector{Any}(undef, length(blocks))
@@ -801,7 +838,7 @@ function _nl_decompose_blocks(blocks; left::Bool, tolerance, dense_limit::Int)
     for (k, B) in enumerate(blocks)
         small[k] || continue
         dec[k] = _nl_block_decomposition(B; left, dense_limit)
-        isempty(dec[k].S) || (smax = max(smax, maximum(dec[k].S)))
+        smax = _nl_dec_smax(dec[k], smax)
     end
     if !all(small)
         estimate = max(smax, maximum(_nl_colnorm_max(B) for (B, s) in zip(blocks, small) if !s))
@@ -837,7 +874,7 @@ function _nl_spaces(storage::SparseMatrixCSC{Float64,Int}, dq::SparseMatrixCSC{F
     DI, DJ, DV = Int[], Int[], Float64[]
     r = 0
     for (d, cols) in zip(sdec, scols)
-        rank_c = d.qr ? length(d.S) : count(>(stol), d.S)
+        rank_c = _nl_dec_rank(d, stol)::Int
         for (a, k, v) in _nl_basis_entries(d.V, 1:rank_c)
             iszero(v) || (push!(DI, cols[a]); push!(DJ, r+k); push!(DV, v))
         end
@@ -874,8 +911,8 @@ function _nl_spaces(storage::SparseMatrixCSC{Float64,Int}, dq::SparseMatrixCSC{F
     AI, AJ, AV = Int[], Int[], Float64[]
     rankq, nalg = 0, 0
     for (c, (d, rows)) in enumerate(zip(qdec, qrows))
-        rank_c = d.qr ? length(d.S) : count(>(qtol), d.S)
-        ncol = size(d.U, 2)
+        rank_c = _nl_dec_rank(d, qtol)::Int
+        ncol = size(d.U, 2)::Int
         scale = rowscale
         if row_groups !== nothing && !d.qr && ncol > rank_c && length(rows) > 1
             alt = _nl_group_left_basis(dq, rows, qcols[c], rowscale, row_groups, rank_c)

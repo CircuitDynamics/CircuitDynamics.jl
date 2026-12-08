@@ -53,20 +53,27 @@ function OutputSelection(save=:all)
             continue
         end
         item isa AbstractString || throw(ArgumentError("save: selector $item is neither a string nor a symbol"))
-        m = match(r"^\s*([A-Za-z]+)\s*\(\s*([^()]*?)\s*\)\s*$", item)
-        m === nothing && throw(ArgumentError("save: cannot parse selector \"$item\" (expected V(n), V(a,b) or I(name))"))
-        kind, args = lowercase(m[1]), [strip(a) for a in split(m[2], ',')]
-        any(isempty, args) && throw(ArgumentError("save: empty name in \"$item\""))
-        if kind == "v"
-            length(args) in (1, 2) || throw(ArgumentError("save: \"$item\" needs one or two nodes"))
-            push!(voltages, (_node_name(args[1]), length(args) == 2 ? _node_name(args[2]) : "0"))
-        elseif startswith(kind, "i") && length(args) == 1
-            push!(currents, (kind, lowercase(args[1])))
-        else
-            throw(ArgumentError("save: cannot parse selector \"$item\" (expected V(n), V(a,b) or I(name))"))
-        end
+        _output_selector!(voltages, currents, String(item)::String)
     end
     return OutputSelection(all, unique!(voltages), unique!(currents), classes)
+end
+
+# One `V(...)`/`I(...)` selector (a concrete `String`: the selectors are often a
+# `Vector{Any}`, and this parsing then compiles once).
+function _output_selector!(voltages, currents, item::String)
+    m = match(r"^\s*([A-Za-z]+)\s*\(\s*([^()]*?)\s*\)\s*$", item)
+    m === nothing && throw(ArgumentError("save: cannot parse selector \"$item\" (expected V(n), V(a,b) or I(name))"))
+    kind, args = lowercase(m[1]), [strip(a) for a in split(m[2], ',')]
+    any(isempty, args) && throw(ArgumentError("save: empty name in \"$item\""))
+    if kind == "v"
+        length(args) in (1, 2) || throw(ArgumentError("save: \"$item\" needs one or two nodes"))
+        push!(voltages, (_node_name(args[1]), length(args) == 2 ? _node_name(args[2]) : "0"))
+    elseif startswith(kind, "i") && length(args) == 1
+        push!(currents, (kind, lowercase(args[1])))
+    else
+        throw(ArgumentError("save: cannot parse selector \"$item\" (expected V(n), V(a,b) or I(name))"))
+    end
+    return nothing
 end
 
 _selects_all(s::OutputSelection) = s.all
