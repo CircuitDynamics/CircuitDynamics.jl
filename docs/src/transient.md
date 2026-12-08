@@ -138,9 +138,53 @@ solve. `save` ([`OutputSelection`](@ref)) limits the recorded currents and
 the projection to the selected quantities; `optimize` also shrinks the
 circuit (see [Output selection](reduction.md#Output-selection)).
 
-Energy bookkeeping (`stored_energy`, `energy_balance`: source work minus
-dissipation minus the change of stored energy) is available for circuits
-without N-terminal devices; otherwise these fields are `NaN`.
+## Energy bookkeeping
+
+Every result carries `stored_energy` and `energy_balance`, and
+[`energy_terms`](@ref) itemizes them. The accounting identity is
+
+```math
+E_\text{supplied}(t) = \Delta E_\text{stored}(t) + E_\text{dissipated}(t)
+  + W_\text{nc}(t) + E_\text{absorbed}(t),
+```
+
+- **supplied:** ``\int -v\,i\,dt`` of independent and controlled sources
+  (V, I, E, G, F, H) and of devices with an `:external` energy contract
+  (behavioral sources);
+- **stored:** a state function: ``Cv^2/2``, ``Li^2/2``, ``M i_1 i_2``,
+  constitutive branch models, conservative device charges
+  ([Energy of devices](devices.md#Energy-of-devices)), state-space blocks with a
+  storage function ``x^TPx/2``, and the energy in flight on ideal lines;
+- **dissipated:** ``\int`` of the static power of resistors, constitutive
+  losses, device static currents ``y\cdot f(y)`` and block dissipation;
+- **non-conservative work** ``W_\text{nc} = \int y\cdot dq`` of device charges
+  without a stored-energy function (Meyer gate charges), integrated along the
+  trajectory: energy put into (and possibly later returned from) charge
+  storage that is not a function of the state;
+- **absorbed:** port energy of state-space blocks without a storage function
+  (stored and dissipated together).
+
+`energy_balance = stored - stored[1] + dissipated + nonconservative +
+absorbed - supplied` is zero up to integration error. With `energy=true` the
+work terms are integrated over every accepted step (trapezoidal rule for
+powers, chord rule ``(y_a + y_b)\cdot(q_b - q_a)/2`` for non-conservative
+charges); otherwise (default in adaptive mode) over the reported samples, a
+cheap diagnostic whose accuracy follows the sample spacing (`save_steps=true`
+samples every step). [`energy_terms`](@ref) always integrates over the
+reported samples. Energies are computed only when read; `energy=true`
+evaluates the devices at every step and is off by default (legacy fixed-step
+runs track per step when the circuit has no N-terminal devices or lines).
+
+Ideal lines store the energy of the waves in flight: with incident waves
+``w_k = v_k + Z_0 i_k`` from the method-of-characteristics history,
+``E(t) = \sum_k \int_{t-T_D}^{t} w_k(s)^2\,ds / (4Z_0)``, so that
+``dE/dt = v_1 i_1 + v_2 i_2`` (the wave arriving at one port left the other one
+delay earlier); before the start the line holds its initial DC state.
+
+Source currents of capacitor–source loops (storage directly across an ideal
+voltage source) ring by one step under the trapezoidal rule (see
+`solve_transient`), which limits the accuracy of the balance for such
+circuits to first order in the step size.
 
 ## Events and event devices
 
@@ -234,8 +278,8 @@ with incident waves ``w_k = v_k + Z_0 i_k``.
 - **Transient (method of characteristics):** the delayed waves come from a
   history of accepted points. Steps never exceed the shortest delay, every
   restart schedules a delay breakpoint one delay later on every line, and the
-  history waves take part in the local error control. Stored energy is not
-  tracked (`NaN`).
+  history waves take part in the local error control. The energy in flight
+  is part of the stored energy ([Energy bookkeeping](#Energy-bookkeeping)).
 - **Nonlinear AC and HB:** use [`transmission_line_block`](@ref), which
   returns the equivalent frequency-domain block (Branin's characteristic
   model) for [`LinearBlock`](@ref)-based analyses. PRIMA reduction and noise
@@ -260,5 +304,6 @@ The tests are in `test/analysis/td_events.jl` and
   current-source cutsets) are rejected when the circuit is compiled.
 - The linear fixed-step engine and reduced TD models do not control the local
   error unless requested (`adaptive=true` for reduced TD).
-- Energy bookkeeping is not available with N-terminal devices, state-space
-  blocks or ideal lines.
+- Non-conservative device charges have no stored-energy function (their
+  storage work is reported separately), and state-space blocks without a
+  storage function report only their port energy.

@@ -51,9 +51,12 @@ device_values(d, [0.6, 0.0])             # (; q, f, dq, df) at the terminal volt
   reads ``d\,Q(x)/dt + I(x) = 0``.
 - The body must be generic in the number type: avoid `Float64(x)` conversions
   of state-dependent values.
-- `energy=:passive|:lossless|:unverified|:external` is metadata. Devices with
-  `:external` or `:unverified` energy need an explicit energy `reservoir`
-  name when instantiated.
+- `energy=:passive|:lossless|:unverified|:external` is the energy contract.
+  Devices with `:external` or `:unverified` energy need an explicit energy
+  `reservoir` name when instantiated; `:external` devices (behavioral
+  sources) count as sources in transient energy bookkeeping.
+- `stored_energy(expr)` optionally declares the stored energy ``W(y)`` in
+  joules in closed form (see [Energy of devices](#Energy-of-devices)).
 - Use `@device` at top level; it defines a global constructor.
 
 Which combinations of local coordinates the charges depend on (the storage
@@ -79,14 +82,52 @@ circuits.
 ### Without the macro
 
 `TerminalDevice(name, terminals, kernel; states, parameters, jacobian, limiter,
-limit_pairs, energy)` takes a kernel
+limit_pairs, energy, stored_energy)` takes a kernel
 `kernel(y::SVector{L}, parameters) -> (q::SVector{L}, f::SVector{L})` with
 `y = [terminal voltages…, states…]`. Rows are, per terminal, the current
 leaving that node into the device and, per state, its own equation. A
 hand-written `jacobian(y, p) -> (q, f, dq, df)` replaces automatic
 differentiation. `TerminalDevice(device::AbstractNonlinearDevice)` wraps a
 two-terminal law from the [harmonic-balance](harmonic-balance.md) branch
-interface.
+interface. `stored_energy(y, parameters) -> W` declares the stored energy.
+
+### Energy of devices
+
+Transient energy bookkeeping ([Energy bookkeeping](transient.md#Energy-bookkeeping))
+splits the power a device absorbs, ``y\cdot(f(y) + \dot q)`` over its local
+coordinates (equal to ``\sum v\,i`` over its terminals, since the internal
+rows vanish), into the static power ``y\cdot f(y)`` (dissipated, or supplied
+for `:external` devices) and the storage power ``y\cdot\dot q``.
+[`device_energy_class`](@ref) reports how the storage power is accounted:
+
+| Class | Charges | Stored energy |
+|---|---|---|
+| `:none` | no charges | `0` |
+| `:declared` | `stored_energy` given | ``W(y)`` (checked: ``\nabla W = (\partial q/\partial y)^T y`` at sample states) |
+| `:quadratic` | folded linear charges, symmetric ``C`` | ``y^T C y / 2`` |
+| `:conservative` | symmetric charge Jacobian at the sample states | ``W(y) = \int_0^y y'\cdot dq = y\cdot q(y) - \int_0^1 y\cdot q(sy)\,ds`` (adaptive Gauss–Kronrod) |
+| `:nonconservative` | asymmetric Jacobian (Meyer gate charges), time-dependent charges, event devices with storage | none: ``\int y\cdot dq`` along the trajectory is reported as non-conservative work |
+| `:storage` / `:port` | state-space blocks with / without a storage function | ``x^T P x/2`` / none (port energy reported as absorbed) |
+
+A symmetric charge Jacobian means the charges are the gradient of a
+co-energy, so ``y\cdot dq`` is exact and ``W`` is path independent. Junction
+depletion and diffusion charges, overlap capacitances and linear charges are
+conservative; the level-1 MOSFET's intrinsic Meyer-type gate charges and the
+Gummel–Poon BJT's base-charge-modulated diffusion charges are not.
+[`device_energy`](@ref)`(device, y)` evaluates ``W``. Internal-state rows should
+be written in power-conjugate form (``z\cdot`` row is the power into the
+device: currents and charges for `:voltage` states, voltages and fluxes for
+`:current` states, as in ``d\,Q(x)/dt + I(x) = 0`` above) for the
+static/storage split to be physical; the balance closes either way.
+
+```julia
+@device NLCap(a, b; C0=1e-9, C2=2e-10) energy=:lossless begin
+    v = V(a, b)
+    Q(a, b) <= C0*v + C2*v^3/3
+    stored_energy(C0*v^2/2 + C2*v^4/4)   # optional: the quadrature gives the same
+end
+device_energy_class(NLCap())              # :declared (:conservative without the line)
+```
 
 ### Newton limiting
 
@@ -276,8 +317,21 @@ The block's states are rescaled internally so that they behave like port
 voltages for error control. Terminal currents appear as
 `"<instance>.p<k>"` and `"<instance>.n<k>"`. Limitations: a non-diagonal `E`
 is diagonalized densely, so large sparse networks are better kept as netlists
-or reduced first; blocks carry no energy bookkeeping; reduced TD models
-([`compile_td`](@ref)) do not accept them.
+or reduced first; reduced TD models ([`compile_td`](@ref)) do not accept
+them.
+
+Energy: `storage` (keyword of [`LinearStateSpaceBlock`](@ref)) is a storage
+function ``S(x) = x^T P x/2``. By default (`storage=:auto`) it is computed for
+certified (`:passive`, `:lossless`) regular blocks of at most 64 states: `P = E`
+when `E` is symmetric and certifies the dissipation inequality (physical
+realizations such as the series RLC above, PRIMA congruence models), otherwise
+the available storage (stabilizing solution of the positive-real Riccati
+equation). Port behaviour does not determine the physical storage uniquely;
+pass `storage=P` (with ``P = E^T Q E``) to impose it. TD energy bookkeeping
+reports the block's stored energy ``S(x)`` and dissipated power
+``v^T(Cx + Dv) - x^T E^T Q (Ax + Bv)`` (``\ge 0`` for a certifying `P`);
+without a storage function only the energy absorbed at the ports is reported
+(`absorbed` in [`energy_terms`](@ref)).
 
 ## Device bypass
 
@@ -296,6 +350,7 @@ plain evaluator to those tolerances. See
   very tight transient tolerances.
 - A capacitor–source loop whose charge-form stepping matrix is singular raises
   `CircuitSolveError`.
-- Device charges need not be conservative, so `stored_energy` and
-  `energy_balance` are `NaN` for circuits with N-terminal devices.
+- Device charges need not be conservative; non-conservative charges have no
+  stored-energy function, and their storage work is reported separately
+  ([Energy of devices](#Energy-of-devices)).
 - [`compile_td`](@ref) (reduced TD) rejects N-terminal devices.
