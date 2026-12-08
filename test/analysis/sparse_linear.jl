@@ -2,6 +2,7 @@ using Test
 using LinearAlgebra
 using SparseArrays
 using CircuitDynamics
+isdefined(@__MODULE__, :timing_tests_enabled) || include(joinpath(@__DIR__, "..", "testhelpers.jl"))
 
 if !isdefined(@__MODULE__, :ScalingCircuits)
     include(joinpath(@__DIR__, "..", "..", "benchmark", "scaling_circuits.jl"))
@@ -274,8 +275,10 @@ end
     @test all(isfinite, td.state)
     @test node_voltage(td, "n10000")[1] ≈ 1
     # Generous wall-clock bounds include first-call compilation.
-    @test elapsed_ac < 20
-    @test elapsed_td < 20
+    if timing_tests_enabled()
+        @test elapsed_ac < 20
+        @test elapsed_td < 20
+    end
 end
 
 @testset "Scaling generators emit LTspice-compatible decks" begin

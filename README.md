@@ -253,6 +253,10 @@ finite-difference Jacobians, LTspice-generated fixtures and golden waveforms,
 scaling and allocation gates, the worked examples and the code blocks of this
 README and of several manual pages. Optional-extension tests use the separate
 environment in `test/optional/` (see [`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+Wall-clock assertions (speed ratios, scaling exponents, time limits) run only on
+Apple Silicon macOS outside CI, or wherever `CIRCUITDYNAMICS_TIMING_TESTS=1` is
+set (`timing_tests_enabled()` in `test/testhelpers.jl`); correctness and
+allocation checks always run.
 
 ## Repository layout
 

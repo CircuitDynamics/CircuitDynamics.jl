@@ -1,4 +1,5 @@
 using SparseArrays
+isdefined(@__MODULE__, :timing_tests_enabled) || include(joinpath(@__DIR__, "..", "testhelpers.jl"))
 
 const _NDC_REGISTRY = load_model_catalog()
 
@@ -330,10 +331,12 @@ end
         op = solve_dc(c)
         @test op.strategy == :newton
         _ndc_check_true_solution(c, op)
-        times = [(GC.gc(); @elapsed solve_dc(c)) for _ in 1:3]
-        println("DC_LADDER unknowns=$(length(c.unknown_names)) iterations=$(op.iterations) ms=",
-            round(1e3 * minimum(times), digits=1))
-        # Baseline (dense SVD-checked Newton) took 0.711 s; generous CI bound here.
-        @test minimum(times) < 0.711
+        if timing_tests_enabled()
+            times = [(GC.gc(); @elapsed solve_dc(c)) for _ in 1:3]
+            println("DC_LADDER unknowns=$(length(c.unknown_names)) iterations=$(op.iterations) ms=",
+                round(1e3 * minimum(times), digits=1))
+            # Baseline (dense SVD-checked Newton) took 0.711 s.
+            @test minimum(times) < 0.711
+        end
     end
 end

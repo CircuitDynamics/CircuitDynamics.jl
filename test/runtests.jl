@@ -3,6 +3,9 @@ using LinearAlgebra
 using Random
 using CircuitDynamics
 
+include("testhelpers.jl")
+@info "Wall-clock timing assertions $(timing_tests_enabled() ? "enabled" : "skipped (set CIRCUITDYNAMICS_TIMING_TESTS=1 to run them)")"
+
 @testset "CircuitDynamics.jl" begin
     include("models/network.jl")
     include("models/touchstone.jl")

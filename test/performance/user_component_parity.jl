@@ -3,13 +3,15 @@ using LinearAlgebra
 using SparseArrays
 using Random
 using CircuitDynamics
+isdefined(@__MODULE__, :timing_tests_enabled) || include(joinpath(@__DIR__, "..", "testhelpers.jl"))
 
 # User components compile to the same constant stamps as built-in ones and run
 # as fast: affine device folding, catalog fast lowering,
 # inlined @device kernels. Timing uses the median of ABBA blocks
 # ((t_b1+t_b2)/(t_a1+t_a2) for a, b, b, a back to back), which cancels order
 # bias and drift; a failing bound is re-measured once with twice the blocks.
-# 20 000-section timings run with CIRCUITDYNAMICS_PERF_TESTS=1.
+# Timing gates run where `timing_tests_enabled()`; 20 000-section timings
+# additionally need CIRCUITDYNAMICS_PERF_TESTS=1.
 
 @device UCPCap(p, n; C=1e-12) energy=:lossless begin
     Q(p, n) <= C*V(p, n)
@@ -181,7 +183,7 @@ end
             ev = NonlinearEvaluator(c)
             @test ucp_alloc(ev, zeros(length(c.unknown_names))) == 0
         end
-        if n == 2000 || UCP_PERF
+        if timing_tests_enabled() && (n == 2000 || UCP_PERF)
             k = n == 2000 ? 21 : 9
             # Large circuits: every sample starts from a collected heap.
             gc! = n > 2000 ? (() -> GC.gc()) : (() -> nothing)
@@ -237,11 +239,13 @@ end
         ap, ad = solve_ac(cp, f; operating_point=:auto), solve_ac(cd, f; operating_point=:auto)
         @test maximum(abs, node_voltage(ad, "n$(n+1)") .- node_voltage(ap, "n$(n+1)")) <=
             1e-12*maximum(abs, node_voltage(ap, "n$(n+1)"))
-        re = ucp_ratio(ucp_eval_timer(cp), ucp_eval_timer(cd), 1.10)
-        rt = ucp_ratio(() -> @elapsed(ucp_td(cp)), () -> @elapsed(ucp_td(cd)), 1.10)
-        println("USER_COMPONENT_PARITY lc n=$n evaluate=$(round(re, digits=3)) td=$(round(rt, digits=3))")
-        @test re <= 1.10
-        @test rt <= 1.10
+        if timing_tests_enabled()
+            re = ucp_ratio(ucp_eval_timer(cp), ucp_eval_timer(cd), 1.10)
+            rt = ucp_ratio(() -> @elapsed(ucp_td(cp)), () -> @elapsed(ucp_td(cd)), 1.10)
+            println("USER_COMPONENT_PARITY lc n=$n evaluate=$(round(re, digits=3)) td=$(round(rt, digits=3))")
+            @test re <= 1.10
+            @test rt <= 1.10
+        end
 
         prim = parse_netlist("V1 s 0 DC 0\nRS s p 10\nL1 p 0 1n\nL2 q 0 4n\nK1 L1 L2 0.9\nRL q 0 50")
         ctp = compile_nonlinear(ModelAssembly(UCP_REG, prim))
@@ -261,9 +265,11 @@ end
         @test maximum(maximum(abs, node_voltage(rb, nd) .- node_voltage(rp, nd)) for nd in nodes) <= 1e-12*peak
         ceq = compile_nonlinear(ucp_lc(:primitive, 2n))
         @test length(ceq.unknown_names) == length(cb.unknown_names)
-        rblock = ucp_ratio(() -> @elapsed(ucp_td(ceq)), () -> @elapsed(ucp_td(cb)), 1.10)
-        println("USER_COMPONENT_PARITY lc-block n=$n td_vs_equal_size=$(round(rblock, digits=3))")
-        rblock <= 1.10 ? (@test rblock <= 1.10) : (@test_broken rblock <= 1.10)
+        if timing_tests_enabled()
+            rblock = ucp_ratio(() -> @elapsed(ucp_td(ceq)), () -> @elapsed(ucp_td(cb)), 1.10)
+            println("USER_COMPONENT_PARITY lc-block n=$n td_vs_equal_size=$(round(rblock, digits=3))")
+            rblock <= 1.10 ? (@test rblock <= 1.10) : (@test_broken rblock <= 1.10)
+        end
     end
 
     @testset "Vector-fitted S-parameter block vs the RLC netlist" begin
@@ -295,11 +301,13 @@ end
         lad = IOBuffer(); println(lad, "V1 s 0 DC 0 AC 1\nR1 s n1 50\nRL n9 0 50")
         for k in 1:8; println(lad, "L$k n$k n$(k+1) 12.88n\nC$k n$(k+1) 0 1.967p"); end
         ceq = compile_nonlinear(ModelAssembly(UCP_REG, parse_netlist(String(take!(lad)))))
-        tdb = () -> @elapsed solve_transient(cb, times; waveforms=w, adaptive=false, maxstep=2e-11)
-        tde = () -> @elapsed solve_transient(ceq, times; waveforms=w, adaptive=false, maxstep=2e-11)
-        rvf = ucp_ratio(tde, tdb, 1.10)
-        println("USER_COMPONENT_PARITY vf-block unknowns=$(length(cb.unknown_names)) equal-size=$(length(ceq.unknown_names)) td=$(round(rvf, digits=3))")
-        rvf <= 1.10 ? (@test rvf <= 1.10) : (@test_broken rvf <= 1.10)
+        if timing_tests_enabled()
+            tdb = () -> @elapsed solve_transient(cb, times; waveforms=w, adaptive=false, maxstep=2e-11)
+            tde = () -> @elapsed solve_transient(ceq, times; waveforms=w, adaptive=false, maxstep=2e-11)
+            rvf = ucp_ratio(tde, tdb, 1.10)
+            println("USER_COMPONENT_PARITY vf-block unknowns=$(length(cb.unknown_names)) equal-size=$(length(ceq.unknown_names)) td=$(round(rvf, digits=3))")
+            rvf <= 1.10 ? (@test rvf <= 1.10) : (@test_broken rvf <= 1.10)
+        end
         ac_f = Frequency([1e8, 5e8, 9e8])
         @test maximum(abs, node_voltage(solve_ac(cb, ac_f; operating_point=:auto), "b") .-
             node_voltage(solve_ac(ref, ac_f; operating_point=:auto), "b")) <= 10ε
@@ -356,7 +364,7 @@ end
             @test eu.f == es.f && eu.df == es.df
             @test ucp_alloc(eu, x) == 0
             @test ucp_alloc(es, x) == 0
-            if n == 2000 || UCP_PERF
+            if timing_tests_enabled() && (n == 2000 || UCP_PERF)
                 tu, ts = ucp_eval_timer(cu), ucp_eval_timer(cs)
                 r = ucp_ratio(ts, tu, 1.10)
                 # Both sides are gated: spice.diode evaluates strictly more terms

@@ -1,4 +1,5 @@
 using SparseArrays
+isdefined(@__MODULE__, :timing_tests_enabled) || include(joinpath(@__DIR__, "..", "testhelpers.jl"))
 
 include(joinpath(@__DIR__, "..", "..", "benchmark", "output_selection.jl"))
 
@@ -291,17 +292,21 @@ end
         times = range(0, 2e-6; length=101)
         run(c) = solve_transient(c, times; adaptive=false, maxstep=1e-8)
         @test _sel_rel(node_voltage(run(full), "o10"), node_voltage(run(small), "o10")) <= 1e-7
-        t_full = minimum(@elapsed(run(full)) for _ in 1:2)
-        t_small = minimum(@elapsed(run(small)) for _ in 1:3)
-        @test t_full / t_small >= 5
+        if timing_tests_enabled()
+            t_full = minimum(@elapsed(run(full)) for _ in 1:2)
+            t_small = minimum(@elapsed(run(small)) for _ in 1:3)
+            @test t_full / t_small >= 5
+        end
         netlist, observe = selection_rc_mesh(60)
         reduced, _ = optimize_for_selection(netlist, observe, String[]; level=:reduced, tolerance=1e-3, bandwidth=2e9)
         linear, block = compile_netlist(netlist), compile_nonlinear(reduced)
         mesh_times = range(0, 10e-9; length=101)
         solve_transient(linear, mesh_times); solve_transient(block, mesh_times; adaptive=false)
-        t_full = minimum(@elapsed(solve_transient(linear, mesh_times)) for _ in 1:2)
-        t_small = minimum(@elapsed(solve_transient(block, mesh_times; adaptive=false)) for _ in 1:3)
-        @test t_full / t_small >= 5
+        if timing_tests_enabled()
+            t_full = minimum(@elapsed(solve_transient(linear, mesh_times)) for _ in 1:2)
+            t_small = minimum(@elapsed(solve_transient(block, mesh_times; adaptive=false)) for _ in 1:3)
+            @test t_full / t_small >= 5
+        end
     end
 
     @testset "save + optimize in solve_transient and run_netlist" begin
@@ -426,9 +431,11 @@ end
         full() = solve_transient(chain, times; save)
         optimized() = solve_transient(chain, times; save, optimize=:exact)
         full(); optimized()
-        t_full = minimum(@elapsed(full()) for _ in 1:2)
-        t_opt = minimum(@elapsed(optimized()) for _ in 1:3)
-        @test t_full / t_opt >= 10
+        if timing_tests_enabled()
+            t_full = minimum(@elapsed(full()) for _ in 1:2)
+            t_opt = minimum(@elapsed(optimized()) for _ in 1:3)
+            @test t_full / t_opt >= 10
+        end
         mesh, observe = selection_rc_mesh(100)
         circuit = compile_netlist(mesh)
         long = range(0, 100e-9; length=3001)
@@ -436,8 +443,10 @@ end
         warm = range(0, 1e-9; length=3)
         solve_transient(circuit, warm; save=msave)
         solve_transient(circuit, warm; save=msave, optimize=:reduced, bandwidth=2e9)
-        t_full = @elapsed solve_transient(circuit, long; save=msave)
-        t_red = @elapsed solve_transient(circuit, long; save=msave, optimize=:reduced, bandwidth=2e9)
-        @test t_full / t_red >= 1.3   # includes the PRIMA reduction itself
+        if timing_tests_enabled()
+            t_full = @elapsed solve_transient(circuit, long; save=msave)
+            t_red = @elapsed solve_transient(circuit, long; save=msave, optimize=:reduced, bandwidth=2e9)
+            @test t_full / t_red >= 1.3   # includes the PRIMA reduction itself
+        end
     end
 end

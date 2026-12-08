@@ -3,6 +3,7 @@ using LinearAlgebra
 using Random
 using SparseArrays
 using CircuitDynamics
+isdefined(@__MODULE__, :timing_tests_enabled) || include(joinpath(@__DIR__, "..", "testhelpers.jl"))
 
 function hbe_diode(text; parameters=Dict("saturation_current" => 1e-6, "thermal_voltage" => 0.1,
         "capacitance" => 1e-6, "transit_time" => 1e-4), id="nonlinear.diode")
@@ -314,6 +315,6 @@ end
         v, y = randn(rng, length(x)), similar(x)
         CircuitDynamics._hb_jvp!(y, engine, v)
         @test norm(y - result.jacobian * v, Inf) <= 1e-10 * norm(y, Inf)
-        @test (@elapsed CircuitDynamics._hb_jvp!(y, engine, v)) < 0.1
+        timing_tests_enabled() && @test (@elapsed CircuitDynamics._hb_jvp!(y, engine, v)) < 0.1
     end
 end

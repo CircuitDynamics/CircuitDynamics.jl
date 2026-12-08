@@ -1,6 +1,7 @@
 using Test
 using LinearAlgebra
 using CircuitDynamics
+isdefined(@__MODULE__, :timing_tests_enabled) || include(joinpath(@__DIR__, "..", "testhelpers.jl"))
 
 if !isdefined(@__MODULE__, :ScalingCircuits)
     include(joinpath(@__DIR__, "..", "..", "benchmark", "scaling_circuits.jl"))
@@ -39,28 +40,30 @@ function gate_exponent(builder, generator, small, large, analysis)
     return log(t2 / t1) / log(n2 / n1), n1, n2, t1, t2
 end
 
-@testset "Scaling-exponent gates (time ∝ unknowns^p)" begin
-    S = ScalingCircuits
-    # (label, builder, generator, small, large, analysis, bound). Direct sparse
-    # LU on a 2-D grid has fill-dominated cost ∝ n^1.5 (nested-dissection lower
-    # bound), so mesh AC (one complex factorization per frequency) is bounded
-    # by 1.6; every other combination must stay at most 1.3.
-    cases = (
-        ("rc_ladder linear AC", gate_linear, S.rc_ladder, 2000, 16000, :ac, 1.3),
-        ("rc_ladder linear TD", gate_linear, S.rc_ladder, 2000, 16000, :td, 1.3),
-        ("rc_mesh linear AC", gate_linear, S.rc_mesh, 20, 56, :ac, 1.6),
-        ("rc_mesh linear TD", gate_linear, S.rc_mesh, 20, 56, :td, 1.3),
-        ("diode_ladder nonlinear DC", gate_nonlinear, S.diode_ladder, 500, 4000, :dc, 1.3),
-        ("diode_ladder nonlinear TD", gate_nonlinear, S.diode_ladder, 500, 4000, :td, 1.3),
-        ("diode_mesh nonlinear DC", gate_nonlinear, S.diode_mesh, 20, 56, :dc, 1.3),
-        ("diode_mesh nonlinear TD", gate_nonlinear, S.diode_mesh, 20, 56, :td, 1.3))
-    for (label, builder, generator, small, large, analysis, bound) in cases
-        p, n1, n2, t1, t2 = gate_exponent(builder, generator, small, large, analysis)
-        if p > bound
-            # Timing noise on a shared machine: one re-measurement before failing.
+if timing_tests_enabled()
+    @testset "Scaling-exponent gates (time ∝ unknowns^p)" begin
+        S = ScalingCircuits
+        # (label, builder, generator, small, large, analysis, bound). Direct sparse
+        # LU on a 2-D grid has fill-dominated cost ∝ n^1.5 (nested-dissection lower
+        # bound), so mesh AC (one complex factorization per frequency) is bounded
+        # by 1.6; every other combination must stay at most 1.3.
+        cases = (
+            ("rc_ladder linear AC", gate_linear, S.rc_ladder, 2000, 16000, :ac, 1.3),
+            ("rc_ladder linear TD", gate_linear, S.rc_ladder, 2000, 16000, :td, 1.3),
+            ("rc_mesh linear AC", gate_linear, S.rc_mesh, 20, 56, :ac, 1.6),
+            ("rc_mesh linear TD", gate_linear, S.rc_mesh, 20, 56, :td, 1.3),
+            ("diode_ladder nonlinear DC", gate_nonlinear, S.diode_ladder, 500, 4000, :dc, 1.3),
+            ("diode_ladder nonlinear TD", gate_nonlinear, S.diode_ladder, 500, 4000, :td, 1.3),
+            ("diode_mesh nonlinear DC", gate_nonlinear, S.diode_mesh, 20, 56, :dc, 1.3),
+            ("diode_mesh nonlinear TD", gate_nonlinear, S.diode_mesh, 20, 56, :td, 1.3))
+        for (label, builder, generator, small, large, analysis, bound) in cases
             p, n1, n2, t1, t2 = gate_exponent(builder, generator, small, large, analysis)
+            if p > bound
+                # Timing noise on a shared machine: one re-measurement before failing.
+                p, n1, n2, t1, t2 = gate_exponent(builder, generator, small, large, analysis)
+            end
+            println("SCALING_EXPONENT $label n=$n1->$n2 t=$(round(t1*1e3; digits=2))->$(round(t2*1e3; digits=2)) ms p=$(round(p; digits=2)) bound=$bound")
+            @test p <= bound
         end
-        println("SCALING_EXPONENT $label n=$n1->$n2 t=$(round(t1*1e3; digits=2))->$(round(t2*1e3; digits=2)) ms p=$(round(p; digits=2)) bound=$bound")
-        @test p <= bound
     end
 end
