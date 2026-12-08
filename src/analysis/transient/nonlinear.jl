@@ -634,6 +634,120 @@ function _td_project_newton!(P,w,a,x)
     return x
 end
 
+# Algebraic (midpoint) error control.
+#
+# Truncation-error control sees the storage unknowns only. Unknowns without
+# storage (source and branch currents, nodes tied to sources or behind
+# resistive and junction networks) are solved exactly at the step points, but
+# between them the method assumes the step's polynomial, both for the dense
+# output and for the charge it integrates from them. Around device events (a
+# junction turning on or off, a conduction pulse into a large capacitor, a
+# rail limit) that polynomial can miss the algebraic solution by far more
+# than the Newton tolerance while every charge's divided-difference estimate
+# stays within tolerance: a rectifier's conduction pulse into its reservoir
+# capacitor leaves a charge error that shows only once the diodes turn off.
+# The check evaluates the residual of the dense output at the step midpoint τ,
+#   r = q̇̃(τ) + f(x̃(τ)) − b(τ),
+# and maps it through the corrector's factorization (the first update of the
+# dense-output projection): δ = J⁻¹r is the interpolation error of the
+# unknowns without storage. The step passes when
+# |δ_i| <= reltol·max|x_i| + atol_i for each of them, the tolerance to which
+# the step points themselves are solved (no `trtol`: δ is a direct estimate,
+# not a divided-difference bound). A kink away from the midpoint (a junction
+# turning on late in the step) can leave the midpoint residual small, so the
+# divided-difference estimate of the same interpolation error (the
+# predictor's miss at the step end through the third divided difference,
+# scaled to the midpoint; no evaluation) is held to the same tolerance; it
+# also screens: below `_TD_ALGEBRAIC_SCREEN` of the tolerance the unknowns
+# are smooth and the evaluation is skipped. The ratio enters the step-size
+# controller with the truncation-error ratio (the interpolation error of the
+# order-k polynomial is O(h^(k+1)), as the local error). A jump of an
+# algebraic unknown cannot be resolved by shrinking the step, so the check
+# rejects at most `_TD_ALGEBRAIC_REJECTS` attempts per step. The midpoint
+# update of the accepted step also corrects its dense output
+# (`_td_midpoint_correct!`).
+const _TD_ALGEBRAIC_SCREEN = 0.02
+const _TD_ALGEBRAIC_REJECTS = 4
+
+mutable struct _TDAlgebraicCheck{P}
+    P::P                      # projection workspace (evaluator, buffers)
+    unknowns::Vector{Int}     # unknowns without storage
+    xp::Vector{Float64}
+    delta::Vector{Float64}    # midpoint update δ of the step (t0, t1)
+    t0::Float64
+    t1::Float64
+end
+_TDAlgebraicCheck(P,unknowns,n) = _TDAlgebraicCheck(P,unknowns,zeros(n),zeros(n),NaN,NaN)
+
+function _td_algebraic_ratio!(A::_TDAlgebraicCheck,S,w,method,order,laws,t,tnew,reltol,atols)
+    P = A.P
+    τ = (t+tnew)/2
+    A.t0 = A.t1 = NaN
+    screen = 0.0
+    if S.npts >= 3
+        _td_predict!(A.xp,S,tnew)
+        t0,t1,t2 = S.ts[3],S.ts[2],S.ts[1]
+        ω = abs((τ-t1)*(τ-t2)*(τ-tnew))/((tnew-t0)*(tnew-t1)*(tnew-t2))
+        m = 0.0
+        @inbounds for i in A.unknowns
+            m = max(m,ω*abs(S.x[i]-A.xp[i])/(reltol*max(S.xmax[i],abs(S.x[i])) + atols[i]))
+        end
+        m < _TD_ALGEBRAIC_SCREEN && return m
+        screen = m
+    end
+    a = w.cache_a
+    isfinite(a) && a > 0 && w.cache.valid || return screen
+    _td_dense!(P.x,S,method,order,τ,tnew)
+    _nl_rhs!(P.b,P.values,laws,τ)
+    _td_try_evaluate!(P.ev,P.x;jacobian=false) || return screen
+    _td_dense_charge_rate!(P.qd,S,method,order,τ,tnew)
+    @. P.r = P.qd + P.ev.f - P.b
+    solve!(P.dx,w.cache,P.r)
+    m = 0.0
+    @inbounds for i in A.unknowns
+        m = max(m,abs(P.dx[i])/(reltol*max(S.xmax[i],abs(S.x[i])) + atols[i]))
+    end
+    isfinite(m) && all(isfinite,P.dx) || return screen
+    copyto!(A.delta,P.dx)
+    A.t0,A.t1 = t,tnew
+    return max(m,screen)
+end
+
+# Midpoint-corrected dense output of a step whose midpoint update δ the check
+# computed: x̃(τ) − ℓ(τ)·δ with the quadratic bump ℓ = 4s(1−s), s = (τ−t0)/h
+# (zero at the step points, one at the midpoint), and its rate. The
+# interpolation error of the step polynomial vanishes at the step points and
+# is bump-shaped in between, so the correction removes most of it while the
+# output stays a polynomial in τ (rates consistent with the states) and
+# linear algebraic relations hold exactly (δ satisfies their homogeneous form).
+function _td_midpoint_correct!(x,rate,A::_TDAlgebraicCheck,τ,t0,t1)
+    _td_close(A.t0,t0) && _td_close(A.t1,t1) || return x
+    h = t1-t0
+    s = (τ-t0)/h
+    ℓ = 4s*(1-s)
+    @. x -= ℓ*A.delta
+    if rate !== nothing
+        ℓ′ = 4*(1-2s)/h
+        @. rate -= ℓ′*A.delta
+    end
+    return x
+end
+
+# Whether the midpoint update of the step (t0, t1) already passes the
+# dense-output projection's test (`_td_project_dense!`) on the screened
+# unknowns. δ is that projection's first update at the midpoint, where the
+# bump-shaped interpolation error peaks, and the corrected output removes most
+# of it, so outputs inside the step keep the corrected interpolant without
+# another evaluation.
+function _td_midpoint_within(A::_TDAlgebraicCheck,mask,S,trtol,reltol,atols,t0,t1)
+    _td_close(A.t0,t0) && _td_close(A.t1,t1) || return false
+    @inbounds for i in eachindex(A.delta)
+        mask[i] || continue
+        abs(A.delta[i]) <= trtol*(reltol*max(S.xmax[i],abs(S.x[i])) + atols[i]) || return false
+    end
+    return true
+end
+
 # ---------------------------------------------------------------------------
 # Specialized corrector Newton (one LinearSolveCache per run).
 
@@ -1590,6 +1704,18 @@ matrix, and required to satisfy
 `|err_i| <= trtol*(reltol*max|x_i| + atol_i)` with `max|x_i|` the largest
 magnitude reached so far and `atol_i` = `vntol` (volts and other
 dimensionless/radian unknowns), `abstol` (amperes) or `chgtol` (coulombs).
+Unknowns without storage (source and branch currents, resistive and
+source-driven nodes) have no truncation error at the step points; with the
+second-order one-step methods (not `:gear`) and consistent rates (not with
+events, ideal lines or history rates) the step's interpolating polynomial
+must also reproduce them at the step midpoint to the Newton tolerance:
+the dense output's residual there, mapped through the Newton matrix, and the
+divided-difference estimate of the same interpolation error must satisfy
+`|δ_i| <= reltol*max|x_i| + atol_i` (no `trtol`; direct estimates). This
+resolves conduction pulses, junction turn-on/off and rail limits that a
+charge's divided differences pass over; where the divided-difference
+estimate is far below the tolerance the midpoint evaluation is skipped, and
+a step is rejected for it at most 4 times (`projection=:none` turns it off).
 Rejected steps shrink by at most ×0.125 (safety 0.9, exponent 1/(order+1));
 accepted ones follow a PI controller (exponents 0.7/(order+1), 0.4/(order+1))
 and grow by at most ×2, not at all right after a rejection. Newton starts from a polynomial
@@ -1628,15 +1754,23 @@ PWL and EXP corners) are never stepped over; integration restarts there with a
 first-order step. Outputs at `times` use dense output (interpolating polynomial
 of the method's order) unless a step lands on them; `force_output_steps=true`
 makes steps land on every output time, `save_steps=true` also returns every
-accepted step (listed in `step_times`). Dense outputs are projected onto the
-fast/algebraic manifold where the interpolant misses it by more than the
-step's local-error tolerance `trtol*(reltol*max|x|+atol)`: unknowns without
-storage, or with time constants far below the step (source-driven nodes
-behind junction capacitances), are re-solved at the output time with the
-slow states held (chord/Newton iterations on the corrector's factorization;
-not with events, ideal lines or history rates). `projection=:none` keeps the
-plain interpolant; a collection of unknown names restricts the screening to
-those unknowns (a projected sample is still solved as a whole); with
+accepted step (listed in `step_times`). Where the step control evaluated the
+midpoint update δ (see above), the dense output of the step is
+`x̃(τ) - 4s(1-s)*δ` with `s` the fraction of the step (zero correction at the
+step points): it stays a polynomial, its rates are consistent with it, and
+most of the interpolation error of algebraic unknowns is removed. Dense
+outputs are then projected onto the fast/algebraic manifold where the
+interpolant misses it by more than the step's local-error tolerance
+`trtol*(reltol*max|x|+atol)`: unknowns without storage, or with time
+constants far below the step (source-driven nodes behind junction
+capacitances), are re-solved at the output time with the slow states held
+(chord/Newton iterations on the corrector's factorization; not with events,
+ideal lines or history rates; a step whose midpoint update δ already
+passes this test on the screened unknowns keeps its corrected outputs without
+further evaluation). `projection=:none` keeps the plain
+interpolant (and SPICE's step control without the midpoint check); a
+collection of unknown names restricts the screening to those unknowns (a
+projected sample is still solved as a whole); with
 `save`, `:all` screens the unknowns behind the saved outputs.
 
 `save` ([`OutputSelection`](@ref): `:all`, the default, or selectors such as
@@ -1863,7 +1997,7 @@ function solve_transient(c::CompiledNonlinearCircuit,times;waveforms=Dict(),
         (;adaptive,force_output_steps,save_steps,floorstep,limit,span,budget,track,method,rel,tr,atol,rtol,atols,
           output_threads,history_rates=init.derivative === nothing,events,delays,result_circuit=c,
           maxorder=Int(maxorder),interpolated_rates=derivative === :interpolated,projected,
-          restrict,selected))
+          algebraic_check=projection !== :none,restrict,selected))
 end
 
 # Backward-Euler re-solve after an event: algebraic unknowns may jump far from
@@ -1928,7 +2062,7 @@ end
 function _td_integrate(c,w,laws,t,x_init,user_breaks,options)
     (;adaptive,force_output_steps,save_steps,floorstep,limit,span,budget,track,method,rel,tr,atol,rtol,atols,
       output_threads,history_rates,events,delays,result_circuit,maxorder,interpolated_rates,projected,
-      restrict,selected) = options
+      algebraic_check,restrict,selected) = options
     # Rates of reported samples from the discrete history (interpolating
     # polynomials) also for event devices (modes change between samples) and
     # ideal lines (no index-1 rate system with delayed waves), and on request.
@@ -1983,9 +2117,16 @@ function _td_integrate(c,w,laws,t,x_init,user_breaks,options)
     S.bnorm = _td_norm(S.b,w.scales)
 
     out_x = [copy(x0)]; out_t = [t[1]]; out_work = [0.0]
-    # Projection of dense outputs (not with history rates, events or delays).
-    projection = exact_rates && any(projected) ?
+    # Projection of dense outputs and algebraic error control (not with
+    # history rates, events or delays; the check not with `:gear`, whose
+    # order selection uses its own error estimates, nor `projection=:none`).
+    algebraic_unknowns = algebraic_check && exact_rates && adaptive && method !== :gear ?
+        [i for i in 1:n if !_nl_storage_unknown(c,i)] : Int[]
+    workspace = exact_rates && (any(projected) || !isempty(algebraic_unknowns)) ?
         _TDProjection(c,n,length(laws),_td_inner(ev).limiting,projected) : nothing
+    projection = any(projected) ? workspace : nothing
+    algebraic = isempty(algebraic_unknowns) ? nothing :
+        _TDAlgebraicCheck(workspace,algebraic_unknowns,n)
     step_t = save_steps ? [t[1]] : Float64[]
     step_x = save_steps ? [copy(x0)] : Vector{Float64}[]
     # Rates from the discrete history when the index-1 rate system is singular
@@ -2088,6 +2229,7 @@ function _td_integrate(c,w,laws,t,x_init,user_breaks,options)
         retried = false
         ratio = 0.0
         order = 1
+        algebraic_rejects = 0
         while true
             attempts < budget || throw(NonlinearConvergenceError(:td,:maxsteps,accepted,Inf,"step budget exhausted"))
             attempts += 1
@@ -2117,6 +2259,11 @@ function _td_integrate(c,w,laws,t,x_init,user_breaks,options)
                     _td_error_ratio!(S,w,method,order,tnew-current,rel,tr,atols;charge=true) :
                     _td_error_ratio!(S,w,method,order,tnew-current,rel,tr,lte_atols)
                 delays === nothing || (ratio = max(ratio,_td_delay_ratio(delays,S.x,tnew,rel,tr)))
+                if algebraic !== nothing && order == 2 && ratio <= 1 && algebraic_rejects < _TD_ALGEBRAIC_REJECTS
+                    ra = _td_algebraic_ratio!(algebraic,S,w,method,order,laws,current,tnew,rel,atols)
+                    ra > 1 && (algebraic_rejects += 1)
+                    ratio = max(ratio,ra)
+                end
                 if ratio > 1
                     rejected += 1
                     retried = true
@@ -2151,10 +2298,16 @@ function _td_integrate(c,w,laws,t,x_init,user_breaks,options)
         landing = _td_close(tnew,stop) || h_try == gap
         landing && (tnew = stop)
         # Dense output strictly inside the step.
+        # Outputs keep the midpoint-corrected interpolant without projection
+        # where the step's midpoint update already passes its test.
+        project = projection !== nothing && !(algebraic !== nothing && next_out <= length(t) &&
+            t[next_out] < tnew && _td_midpoint_within(algebraic,projection.mask,S,tr,rel,atols,current,tnew))
         while next_out <= length(t) && t[next_out] < tnew && !_td_close(t[next_out],tnew)
             _td_dense!(xbuf,S,method,order,t[next_out],tnew)
             rate_outputs && _td_dense!(rbuf,S,method,order,t[next_out],tnew;rate=true)
-            projection === nothing ||
+            algebraic === nothing ||
+                _td_midpoint_correct!(xbuf,rate_outputs ? rbuf : nothing,algebraic,t[next_out],current,tnew)
+            project && projection !== nothing &&
                 _td_project_dense!(projection,w,S,method,order,laws,t[next_out],tnew,xbuf,tr,rel,atols)
             record_output!(t[next_out],xbuf,true,work,power,rbuf)
             next_out += 1

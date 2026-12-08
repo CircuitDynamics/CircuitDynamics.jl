@@ -130,6 +130,25 @@ end
         @test maximum(abs, plain["V(a)"] .- 10 .* sin.(2π * 1e3 .* plain.scale)) < 7e-3
     end
 
+    @testset "Algebraic midpoint error control" begin
+        # The source current (no storage) carries the conduction pulses that
+        # charge CL. Truncation-error control alone steps over them (output
+        # error ≈ 0.1 V at the default reltol); the midpoint check resolves
+        # them (≈ 4 mV) and corrects the dense output.
+        ref = run_netlist(TDO_BRIDGE; tran=(; reltol=1e-7, trtol=0.1, force_output_steps=true))["tran"]
+        on = run_netlist(TDO_BRIDGE)["tran"]
+        off = run_netlist(TDO_BRIDGE; tran=(; projection=:none))["tran"]
+        out(r) = r["V(p)"] .- r["V(n)"]
+        on_error = maximum(abs, out(on) .- out(ref))
+        @info "TD_ALGEBRAIC_CHECK" on_error off_error = maximum(abs, out(off) .- out(ref)) on.solution.accepted_steps off.solution.accepted_steps
+        @test on_error < 0.02
+        @test maximum(abs, on["I(V1)"] .- ref["I(V1)"]) < 5e-3
+        @test on.solution.accepted_steps > off.solution.accepted_steps
+        # The corrected dense output keeps linear algebraic relations (KVL
+        # across RS) to round-off.
+        @test maximum(abs, on["I(V1)"] .+ (on["V(a)"] .- on["V(b)"])) < 1e-9
+    end
+
     @testset "Linear engine: step reuse on jittered grids" begin
         @test CircuitDynamics._linear_pieces(16 * (1 + 1e-12)) == 16
         @test CircuitDynamics._linear_pieces(16 * (1 + 1e-6)) == 17
