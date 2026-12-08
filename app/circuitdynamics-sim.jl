@@ -2,7 +2,8 @@
 # circuitdynamics-sim: command-line circuit simulation with CircuitDynamics.
 #
 #   julia --project=<CircuitDynamics checkout> app/circuitdynamics-sim.jl circuit.cir [options]
-#   julia -J circuitdynamics-sim.so app/circuitdynamics-sim.jl circuit.cir [options]   # sysimage, see app/README.md
+#   julia -J app/build/circuitdynamics.so --project=<checkout> app/circuitdynamics-sim.jl circuit.cir [options]
+#     (system image from app/build_sysimage.jl, see app/README.md)
 #
 # With `run_netlist` available the netlist's own
 # directives (.op/.dc/.ac/.tran/.step/...) are executed. Otherwise the netlist
@@ -19,6 +20,11 @@
 
 using CircuitDynamics
 using Printf
+
+# A system image built by app/build_sysimage.jl contains these definitions,
+# compiled; they are kept (redefining them would compile them again).
+if !isdefined(Main, :CIRCUITDYNAMICS_SIM)
+const CIRCUITDYNAMICS_SIM = true
 
 const USAGE = """
 usage: circuitdynamics-sim circuit.cir [--tran=STOP[,POINTS]] [--ac=START,STOP[,POINTS]] [--output=FILE] [--time]
@@ -103,6 +109,8 @@ function main(args=ARGS)
     haskey(options, "time") && @printf(stderr, "circuitdynamics-sim: simulated in %.3f s (after loading)\n", time() - start)
     return 0
 end
+
+end # !isdefined(Main, :CIRCUITDYNAMICS_SIM)
 
 if abspath(PROGRAM_FILE) == @__FILE__
     exit(main(ARGS))
