@@ -675,7 +675,7 @@ function _spice_tran(setup, card, name)
         solve_transient(c, times; method, maxstep, initial, selection..., overrides...)
     end
     keep = findall(t -> t >= a.tstart * (1 - 1e-12), result.time)
-    X = result.state[:, keep]
+    X = length(keep) == length(result.time) ? result.state : result.state[:, keep]
     # Lazy: a current (and the rates it needs) is computed only when its vector
     # is read (`.save`, `.meas`, result access; all of them without `.save`).
     currents = Dict{String,Any}(k => (() -> result.currents[k][keep]) for k in keys(result.currents))

@@ -2143,6 +2143,7 @@ function _td_integrate(c,w,laws,t,x_init,user_breaks,options)
 
     # States (and rates) of the samples as consecutive columns of flat vectors.
     out_x = copy(x0); out_t = [t[1]]; out_work = [0.0]
+    sizehint!(out_x,n*length(t)); sizehint!(out_t,length(t)); sizehint!(out_work,length(t))
     # Projection of dense outputs and algebraic error control (not with
     # history rates, events or delays; the check not with `:gear`, whose
     # order selection uses its own error estimates, nor `projection=:none`).
@@ -2157,7 +2158,7 @@ function _td_integrate(c,w,laws,t,x_init,user_breaks,options)
     step_x = save_steps ? copy(x0) : Float64[]
     # Rates from the discrete history when the index-1 rate system is singular
     # (`history_rates`); the first sample's rate is filled once later points exist.
-    out_rate = rate_outputs ? zeros(n) : Float64[]
+    out_rate = rate_outputs ? sizehint!(zeros(n),n*length(t)) : Float64[]
     # Storage on source-determined nodes (`history_rates`): the source current
     # jumps with the source slope (initial point, breakpoints) and trapezoidal
     # rates ring on it, so q̇-based defects of exactly known charges land on
