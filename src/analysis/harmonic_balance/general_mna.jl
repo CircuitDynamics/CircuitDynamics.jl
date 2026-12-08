@@ -229,21 +229,41 @@ function _hb_result_jacobian(p::NonlinearHBProblem, state; mode=:lazy, dense_lim
     return _hb_store_jacobian(e, mode, dense_limit)
 end
 
-# Converged-Jacobian nonsingularity check: sparse factorization (as `_nl_newton`)
-# for direct-sized problems, preconditioner pivots + GMRES probe otherwise.
-function _hb_check_converged!(e, run)
-    run.solver === :direct || e.n*e.d <= run.linear.fallback_limit ||
-        return _hb_krylov_singularity_check!(e, run)
-    run.linear.factored == e.jacobian_evaluations && return nothing
-    J = _hb_assemble(e)
+_hb_singular_error(run, message) =
+    NonlinearConvergenceError(:hb, :singular, run.iterations, run.residual_norm, message)
+
+# Exact check: numeric factorization of the in-place assembled converged
+# Jacobian in the Newton direct cache (its symbolic analysis is reused). Returns
+# the engine-owned matrix (the result reuses it; callers discard the engine),
+# or `nothing` when Newton already factored this Jacobian.
+function _hb_factor_converged!(e, run)
+    ls = run.linear
+    ls.factored == e.jacobian_evaluations && return nothing
+    J = _hb_assemble!(e)
     try
-        factorize!(run.linear.direct, J; context="hb converged Jacobian")
-        run.linear.factored = e.jacobian_evaluations
+        factorize!(ls.direct, J; context="hb converged Jacobian")
     catch err
         err isa CircuitSolveError || rethrow()
-        throw(NonlinearConvergenceError(:hb,:singular,run.iterations,run.residual_norm,err.message))
+        throw(_hb_singular_error(run, err.message))
     end
+    ls.factored = e.jacobian_evaluations
     return J
+end
+
+# Converged-Jacobian nonsingularity check. Direct runs: exact factorization
+# (`_hb_factor_converged!`). Krylov runs: the cheap preconditioner + GMRES
+# certificate; when it fails on a direct-sized problem (`n·d ≤ fallback_limit`)
+# the exact factorization decides. Returns the assembled matrix, if any.
+function _hb_check_converged!(e, run)
+    run.solver === :direct && return _hb_factor_converged!(e, run)
+    try
+        _hb_krylov_singularity_check!(e, run)
+    catch err
+        err isa NonlinearConvergenceError && err.reason === :singular &&
+            e.n * e.d <= run.linear.fallback_limit || rethrow()
+        return _hb_factor_converged!(e, run)
+    end
+    return nothing
 end
 
 """
@@ -253,7 +273,7 @@ preconditioned GMRES solve of `J z = b` (fixed deterministic `b`) must reach
 `rtol=1e-8` without stagnation or breakdown and give a finite `z`.
 """
 function _hb_krylov_singularity_check!(e, run)
-    fail(message) = throw(NonlinearConvergenceError(:hb,:singular,run.iterations,run.residual_norm,
+    fail(message) = throw(_hb_singular_error(run,
         "converged HB Jacobian is singular or numerically rank deficient: "*message))
     try
         _hb_precondition_factor!(e)
@@ -336,13 +356,15 @@ spectrum (`initial` may itself be a result or spectrum with fewer harmonics).
 per-sample device evaluation and per-harmonic preconditioner factorization;
 `:auto` threads when Julia has several threads and `n·samples ≥ 4096`.
 
-The converged Jacobian is checked for singularity: by a sparse factorization
-when it is direct-sized, otherwise cheaply by the preconditioner pivots and a
-preconditioned GMRES probe (stagnation/breakdown raises
-`NonlinearConvergenceError(:hb, :singular, …)`).
-This direct-sized check necessarily assembles the converged sparse Jacobian;
-the lazy result reuses it and defers dense conversion. Large Krylov solves
-do not assemble a full Jacobian until it is accessed. `hb_jacobian(result)`
+The converged Jacobian is checked for singularity (raising
+`NonlinearConvergenceError(:hb, :singular, …)`): direct solves refactor it
+numerically, reusing the Newton factorization's symbolic analysis; Krylov
+solves use the preconditioner pivots and a preconditioned GMRES probe
+(stagnation/breakdown fails it), confirmed by a sparse factorization when the
+problem is direct-sized (`n·(2H+1) ≤ 4·direct_limit`).
+A direct check assembles the converged sparse Jacobian; the lazy result reuses
+it and defers dense conversion. Krylov solves do not assemble a full Jacobian
+until it is accessed. `hb_jacobian(result)`
 returns an owned materialized matrix; `store_jacobian=:auto|:dense|:sparse`
 selects eager storage instead of the default `:lazy`.
 

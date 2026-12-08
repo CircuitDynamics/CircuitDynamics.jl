@@ -483,4 +483,59 @@ end
             @test in_place >= 2
         end
     end
+
+    @testset "Converged-Jacobian singularity check" begin
+        c, source, dc, amplitude = cases[1]
+        h = 4
+        problem = NonlinearHBProblem(c, 1000.0, h; source_spectra=Dict(source => hbe_spectrum(h, dc, amplitude)))
+        op = solve_dc(c)
+        # The converged check reuses the Newton factorization's symbolic analysis
+        # (direct) and needs no sparse factorization when the Krylov certificate
+        # passes (direct-sized Krylov solve).
+        scales = repeat(c.row_scales, 2h + 1)
+        options = CircuitDynamics._hb_newton_options(1e-10, 1e-8, 80, 40,
+            norm(hb_coordinates(problem.source) ./ scales, Inf))
+        x0 = hb_coordinates(hcat(complex.(op.state), zeros(ComplexF64, length(c.unknown_names), h)))
+        for solver in (:direct, :krylov)
+            engine = CircuitDynamics._hb_engine(problem)
+            run = CircuitDynamics._hb_drive!(engine, x0; solver, continuation=:none, options...)
+            @test run.iterations > 0
+            before = run.linear.direct.factorizations
+            reference = CircuitDynamics._hb_assemble_snapshot(CircuitDynamics._hb_jacobian_snapshot(engine))
+            assembled = CircuitDynamics._hb_check_converged!(engine, run)
+            if solver === :direct
+                # The checked matrix is returned for reuse by the result Jacobian.
+                @test assembled isa SparseMatrixCSC && assembled == reference
+                @test run.linear.direct.symbolic_factorizations == 1
+                @test run.linear.direct.factorizations == before + 1
+            else
+                @test assembled === nothing
+                @test run.linear.direct.factorizations == 0
+            end
+        end
+
+        # A genuinely singular converged Jacobian (floating R-C island: singular
+        # DC block) is rejected on every path: direct, direct-sized Krylov
+        # (certificate fails, factorization confirms) and Krylov-sized.
+        island = hbe_diode("V1 s 0 DC 0\nR1 s a 100\nR9 x y 1\nC9 x 0 1e-9\nC8 y 0 1e-9")
+        h = 3
+        singular = NonlinearHBProblem(island, 1000.0, h; source_spectra=Dict("v1" => zeros(h + 1)))
+        zero_state = zeros(ComplexF64, length(island.unknown_names), h + 1)
+        for (solver, direct_limit) in ((:direct, 2000), (:krylov, 2000), (:krylov, 1))
+            error = try
+                solve_hb(singular; initial=zero_state, solver, direct_limit, continuation=:none)
+                nothing
+            catch err
+                err
+            end
+            @test error isa NonlinearConvergenceError && error.reason == :singular
+        end
+        # The same island with a DC path is regular on every path.
+        grounded = hbe_diode("V1 s 0 DC 0\nR1 s a 100\nR9 x y 1\nC9 x 0 1e-9\nC8 y 0 1e-9\nR8 y 0 1e3")
+        regular = NonlinearHBProblem(grounded, 1000.0, h; source_spectra=Dict("v1" => zeros(h + 1)))
+        for (solver, direct_limit) in ((:direct, 2000), (:krylov, 2000), (:krylov, 1))
+            result = solve_hb(regular; initial=zero_state, solver, direct_limit, continuation=:none)
+            @test result.iterations == 0 && result.converged
+        end
+    end
 end
