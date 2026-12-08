@@ -105,7 +105,7 @@ for `:external` devices) and the storage power ``y\cdot\dot q``.
 | `:none` | no charges | `0` |
 | `:declared` | `stored_energy` given | ``W(y)`` (checked: ``\nabla W = (\partial q/\partial y)^T y`` at sample states) |
 | `:quadratic` | folded linear charges, symmetric ``C`` | ``y^T C y / 2`` |
-| `:conservative` | symmetric charge Jacobian at the sample states | ``W(y) = \int_0^y y'\cdot dq = y\cdot q(y) - \int_0^1 y\cdot q(sy)\,ds`` (adaptive Gauss–Kronrod) |
+| `:conservative` | symmetric charge Jacobian at the sample states | ``W(y) = \int_0^y y'\cdot dq = y\cdot q(y) - \int_0^1 y\cdot q(sy)\,ds`` (adaptive Gauss–Kronrod, QuadGK.jl) |
 | `:nonconservative` | asymmetric Jacobian (Meyer gate charges), time-dependent charges, event devices with storage | none: ``\int y\cdot dq`` along the trajectory is reported as non-conservative work |
 | `:storage` / `:port` | state-space blocks with / without a storage function | ``x^T P x/2`` / none (port energy reported as absorbed) |
 

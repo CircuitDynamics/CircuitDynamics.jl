@@ -9,6 +9,7 @@ import ForwardDiff
 using StaticArrays: SVector, SMatrix, MVector, MMatrix, @SVector, @SMatrix
 import FFTW
 import Krylov
+import QuadGK
 using PrecompileTools: @setup_workload, @compile_workload
 
 include("network.jl")

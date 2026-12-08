@@ -38,6 +38,12 @@ eb_line_netlist(Rs, RL; tr=0.1e-9) = Netlist([
     NetlistElement("V1", :V, "in", "0"; waveform=PWLSource([0.0, tr], [0.0, 1.0])),
     NetlistElement("R1", :R, "in", "a"; value=Rs), eb_tline("T1", "a", "b"),
     NetlistElement("R2", :R, "b", "0"; value=RL)])
+function eb_quadrature_allocations(m, y)
+    q = CircuitDynamics._energy_values(m, y)[1]
+    buf = CircuitDynamics._energy_segbuf()
+    energy = CircuitDynamics._device_quadrature_energy(m, y, q, buf)
+    return energy, @allocated CircuitDynamics._device_quadrature_energy(m, y, q, buf)
+end
 eb_cumtrapz(t, p) = [k == 1 ? 0.0 : sum((t[j]-t[j-1])*(p[j]+p[j-1])/2 for j in 2:k) for k in eachindex(t)]
 
 @testset "Energy bookkeeping (devices, lines, blocks)" begin
@@ -63,6 +69,10 @@ eb_cumtrapz(t, p) = [k == 1 ? 0.0 : sum((t[j]-t[j-1])*(p[j]+p[j-1])/2 for j in 2
         qs = [CircuitDynamics.device_values(diode, [v, 0.0]).q[1] for v in vs]
         chord = sum((vs[k]+vs[k-1])/2*(qs[k]-qs[k-1]) for k in 2:length(vs))
         @test device_energy(diode, [0.7, 0.0]) ≈ chord rtol=1e-6
+        # The quadrature reuses the workspace's panel buffer: no allocations.
+        energy, bytes = eb_quadrature_allocations(diode, CircuitDynamics.SVector(0.7, 0.0))
+        @test energy ≈ device_energy(diode, [0.7, 0.0]) rtol=1e-14
+        @test bytes == 0
         # Meyer gate charges are not conservative; overlap-only MOSFETs are.
         @test device_energy_class(SpiceMOSFET(; tox=10e-9, cgso=1e-9, w=1e-6, l=1e-6)) === :nonconservative
         @test device_energy_class(SpiceMOSFET(; cgso=1e-9, cgdo=1e-9, w=1e-6, l=1e-6)) === :conservative

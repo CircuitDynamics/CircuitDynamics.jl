@@ -121,62 +121,31 @@ end
     return SVector{L,Float64}(map(_energy_float, q)), SVector{L,Float64}(map(_energy_float, f))
 end
 
-# Gauss–Kronrod 7/15 (QUADPACK constants), adaptive bisection of the worst panel.
-const _GK15_X = (0.991455371120812639206854697526329, 0.949107912342758524526189684047851,
-    0.864864423359769072789712788640926, 0.741531185599394439863864773280788,
-    0.586087235467691130294144845693013, 0.405845151377397166906606412076961,
-    0.207784955007898467600689403773245)
-const _GK15_WK = (0.022935322010529224963732008058970, 0.063092092629978553290700663189204,
-    0.104790010322250183839876322541518, 0.140653259715525918745189590510238,
-    0.169004726639267902826583426598550, 0.190350578064785409913256402421014,
-    0.204432940075298892414161999234649, 0.209482141084727828012999174891714)
-const _GK7_WG = (0.129484966168869693270611432679082, 0.279705391489276667901467771423780,
-    0.381830050505118944950369775488975, 0.417959183673469387755102040816327)
+# `W(y) = y⋅q(y) - ∫₀¹ y⋅q(s y) ds` (integration by parts of `∫ y⋅dq` along
+# `s ↦ s y`): adaptive Gauss–Kronrod (7/15 points, bisection of the worst
+# panel) to `max(atol, rtol⋅|∫|)`, at most 400 panels. `segbuf`
+# (`_energy_segbuf()`) is a reusable panel buffer (`nothing`: allocated on
+# demand).
+const _ENERGY_QUAD_RTOL = 1e-11
+const _ENERGY_QUAD_MAXEVALS = 15*(2*400-1)
+const _EnergySegbuf = Vector{QuadGK.Segment{Float64,Float64,Float64}}
+_energy_segbuf()::_EnergySegbuf = QuadGK.alloc_segbuf(Float64, Float64, Float64)
 
-function _gk15(g, a, b)
-    c, h = (a+b)/2, (b-a)/2
-    fc = g(c)
-    rk, rg = fc*_GK15_WK[8], fc*_GK7_WG[4]
-    for j in 1:7
-        x = h*_GK15_X[j]
-        s = g(c-x) + g(c+x)
-        rk += _GK15_WK[j]*s
-        iseven(j) && (rg += _GK7_WG[j ÷ 2]*s)
-    end
-    return rk*h, abs(rk-rg)*h
-end
-
-function _adaptive_gk(g, a, b; rtol=1e-11, atol=0.0, maxpanels=400)
-    I, E = _gk15(g, a, b)
-    panels = [(a, b, I, E)]
-    while E > max(atol, rtol*abs(I)) && length(panels) < maxpanels
-        k = argmax([p[4] for p in panels])
-        l, r, Ik, Ek = panels[k]
-        mid = (l+r)/2
-        I1, E1 = _gk15(g, l, mid)
-        I2, E2 = _gk15(g, mid, r)
-        panels[k] = (l, mid, I1, E1)
-        push!(panels, (mid, r, I2, E2))
-        I += I1+I2-Ik
-        E += E1+E2-Ek
-    end
-    return sum(p[3] for p in panels)
-end
-
-# `W(y) = y⋅q(y) - ∫₀¹ y⋅q(s y) ds` (integration by parts of `∫ y⋅dq` along `s ↦ s y`).
-function _device_quadrature_energy(m::TerminalDevice{N,S,L}, y::SVector{L,Float64}, q::SVector{L,Float64}) where {N,S,L}
+function _device_quadrature_energy(m::TerminalDevice{N,S,L}, y::SVector{L,Float64}, q::SVector{L,Float64},
+                                   segbuf=nothing) where {N,S,L}
     total = dot(y, q)
     iszero(y) && return 0.0
-    co = _adaptive_gk(s -> dot(y, _energy_values(m, s*y)[1]), 0.0, 1.0;
-        atol=1e-13*max(abs(total), floatmin()))
+    co, _ = QuadGK.quadgk(s -> dot(y, _energy_values(m, s*y)[1]), 0.0, 1.0;
+        rtol=_ENERGY_QUAD_RTOL, atol=1e-13*max(abs(total), floatmin()), order=7,
+        maxevals=_ENERGY_QUAD_MAXEVALS, segbuf)
     return total - co
 end
 
 @inline function _device_stored(m::TerminalDevice{N,S,L}, class::Symbol, y::SVector{L,Float64},
-                                q::SVector{L,Float64}) where {N,S,L}
+                                q::SVector{L,Float64}, segbuf=nothing) where {N,S,L}
     class === :declared && return _energy_float(m.stored_energy(y, m.parameters))
     class === :quadratic && return dot(y, q)/2
-    class === :conservative && return _device_quadrature_energy(m, y, q)
+    class === :conservative && return _device_quadrature_energy(m, y, q, segbuf)
     return 0.0
 end
 
@@ -232,13 +201,13 @@ end
 # device; dissipated, or supplied with the opposite sign for `:external`
 # devices), port power of storage-less blocks, and the local `(y, q)` of
 # non-conservative charges.
-function _device_sample(m::TerminalDevice{N,S,L}, class, cols, x) where {N,S,L}
+function _device_sample(m::TerminalDevice{N,S,L}, class, cols, x, segbuf=nothing) where {N,S,L}
     y = _energy_local(Val(L), cols, x)
     q, f = _energy_values(m, y)
-    stored = _device_stored(m, class, y, q)
+    stored = _device_stored(m, class, y, q, segbuf)
     return (; stored, static=dot(y, f), port=0.0, y, q)
 end
-function _device_sample(m::_StateSpaceDevice, class, cols, x)
+function _device_sample(m::_StateSpaceDevice, class, cols, x, segbuf=nothing)
     y = Float64[j == 0 ? 0.0 : x[j] for j in cols]
     t = _ss_energy_terms(m.kernel, y)
     return class === :port ? (; stored=0.0, static=0.0, port=t.port, y=nothing, q=nothing) :
@@ -259,6 +228,7 @@ struct _DeviceEnergyGroup{M}
     sources::Vector{Bool}
     yprev::Vector{Vector{Float64}}   # non-conservative devices: last accepted point
     qprev::Vector{Vector{Float64}}
+    segbuf::_EnergySegbuf            # quadrature panels, shared by the workspace's groups
 end
 
 struct _NLDeviceEnergy
@@ -270,13 +240,14 @@ function _NLDeviceEnergy(c)
     index = Dict{DataType,Int}()
     groups = Any[]
     nc = false
+    segbuf = _energy_segbuf()
     hasproperty(c, :devices) || return _NLDeviceEnergy(groups, false)
     for b in c.devices
         m = b.instance.implementation
         M = typeof(m)
         k = get!(index, M) do
             push!(groups, _DeviceEnergyGroup{M}(M[], Vector{Int}[], String[], Symbol[], Bool[],
-                Vector{Float64}[], Vector{Float64}[]))
+                Vector{Float64}[], Vector{Float64}[], segbuf))
             length(groups)
         end
         g = groups[k]
@@ -295,7 +266,7 @@ function _dev_group_stored(g::_DeviceEnergyGroup, x)
     e = 0.0
     for i in eachindex(g.models)
         g.classes[i] in (:none, :nonconservative, :port) && continue
-        e += _device_sample(g.models[i], g.classes[i], g.cols[i], x).stored
+        e += _device_sample(g.models[i], g.classes[i], g.cols[i], x, g.segbuf).stored
     end
     return e
 end
@@ -664,7 +635,7 @@ end
 function _energy_group_terms!(g::_DeviceEnergyGroup, gi, x, k, nt, stored, psup, pdis, pabs, nc, prev, items)
     for i in eachindex(g.models)
         class = g.classes[i]
-        s = _device_sample(g.models[i], class, g.cols[i], x)
+        s = _device_sample(g.models[i], class, g.cols[i], x, g.segbuf)
         sup, dis = g.sources[i] ? (-s.static, 0.0) : (0.0, s.static)
         w = 0.0
         if class === :nonconservative
