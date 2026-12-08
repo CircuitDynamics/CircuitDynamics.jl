@@ -15,8 +15,8 @@ function (k::_JosephsonKernel)(y)
     sn,cs = sincos(d)
     ic,r,c,phi = k.critical_current,k.resistance,k.capacitance,k.phi_bar
     return (SVector(c*v,phi*d),SVector(ic*sn+v/r-i,-v),
-        SMatrix{2,3,Float64}(c,0.0,0.0,0.0,0.0,phi),
-        SMatrix{2,3,Float64}(1/r,-1.0,-1.0,0.0,ic*cs,0.0))
+        SMatrix{2,3}(c,0.0,0.0,0.0,0.0,phi),
+        SMatrix{2,3}(1/r,-1.0,-1.0,0.0,ic*cs,0.0))
 end
 
 """

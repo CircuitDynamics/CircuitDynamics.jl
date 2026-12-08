@@ -49,7 +49,8 @@ spectrum[1:2] .= [0.1e-6, 0.05e-6]  # 0.1 microampere peak at 5 GHz
 problem = NonlinearHBProblem(circuit, 5e9, 7;
     source_spectra=Dict("i1" => spectrum))
 
-result = solve_hb(problem; backend=:josephson, operating_point=:auto)
+result = solve_hb(problem; backend=:josephson, operating_point=:auto,
+    backend_options=(approximate=false,))
 node_voltage(result, "a")
 branch_current(result, "xjj")
 model_state(result, "xjj.phase")
@@ -70,14 +71,26 @@ Automatic lowering supports single-tone `NonlinearHBProblem`s containing:
 - Built-in `JosephsonJunction` RCSJ models, including catalog instances and
   user-registered instances built with that constructor. All junctions in a
   problem must share the same `phi_bar`.
+- Compatible user-defined constitutive equations: linear R/C admittances,
+  phase-current laws with linear shunt resistance/capacitance, and implicit
+  flux-current inductors. Polynomial phase-current laws and sinusoidal
+  Josephson relations lower exactly; nonlinear flux-current inversion
+  generally requires a finite approximation.
 
-The adapter recognizes the built-in model's stored physical parameters,
-not a model-ID string or a numerical guess about an arbitrary callback.
+The adapter traces arithmetic in the existing constitutive kernels, not a
+model-ID string or a fit to sampled callback values. Defining another model,
+restating its equation, or supplying polynomial coefficients is unnecessary.
+The kernel must be generic in its number type for tracing. Supported traced
+operations include arithmetic, integer powers, `sin`, `cos`, `exp` and
+`expm1`. Expansions are bounded to degree/depth 64 and 4096 expression
+terms/nodes; exceeding those budgets is an explicit error. State-dependent
+control flow, conversions to `Float64`, unsupported operations and equation
+structures outside JC's circuit formulation produce compatibility errors.
 Internal flux-unit conversion preserves the original `phi_bar`, voltages
 and currents even when JC uses a different reduced-flux-quantum constant.
 
 The initial backend does not lower ideal voltage sources, controlled
-sources, arbitrary constitutive or terminal devices, RF multiports or
+sources, arbitrary additional device dynamics, RF multiports or
 frequency-domain linear blocks. Inductive/Josephson loops with independent
 trapped-flux states and floating DC voltage gauges are also rejected: every
 node needs a DC R/L/Josephson path to ground. These limitations are explicit
@@ -99,10 +112,67 @@ With `continuation=:auto`, a failed initial JC solve can retry
 with its staged method; `continuation=:none` disables that retry.
 
 Backend-specific settings belong in `backend_options`, a named tuple with
-supported keys `method`, `atol` and `rtol`. The method may be a JC `Newton`
+supported keys `method`, `atol`, `rtol`, `approximate`,
+`model_approximations` and `approximation_order`. The method may be a JC `Newton`
 or `NewtonKrylov` configuration. Backend tolerances do not replace the
 outer CircuitDynamics acceptance check. Non-default native-only solver,
 threading and harmonic-continuation tuning is rejected rather than ignored.
+
+## Generic lowering and finite approximations
+
+Approximation permission defaults to **enabled for the JC backend**. Omitting
+`backend_options.approximate` emits a warning explaining how to acknowledge
+that policy. Pass `approximate=true` to suppress the warning, or
+`approximate=false` to require exact lowering. Native solves are unchanged.
+Permission does not force an approximation: an exactly representable law
+remains exact.
+
+```julia
+# Permit finite approximations throughout this solve and acknowledge the policy.
+result = solve_hb(problem; backend=:josephson, operating_point=:auto,
+    backend_options=(approximate=true,))
+
+# Require exact lowering except for this named instance.
+result = solve_hb(problem; backend=:josephson, operating_point=:auto,
+    backend_options=(approximate=false,
+        model_approximations=Dict("xki" => true), approximation_order=9))
+```
+
+`model_approximations` maps existing instance names to Boolean overrides of
+the solve-wide permission. Names are case-insensitive; unknown or duplicate
+names are errors. These are solve options, not additions to model definitions.
+
+The compiler recognizes an inductive branch written as
+`dQ(i)/dt - v = 0`, or a phase branch written as
+`C*dv/dt + G*v + J(phase) - i = 0`,
+`phi_bar*dphase/dt - v = 0`. Linear R/C admittance equations are also
+supported. Inductive relations need zero current at zero flux/phase and a
+positive small-signal inductance; shunt conductance/capacitance must be
+nonnegative. A polynomial in voltage or charge is not a phase-current law:
+nonlinear resistors/capacitors and extra internal dynamics are rejected,
+not approximated away.
+
+For a nonpolynomial current-phase relation or an inverse flux-current law,
+the compiler generates a Taylor series about zero. `approximation_order`
+is the retained degree, defaults to 5, and must be an integer from 1 to 64.
+Exact finite current-phase polynomials retain their full degree, independent
+of this approximation setting. Recognized sinusoidal Josephson relations
+use JC's exact sine rather than its Taylor expansion.
+
+For example, the existing `KineticInductor` defines
+`Q(i) = (Lgeo + Lkin)*i + Lkin*i^3/(3*Istar^2)`. Generic series inversion
+automatically gives JC's normalized coefficients
+`[1, 0, -a/3, 0, a^2/3, ...]`, where
+`a = (Lkin/(Lgeo+Lkin))*(phi_bar/((Lgeo+Lkin)*Istar))^2`.
+No kinetic-inductor-specific descriptor or extra model parameter is needed.
+
+A finite polynomial is a local approximation, not an exact re-expression
+of the device or a global error guarantee. Every result must still satisfy
+the original unapproximated CircuitDynamics equations on the original HB
+grid, at the requested outer tolerances. An insufficient expansion is an
+error, never a successful fallback. Increase `approximation_order`, refine
+harmonics/sampling, or use `backend=:native` if necessary. A larger order
+does not guarantee convergence outside the series' domain.
 
 ## Lazy Jacobians
 

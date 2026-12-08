@@ -183,6 +183,7 @@ end
     include("catalog_example.jl")
     include("primitive_dc.jl")
     include("singular_mna.jl")
+    include("constitutive_lowering.jl")
     @testset "Extension import orders" begin
         include("import_orders.jl")
     end

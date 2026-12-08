@@ -41,6 +41,7 @@ using CircuitDynamics
     include("analysis/sparse_core.jl")
     include("analysis/hb_engine.jl")
     include("analysis/josephson_backend.jl")
+    include("analysis/constitutive_lowering.jl")
     include("analysis/linsolve.jl")
     include("analysis/forward_ad.jl")
     include("analysis/newton_dc.jl")
