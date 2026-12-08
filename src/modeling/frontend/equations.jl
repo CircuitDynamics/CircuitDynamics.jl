@@ -13,6 +13,10 @@ Kernel protocol: `kernel(y) -> (q, f, dq, df)` with `length(rows)` entries in
 `AbstractVector{Float64}` (the hot-path evaluator passes an `SVector`). Kernels
 returning `StaticArrays` (`SVector`/`SMatrix`) are evaluated without allocation;
 kernels returning ordinary `Vector`/`Matrix` values remain supported.
+Optional backend lowering traces kernels with another `Real` number type:
+generic arithmetic permits equation inspection without additional model inputs.
+State-dependent branches or concrete numeric conversions may prevent lowering,
+but do not change the native numerical kernel contract.
 
 `limit_kernel` (optional, default `nothing`) is a Newton step limiter
 `limit_kernel(y_new, y_old) -> y_limited` on local coordinates, e.g. SPICE

@@ -11,6 +11,7 @@ function _required_api()
     required = (:Circuit, :Port, :NoPortTermination, :NonlinearHB, :Newton,
         :NewtonKrylov, :Backtracking, :Staged, :hbnlsolve, :phi0, :compile,
         :Resistor, :Inductor, :Capacitor, :MutualInductor, :JosephsonJunction,
+        :NonlinearInductor, :PolynomialCPR,
         :CompiledCircuit, :CircuitTopology)
     if !all(name -> isdefined(JC, name), required) ||
             !hasfield(JC.NonlinearHB, :solverinfo) ||
@@ -29,20 +30,60 @@ end
 
 _unsupported(message) = throw(ArgumentError("backend=:josephson: " * message))
 
-function _translation(p)
+function _approximation_options(p, options)
+    approximate = get(options,:approximate,true)
+    approximate isa Bool || _unsupported("backend_options.approximate must be true or false")
+    names = [b.instance.name for b in vcat(p.circuit.blocks,p.circuit.devices)]
+    overrides = CD._transient_overrides(get(options,:model_approximations,Dict()),
+        names,"model approximation")
+    all(v -> v isa Bool,values(overrides)) ||
+        _unsupported("backend_options.model_approximations must map model names to true or false")
+    degree = CD._hb_integer(get(options,:approximation_order,5),"approximation_order";minimum=1)
+    degree <= CD._HB_LOWERING_ORDER ||
+        _unsupported("approximation_order must be between 1 and $(CD._HB_LOWERING_ORDER)")
+    if !haskey(options,:approximate)
+        @warn "backend=:josephson enables finite constitutive approximations by default; pass backend_options=(approximate=true,) to acknowledge and suppress this warning, or approximate=false for exact-only lowering."
+    end
+    return (;approximate,overrides,degree)
+end
+
+function _translation(p, approximation)
     c = p.circuit
     isempty(p.linear_blocks) && isempty(p.terms) && isempty(c.multiports) ||
         _unsupported("frequency-domain blocks and multiports are not supported")
-    isempty(c.devices) || _unsupported("arbitrary terminal devices are not supported")
-    descriptors = map(c.blocks) do b
-        descriptor = CD._hb_model_descriptor(b.instance.implementation)
-        descriptor !== nothing && descriptor.kind === :rcsj ||
-            _unsupported("model $(b.instance.name) is not a built-in Josephson RCSJ law")
-        descriptor
+    models = map(vcat(c.blocks,c.devices)) do b
+        d = try
+            CD._hb_lower_constitutive(b.instance.implementation)
+        catch err
+            err isa ArgumentError || rethrow()
+            _unsupported("model $(b.instance.name): $(sprint(showerror,err))")
+        end
+        branch = b isa CD._ConstitutiveBlock
+        pins = branch ? only(b.instance.ports) :
+            (;positive=b.instance.terminals[1],negative=b.instance.terminals[2])
+        current = branch ? b.current : d.kind === :inductive ? only(b.states) : nothing
+        phase = d.phase_index === nothing ? nothing : b.rows[d.phase_index-1]
+        (;descriptor=d,pins,current,phase,total_current=branch,name=b.instance.name)
     end
-    phi = isempty(descriptors) ? JC.phi0 : first(descriptors).phi_bar
-    all(d -> d.phi_bar == phi, descriptors) ||
+    phases = [m.descriptor.phi_bar for m in models if m.phase !== nothing]
+    phi = isempty(phases) ? JC.phi0 : first(phases)
+    all(==(phi),phases) ||
         _unsupported("junctions with different phi_bar values cannot share the upstream flux basis")
+    models = map(models) do m
+        permitted = get(approximation.overrides,m.name,approximation.approximate)
+        cpr = if m.descriptor.kind === :inductive
+            try
+                CD._hb_polynomial_cpr(m.descriptor,phi;
+                    degree=approximation.degree,allow_approximation=permitted)
+            catch err
+                err isa ArgumentError || rethrow()
+                _unsupported("model $(m.name): $(sprint(showerror,err))")
+            end
+        else
+            nothing
+        end
+        (;m...,cpr)
+    end
 
     # A common frequency conversion preserves physical voltages, currents
     # and phases without changing any resistor or source:
@@ -62,7 +103,8 @@ function _translation(p)
         return node
     end
     for (a,b) in vcat([(e.positive,e.negative) for e in inductors],
-            [(only(b.instance.ports).positive,only(b.instance.ports).negative) for b in c.blocks])
+            [(m.pins.positive,m.pins.negative) for m in models
+                if m.descriptor.kind === :inductive])
         ra,rb = root(a),root(b)
         ra != rb || _unsupported("inductor/Josephson loops with independent trapped flux are not supported")
         roots[ra] = rb
@@ -70,6 +112,10 @@ function _translation(p)
     for e in c.netlist.elements
         e.kind === :R || continue
         roots[root(e.positive)] = root(e.negative)
+    end
+    for m in models
+        m.descriptor.conductance > 0 || continue
+        roots[root(m.pins.positive)] = root(m.pins.negative)
     end
     all(node -> root(node) == root("0"),c.nodes) ||
         _unsupported("every node needs a DC R/L/Josephson path to ground; floating DC voltage gauges are not supported")
@@ -111,12 +157,15 @@ function _translation(p)
         end
         push!(entries, (name, e.positive, e.negative, component))
     end
-    for (i,(b,d)) in enumerate(zip(c.blocks,descriptors))
-        pins = only(b.instance.ports)
-        push!(entries, ("cd_j$i", pins.positive, pins.negative,
-            JC.JosephsonJunction(;Ic=d.critical_current)))
-        push!(entries, ("cd_j$(i)_r", pins.positive, pins.negative,
-            JC.Resistor(d.resistance)))
+    for (i,m) in enumerate(models)
+        d,pins = m.descriptor,m.pins
+        if d.kind === :inductive
+            component = m.cpr.sinusoidal ? JC.JosephsonJunction(d.inductance/lambda) :
+                JC.NonlinearInductor(d.inductance/lambda,JC.PolynomialCPR(m.cpr.coefficients))
+            push!(entries, ("cd_j$i", pins.positive, pins.negative, component))
+        end
+        iszero(d.conductance) || push!(entries, ("cd_j$(i)_r", pins.positive, pins.negative,
+            JC.Resistor(inv(d.conductance))))
         iszero(d.capacitance) || push!(entries, ("cd_j$(i)_c", pins.positive, pins.negative,
             JC.Capacitor(d.capacitance/lambda)))
     end
@@ -132,7 +181,13 @@ function _translation(p)
         b == 1 ? -compiled.topology.Rbn[branch,a-1] : compiled.topology.Rbn[branch,b-1]
     end
     sources = [(;source.mode,source.port,current=signs[source.port]*source.current) for source in sources]
-    return (;compiled, sources, phi, lambda, descriptors, inductors, li, L)
+    return (;compiled, sources, phi, lambda, models, inductors, li, L)
+end
+
+function _constitutive_flux_spectrum(p,d,current)
+    samples = reshape(CD.hb_coordinates(reshape(current,1,:)),1,:)*p.synthesis'
+    values = CD._hb_constitutive_flux.(Ref(d),samples)
+    return CD.hb_coefficients(vec(values*p.analysis'),1,p.harmonics)[1,:]
 end
 
 function _initial_flux(p, t, X;check_initial=false)
@@ -144,14 +199,20 @@ function _initial_flux(p, t, X;check_initial=false)
         flux[:,k+1] .= X[1:n,k+1] ./ (im*2π*p.f0*k*t.phi)
     end
     if check_initial
-        for b in c.blocks
-            localstate = b.map*X
-            abs(localstate[1,1]) <= 1e-12 ||
-                _unsupported("initial Josephson states must have zero mean voltage (no phase winding)")
+        for m in t.models
+            m.descriptor.kind === :inductive || continue
+            a,b = get(nodeindex,m.pins.positive,0),get(nodeindex,m.pins.negative,0)
+            voltage = (a == 0 ? zeros(ComplexF64,h+1) : X[a,:]) .-
+                (b == 0 ? zeros(ComplexF64,h+1) : X[b,:])
+            abs(voltage[1]) <= 1e-12 ||
+                _unsupported("initial inductive states must have zero mean voltage (no phase winding)")
+            phase = m.phase === nothing ?
+                _constitutive_flux_spectrum(p,m.descriptor,vec(X[m.current,:]))./t.phi :
+                vec(X[m.phase,:])
             for k in 1:h
-                isapprox(localstate[1,k+1],im*2π*p.f0*k*t.phi*localstate[3,k+1];
+                isapprox(voltage[k+1],im*2π*p.f0*k*t.phi*phase[k+1];
                     atol=1e-12,rtol=1e-7) ||
-                    _unsupported("initial Josephson phases and node voltages must satisfy the AC phase-voltage relation")
+                    _unsupported("initial inductive fluxes/phases and node voltages must satisfy the AC flux-voltage relation")
             end
         end
     end
@@ -167,10 +228,12 @@ function _initial_flux(p, t, X;check_initial=false)
     for (e,v) in zip(t.inductors,dcflux)
         edge(e.positive,e.negative,v)
     end
-    for b in c.blocks
-        pins = only(b.instance.ports)
-        phase = real((b.map*view(X,:,1))[3])
-        edge(pins.positive,pins.negative,phase)
+    for m in t.models
+        m.descriptor.kind === :inductive || continue
+        phase = m.phase === nothing ?
+            real(first(_constitutive_flux_spectrum(p,m.descriptor,vec(X[m.current,:]))))/t.phi :
+            real(X[m.phase,1])
+        edge(m.pins.positive,m.pins.negative,phase)
     end
     visited = falses(n+1)
     values = zeros(n+1)
@@ -234,19 +297,26 @@ function _state(p,t,out)
             for e in t.inductors])
         state[t.li,:] .= t.L \ (t.phi .* branchflux)
     end
-    for (b,d) in zip(c.blocks,t.descriptors)
-        pins = only(b.instance.ports)
+    for m in t.models
+        d,pins = m.descriptor,m.pins
         phase = difference(pins.positive,pins.negative)
-        state[b.rows[2],:] .= phase
-        voltage = vec(b.map[1,:]'*state)
-        samples = reshape(CD.hb_coordinates(reshape(phase,1,:)),1,:)*p.synthesis'
-        sine = vec(sin.(samples)*p.analysis')
-        current = CD.hb_coefficients(sine,1,h)[1,:] .* d.critical_current
-        for k in 0:h
-            current[k+1] += voltage[k+1]/d.resistance +
-                im*2π*p.f0*k*d.capacitance*voltage[k+1]
+        m.phase === nothing || (state[m.phase,:] .= phase)
+        current = zeros(ComplexF64,h+1)
+        if d.kind === :inductive
+            samples = reshape(CD.hb_coordinates(reshape(phase,1,:)),1,:)*p.synthesis'
+            relation = m.cpr.sinusoidal ? sin.(samples) :
+                evalpoly.(samples,Ref(vcat(0.0,m.cpr.coefficients)))
+            projected = vec(relation*p.analysis')
+            current .= CD.hb_coefficients(projected,1,h)[1,:] .* (t.phi/d.inductance)
         end
-        state[b.current,:] .= current
+        if m.total_current
+            voltage = (pins.positive == "0" ? zeros(ComplexF64,h+1) : state[nodeindex[pins.positive],:]) .-
+                (pins.negative == "0" ? zeros(ComplexF64,h+1) : state[nodeindex[pins.negative],:])
+            for k in 0:h
+                current[k+1] += (d.conductance+im*2π*p.f0*k*d.capacitance)*voltage[k+1]
+            end
+        end
+        m.current === nothing || (state[m.current,:] .= current)
     end
     state[:,1] .= real.(state[:,1])
     return state
@@ -257,7 +327,7 @@ _linear_iterations(stage) = hasproperty(stage,:krylov) ?
     hasproperty(stage,:inner) ? sum(_linear_iterations(s) for s in stage.inner;init=0) : 0
 
 """
-Translate the supported primitive/RCSJ subset to JC's unloaded typed circuit.
+Translate compatible constitutive equations to JC's unloaded typed circuit.
 `backend_options=(method=JC.Newton(...), atol=..., rtol=...)` configures only
 the upstream nonlinear method and its dimensionless stopping tests. The
 ordinary `atol`/`rtol` always check the original full-MNA scaled residual.
@@ -280,8 +350,10 @@ function CD._solve_hb_backend(::Val{:josephson},p::CD.NonlinearHBProblem;
     harmonic_steps === nothing || _unsupported("harmonic_steps is native-only")
     threads === :auto || _unsupported("threads is native-only; use Julia's thread configuration for JosephsonCircuits")
     backend_options isa NamedTuple || _unsupported("backend_options must be a NamedTuple")
-    all(k -> k in (:method,:atol,:rtol),keys(backend_options)) ||
-        _unsupported("backend_options accepts only method, atol and rtol")
+    all(k -> k in (:method,:atol,:rtol,:approximate,:model_approximations,
+            :approximation_order),keys(backend_options)) ||
+        _unsupported("backend_options accepts only method, atol, rtol, approximate, " *
+            "model_approximations and approximation_order")
     CD._hb_jacobian_options(store_jacobian,dense_jacobian_limit)
     max_backtracks = CD._hb_integer(max_backtracks,"max_backtracks")
     haskey(backend_options,:method) && max_backtracks != 40 &&
@@ -290,7 +362,8 @@ function CD._solve_hb_backend(::Val{:josephson},p::CD.NonlinearHBProblem;
         JC.NewtonKrylov(;linesearch=JC.Backtracking(;maxbacktracks=max_backtracks)))
     method isa Union{JC.Newton,JC.NewtonKrylov} ||
         _unsupported("backend_options.method must be JosephsonCircuits.Newton or NewtonKrylov")
-    t = _translation(p)
+    approximation = _approximation_options(p,backend_options)
+    t = _translation(p,approximation)
     c,h = p.circuit,p.harmonics
     scales = repeat(c.row_scales,2h+1)
     options = CD._hb_newton_options(atol,rtol,maxiter,max_backtracks,
@@ -328,7 +401,8 @@ function CD._solve_hb_backend(::Val{:josephson},p::CD.NonlinearHBProblem;
     isfinite(residual_norm) && residual_norm <= options.tolerance ||
         throw(CD.NonlinearConvergenceError(:hb,:residual,iterations,residual_norm,
             "JosephsonCircuits result fails the original CircuitDynamics scaled MNA residual; " *
-            "tighten backend_options.atol or increase problem.samples (an odd sample count matches the upstream grid exactly)"))
+            "tighten backend_options.atol, increase approximation_order for a finite CPR, " *
+            "or increase problem.samples (an odd sample count matches the upstream grid exactly)"))
     samples = reshape(CD.hb_coordinates(state),length(c.unknown_names),2h+1)*p.synthesis'
     for b in c.blocks
         CD._branch_hb_solution_check(b.instance.implementation,b,state,samples)
