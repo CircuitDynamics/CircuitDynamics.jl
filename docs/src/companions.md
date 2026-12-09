@@ -1,14 +1,16 @@
 # Companion packages
 
 ```@meta
-Description = "Extend CircuitDynamics.jl with NetlistSchematics.jl for SPICE-to-SVG schematics and CircuitDynamicsGPU.jl for GPU circuit simulation."
+Description = "Extend CircuitDynamics.jl with NetlistSchematics.jl for SPICE-to-SVG schematics, CircuitDynamicsGPU.jl for GPU circuit simulation and PortEmbedCertificates.jl for certified error bounds on S-parameter transients."
 ```
 
-Two packages in the repository's `helpers/` folder extend CircuitDynamics.jl. They
-are loaded separately; CircuitDynamics.jl does not depend on either.
+Three separately loaded packages extend CircuitDynamics.jl. NetlistSchematics.jl
+and CircuitDynamicsGPU.jl are in the repository's `helpers/` folder;
+PortEmbedCertificates.jl has its own repository. CircuitDynamics.jl does not
+depend on any of them.
 
 !!! warning "Under active development"
-    Both packages are version 0.1, unregistered and under active development.
+    All three packages are version 0.1, unregistered and under active development.
 
 ![How the packages relate](assets/ecosystem.svg)
 
@@ -84,3 +86,40 @@ Float64 CPU run. This block is not executed during the documentation build
 because it requires GPU hardware. See the package
 [README](https://github.com/itstorque/CircuitDynamics.jl/blob/main/helpers/CircuitDynamicsGPU/README.md)
 for details.
+
+## PortEmbedCertificates.jl
+
+[PortEmbedCertificates.jl](https://github.com/itstorque/PortEmbedCertificates.jl)
+computes **certified time-domain error bounds for circuit simulations that embed
+measured S-parameters**. A good S-parameter fit alone does not tell you how far
+the simulated waveform can be from the real hardware: a finite, noisy VNA sweep
+leaves the response between points, at DC and above the measured band
+undetermined, and mismatched or reactive terminations can amplify small fit
+errors. PortEmbedCertificates.jl combines deterministic VNA error bounds with
+stated physical assumptions (passivity, DC coverage, minimum damping,
+high-frequency roll-off) and, using directed-rounded interval arithmetic,
+returns an error band ``|y_\mathrm{physical}(t) - f(t)| \le g_\mathrm{err}(t)``
+around the CircuitDynamics.jl transient result ``f(t)`` that is guaranteed for
+every device satisfying those assumptions, together with the
+longest interval from ``t = 0`` over which the band meets a requested voltage
+tolerance. When the evidence is insufficient to prove that accuracy, it
+refuses explicitly.
+
+In a typical workflow, CircuitDynamics.jl fits the measured data
+([`vector_fit`](@ref)) and runs the nominal transient simulation;
+PortEmbedCertificates.jl then certifies the result. Its CircuitDynamics.jl
+adapter is a package extension that loads when both packages are present. The
+bounds are conditional on the recorded assumptions and cover supported linear
+embeddings and exact-delay cases only; nonlinear circuits and arbitrary or
+uncertain delays are not supported. The package requires Julia 1.11 or newer.
+Both packages are unregistered:
+
+```julia
+using Pkg
+Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl")
+Pkg.add(url="https://github.com/itstorque/PortEmbedCertificates.jl")
+```
+
+See the package [documentation](https://www.itstorque.com/PortEmbedCertificates.jl/stable/)
+and [README](https://github.com/itstorque/PortEmbedCertificates.jl) for the
+methodology, the physical-assumption checklist and worked examples.

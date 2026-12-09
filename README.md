@@ -230,8 +230,8 @@ plotting package.
   <img src="docs/src/assets/ecosystem.svg" alt="How the packages relate" width="700">
 </p>
 
-Two separately loaded packages live in [`helpers/`](helpers); CircuitDynamics.jl
-does not depend on them:
+Three separately loaded packages extend CircuitDynamics.jl, which does not
+depend on any of them. Two live in [`helpers/`](helpers):
 
 - [CircuitDynamicsGPU](helpers/CircuitDynamicsGPU/README.md): Metal, CUDA or
   CPU execution of selected linear and kinetic-inductor circuits from the
@@ -239,7 +239,22 @@ does not depend on them:
 - [NetlistSchematics](helpers/NetlistSchematics/README.md): a dependency-free
   generator of SVG schematics from netlists. It does not simulate.
 
-Both are at version 0.1 and under active development. A command-line entry
+The third has its own repository:
+
+- [PortEmbedCertificates](https://github.com/itstorque/PortEmbedCertificates.jl)
+  ([documentation](https://www.itstorque.com/PortEmbedCertificates.jl/stable/)):
+  certified time-domain error bounds for simulations that embed measured
+  S-parameters. A good fit alone does not bound how far the simulated
+  waveform can be from the hardware; from deterministic VNA error bounds and
+  stated physical assumptions, PortEmbedCertificates computes an error band
+  around the CircuitDynamics transient result that is guaranteed under those
+  assumptions, or refuses when the requested accuracy cannot be proved. Its
+  CircuitDynamics adapter loads as a package extension when both packages
+  are present. Both packages are unregistered; on Julia 1.11 or newer,
+  install them with `Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl")` and
+  `Pkg.add(url="https://github.com/itstorque/PortEmbedCertificates.jl")`.
+
+All three are at version 0.1 and under active development. A command-line entry
 point and a system-image recipe are in [`app/`](app/README.md).
 
 ## Testing

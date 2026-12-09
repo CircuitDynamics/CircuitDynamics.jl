@@ -64,6 +64,11 @@ const ECOSYSTEM = raw"""
 \draw[flow, dashed] (in.east) -| (gpu.north);
 \node[lbl, below=2mm of sch] {separate package};
 \node[lbl, below=2mm of gpu] {separate package};
+\node[ext, below=12mm of core, minimum height=12mm] (pec) {\textbf{PortEmbedCertificates.jl}\\[-1pt]\scriptsize certified error bounds for S-parameter transients};
+\node[auth, left=12mm of pec] (vna) {VNA data, error bounds,\\[-1pt]physical assumptions};
+\draw[flow, dashed] (core) -- node[lbl, right] {fit, nominal transient} (pec);
+\draw[flow] (vna) -- (pec);
+\node[lbl, right=3mm of pec] {separate package};
 """
 
 const LADDER_PREAMBLE = PREAMBLE * raw"""
