@@ -24,12 +24,24 @@ const JC = JosephsonComparison
     @test sort(collect(keys(tree_ids))) == sort(JC.SOLVER_PATHS)
     @test all(id -> occursin(r"^[0-9a-f]{40}$", id), values(tree_ids))
 
+    @test Set(keys(JC.ENGINE_PROJECTS)) == Set(string.(JC.ENGINES))
+    @test JC.ENGINE_PROJECTS["circuitdynamics"] == JC.ROOT
+    @test isfile(joinpath(JC.ENGINE_PROJECTS["circuitdynamics_josephson"], "Project.toml"))
+    @test haskey(JC.harness_hashes(), relpath(joinpath(JC.JC_BACKEND_ENV, "Project.toml"), JC.ROOT))
+    backend_project = JC.TOML.parsefile(joinpath(JC.JC_BACKEND_ENV, "Project.toml"))
+    @test backend_project["sources"]["JosephsonCircuits"]["rev"] ==
+        JC.JosephsonBenchmarkModels.JC_BACKEND_REVISION
+    @test normpath(joinpath(JC.JC_BACKEND_ENV, backend_project["sources"]["CircuitDynamics"]["path"])) ==
+        normpath(JC.ROOT)
+
     cases = JC.JosephsonBenchmarkModels.case_registry(; smoke=true)
     @test !isempty(cases)
     for case in cases
         request = JC.make_request(JC.Options(), case, :circuitdynamics, "cold", 1e-10)
         @test request["repetitions"] == 1
         @test JC.make_request(JC.Options(), case, :josephson, "warm", 1e-10)["repetitions"] == 5
+        @test JC.make_request(JC.Options(), case, :circuitdynamics_josephson, "warm",
+            1e-10)["backend"] == "circuitdynamics_josephson"
         @test JC.JosephsonBenchmarkModels.case_metadata(JC.requested_case(request))["name"] ==
             JC.JosephsonBenchmarkModels.case_metadata(case)["name"]
         if JC.JosephsonBenchmarkModels.case_metadata(case)["analysis"] != "hb"

@@ -66,9 +66,13 @@ function _prepare_circuitdynamics(c::CaseSpec)
     return _CDPrepared(c,circuit,problem)
 end
 
-function _solve_circuitdynamics(prepared::_CDPrepared, tolerance)
+function _solve_circuitdynamics(prepared::_CDPrepared, tolerance; hb_backend=:native)
     CD, c = _BACKEND_MODULE[], prepared.case
-    p, m = c.parameters, Dict{String,Any}("backend"=>"circuitdynamics",
+    hb_backend in (:native, :josephson) || throw(ArgumentError("unknown HB backend $hb_backend"))
+    hb_backend == :josephson && c.analysis != :hb &&
+        throw(ArgumentError("the CircuitDynamics JosephsonCircuits backend is HB-only"))
+    p, m = c.parameters, Dict{String,Any}(
+        "backend"=>hb_backend == :native ? "circuitdynamics" : "circuitdynamics_josephson",
         "package_version"=>string(Base.pkgversion(CD)), "retained_modes"=>_modes(c),
         "analysis"=>String(c.analysis),
         "axis_units"=>c.analysis == :hb ? "harmonic number" : "Hz",
@@ -94,9 +98,20 @@ function _solve_circuitdynamics(prepared::_CDPrepared, tolerance)
             m["method"], m["fft_samples"] = "solve_dc; stable RCSJ phase", 0
         else
             initial = zeros(ComplexF64,length(prepared.circuit.unknown_names),c.harmonics+1)
+            # Package defaults otherwise, including the lazy result Jacobian; neither
+            # JosephsonCircuits call returns a full Jacobian either.
+            options = hb_backend == :native ? (; threads=false) :
+                (; backend=:josephson, backend_options=(approximate=false,))
             result = CD.solve_hb(prepared.problem; initial,atol=control,rtol=control,
-                continuation=:none,threads=false,store_jacobian=:sparse)
+                continuation=:none,options...)
             result.converged || error("CircuitDynamics returned unconverged HB")
+            m["hb_backend"] = String(hb_backend)
+            m["jacobian_storage"] = "lazy (package default)"
+            if hb_backend == :josephson
+                m["josephson_revision"] = JC_BACKEND_REVISION
+                m["backend_options"] = "approximate=false (exact lowering); default upstream method"
+                m["josephson_linear_iterations"] = result.linear_iterations
+            end
             values = zeros(ComplexF64,length(_names(c)),c.harmonics+1)
             for j in 1:c.cells
                 values[j,:] = CD.model_state(result,"xjj$j.phase")

@@ -13,6 +13,7 @@ using .JosephsonBenchmarkModels
     @test_throws ArgumentError case_registry(;smoke=1)
     @test_throws ArgumentError load_backend!(:unknown)
     @test_throws ArgumentError prepare_backend(:circuitdynamics,first(registry))
+    @test_throws ArgumentError prepare_backend(:circuitdynamics_josephson,first(registry))
     @test_throws ArgumentError with_harmonics(first(registry),7)
     @test_throws ArgumentError Solution([0],["x"],fill(NaN,1,1),[1e-9])
     @test_throws DimensionMismatch Solution([0],["x"],zeros(1,1),[1e-9,1e-9])
@@ -93,6 +94,14 @@ end
         p["junction_capacitance_f"] = 0.0
         push!(cases,CaseSpec("single_jj_c0_hb_h3",:single_jj,:hb,1,3,p,massless.frequencies_hz))
     end
+    if backend == :circuitdynamics_josephson
+        # The package's JosephsonCircuits backend is HB-only; AC/DC are rejected explicitly.
+        for c in filter(c -> c.analysis != :hb, cases)
+            @test_throws ArgumentError prepare_backend(backend,c)
+        end
+        filter!(c -> c.analysis == :hb, cases)
+        any(c -> c.cells > 1,cases) || push!(cases,case_by_name("jj_ladder_n4_h7"))
+    end
     for c in cases
         @testset "$(c.name)" begin
             solution = correctness_solve(backend,c;tolerance=1e-10)
@@ -101,6 +110,20 @@ end
             @test solution.metadata["analysis"] == String(c.analysis)
             @test all(isfinite,solution.values)
             audit = audit_solution(c,solution)
+            if backend == :circuitdynamics_josephson
+                @test solution.metadata["hb_backend"] == "josephson"
+                @test solution.metadata["josephson_revision"] ==
+                    JosephsonBenchmarkModels.JC_BACKEND_REVISION
+                # Same prepared problem through the native backend, in this process.
+                native = Base.invokelatest(JosephsonBenchmarkModels._solve_circuitdynamics,
+                    prepare_backend(backend,c),1e-10)
+                @test native.metadata["hb_backend"] == "native"
+                @test native.names == solution.names && native.axis == solution.axis
+                agreement = maximum(abs.(solution.values-native.values)./
+                    (solution.atol .+ 1e-4.*abs.(native.values)))
+                @test agreement < 0.1
+                println(c.name," josephson_backend_vs_native_budget_scaled=",agreement)
+            end
             if backend == :josephson && c.name == "single_jj_hb_h3"
                 # The exact v0.5.4 minimal FFT aliases this biased H3 fixture.
                 # Preserve and test explicit physical rejection, not a relaxed audit.

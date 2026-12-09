@@ -71,6 +71,25 @@ end
     @test row["status"] == "budget_matched"
     @test !haskey(comparison_row("rlc", "ac", [good, other],
         Dict("kind" => "unverified", "passed" => false)), "speed_ratio_josephson_over_circuitdynamics")
+    @test engines_for("hb") == ENGINES
+    @test engines_for("ac") == engines_for("dc") == BACKENDS
+    @test :circuitdynamics_josephson in ENGINES && !(:circuitdynamics_josephson in BACKENDS)
+    third = merge(good, Dict("backend" => "circuitdynamics_josephson", "warm_seconds" => 0.8))
+    hb = comparison_row("ladder", "hb", [good, other, third], confidence)
+    @test hb["status"] == "budget_matched"
+    @test hb["circuitdynamics_josephson_warm_seconds"] == 0.8
+    @test hb["speed_ratio_josephson_over_circuitdynamics_josephson"] == 0.5
+    @test hb["speed_ratio_circuitdynamics_josephson_over_circuitdynamics"] == 4
+    # The third engine never enters AC/DC rows, and its absence does not block a ratio.
+    @test !haskey(comparison_row("rlc", "ac", [good, other, third], confidence),
+        "circuitdynamics_josephson_warm_seconds")
+    partial = comparison_row("ladder", "hb", [good, other, merge(third, Dict("passed" => false))], confidence)
+    @test partial["status"] == "budget_matched"
+    @test !haskey(partial, "speed_ratio_josephson_over_circuitdynamics_josephson")
+    @test comparison_row("ladder", "hb", [good, other, third], confidence;
+        smoke=true)["circuitdynamics_josephson_normalized_error"] == 0.5
+    @test length(unique(REPORT_COLUMNS)) == length(REPORT_COLUMNS)
+    @test occursin("#16a34a", timing_svg([hb]))
     smoke = comparison_row("rlc", "ac", [good, other], confidence; smoke=true)
     @test smoke["status"] == "validation_only"
     @test !haskey(smoke, "circuitdynamics_warm_seconds")

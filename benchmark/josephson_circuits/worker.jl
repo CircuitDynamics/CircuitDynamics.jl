@@ -80,7 +80,7 @@ function validate_request(request)
     positive_integer(request["protocol_version"], "protocol version") == PROTOCOL_VERSION ||
         throw(ArgumentError("unsupported worker request version"))
     backend = Symbol(request["backend"])
-    backend in BACKENDS || throw(ArgumentError("unsupported backend"))
+    backend in ENGINES || throw(ArgumentError("unsupported backend"))
     safe_name(request["case"])
     positive_number(request["tolerance"], "solver tolerance")
     threads = positive_integer(request["threads"], "thread count")
@@ -132,6 +132,13 @@ function worker_main(request_path)
                     Base.UUID("f4d8e93b-706e-4e50-a216-845ac83d7f13"), "CircuitDynamics")]
                 abspath(pathof(package)) == joinpath(ROOT, "src", "CircuitDynamics.jl") ||
                     error("CircuitDynamics was loaded from a different checkout")
+            end
+            if backend == :circuitdynamics_josephson
+                jc = only(info for info in values(Pkg.dependencies()) if info.name == "JosephsonCircuits")
+                jc.git_revision == JosephsonBenchmarkModels.JC_BACKEND_REVISION ||
+                    error("the JosephsonCircuits backend requires upstream revision " *
+                        JosephsonBenchmarkModels.JC_BACKEND_REVISION)
+                packages["JosephsonCircuits_git_revision"] = jc.git_revision
             end
             BLAS.set_num_threads(request["threads"])
             # Both backends depend on FFTW; set its independent thread pool explicitly.
