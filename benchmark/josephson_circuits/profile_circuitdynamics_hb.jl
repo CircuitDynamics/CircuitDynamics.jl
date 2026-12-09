@@ -16,7 +16,7 @@ const CD = load_backend!(:circuitdynamics)
 # Innermost listed phase found in a stack trace wins; order matters.
 const PHASES = [
     "_hb_check_converged!" => "converged-Jacobian singularity check",
-    "_hb_store_jacobian" => "Jacobian assembly for the result",
+    "_hb_store_jacobian" => "result Jacobian (lazy by default)",
     "_hb_direct_solve!" => "Newton: sparse direct solves (assembly + KLU)",
     "_hb_linear_solve!" => "Newton: GMRES + preconditioner",
     "_hb_residual!" => "Newton: residual and device Jacobians (FFT, devices)",
@@ -57,11 +57,14 @@ function stage_times(p; tolerance=1e-10)
     run = CD._hb_drive!(engine, CD.hb_coordinates(X); solver=:auto, continuation=:none,
         options..., direct_limit=2000, gmres_memory=50, gmres_itmax=500, continuation_steps=200)
     t2 = time_ns()
-    J = CD._hb_store_jacobian(engine, :sparse, 2000)
+    assembled = CD._hb_check_converged!(engine, run)
     t3 = time_ns()
-    CD._hb_check_converged!(engine, run, J)
+    CD._hb_store_jacobian(engine, :lazy, 2000; assembled)
     t4 = time_ns()
-    return (setup=t1 - t0, newton=t2 - t1, store=t3 - t2, check=t4 - t3,
+    # Not part of a default solve: what eager `store_jacobian=:sparse` would add.
+    J = CD._hb_store_jacobian(engine, :sparse, 2000; assembled)
+    t5 = time_ns()
+    return (setup=t1 - t0, newton=t2 - t1, check=t3 - t2, store=t4 - t3, sparse=t5 - t4,
         solver=run.solver, iterations=run.iterations, size=size(J, 1), nnz=nnz(J))
 end
 
@@ -109,8 +112,8 @@ function report(name)
     s = first(stages)
     @printf("\n%s: %d unknowns x %d real harmonic coordinates = %d, Jacobian nnz %d, %s solver, %d Newton iterations\n",
         name, length(p.circuit.unknown_names), 2p.harmonics + 1, s.size, s.nnz, s.solver, s.iterations)
-    @printf("  stage medians (ms): setup %.2f, Newton %.2f, Jacobian assembly %.2f, singularity check %.2f\n",
-        (1e-6median(getfield.(stages, k)) for k in (:setup, :newton, :store, :check))...)
+    @printf("  stage medians (ms): setup %.2f, Newton %.2f, singularity check %.2f, lazy result Jacobian %.2f; eager sparse Jacobian (not in default solve) %.2f\n",
+        (1e-6median(getfield.(stages, k)) for k in (:setup, :newton, :check, :store, :sparse))...)
     total = @allocated solve()
     cpu = cpu_shares(solve, case.cells >= 64 ? 60 : 200)
     memory = allocation_shares(solve)
