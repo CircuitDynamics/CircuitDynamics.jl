@@ -238,7 +238,7 @@ _hb_singular_error(run, message) =
 # or `nothing` when Newton already factored this Jacobian.
 function _hb_factor_converged!(e, run)
     ls = run.linear
-    ls.factored == e.jacobian_evaluations && return nothing
+    ls.factored == _hb_jacobian_evaluations(e) && return nothing
     J = _hb_assemble!(e)
     try
         factorize!(ls.direct, J; context="hb converged Jacobian")
@@ -246,7 +246,7 @@ function _hb_factor_converged!(e, run)
         err isa CircuitSolveError || rethrow()
         throw(_hb_singular_error(run, err.message))
     end
-    ls.factored = e.jacobian_evaluations
+    ls.factored = _hb_jacobian_evaluations(e)
     return J
 end
 
@@ -260,7 +260,7 @@ function _hb_check_converged!(e, run)
         _hb_krylov_singularity_check!(e, run)
     catch err
         err isa NonlinearConvergenceError && err.reason === :singular &&
-            e.n * e.d <= run.linear.fallback_limit || rethrow()
+            _hb_size(e) <= run.linear.fallback_limit || rethrow()
         return _hb_factor_converged!(e, run)
     end
     return nothing
@@ -281,7 +281,7 @@ function _hb_krylov_singularity_check!(e, run)
         err isa CircuitSolveError || rethrow()
         fail("harmonic preconditioner block ("*err.message*")")
     end
-    N = e.n*e.d
+    N = _hb_size(e)
     b = [isodd(i) ? 1.0 : -0.5 for i in 1:N]
     ws = _hb_gmres_workspace!(run.linear, N)
     Krylov.gmres!(ws, _HBScaledJacobian(e), b; N=_HBPreconditioner(e), restart=true,

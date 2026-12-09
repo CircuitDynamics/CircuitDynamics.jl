@@ -206,7 +206,7 @@ _HBEngine(c::CompiledNonlinearCircuit, dims::Vector{Int}, mixing::Vector{Vector{
 
 function _HBEngine(side::_HBDeviceSide, dims::Vector{Int}, mixing::Vector{Vector{Int}},
                    omega::Vector{Float64}, rhs::Vector{Float64};
-                   terms::AbstractVector=_HBLinearTerm[], threads=:auto)
+                   terms::AbstractVector=_HBLinearTerm[], threads=:auto, preconditioner::Bool=true)
     n, m = side.n, length(mixing)
     d, ns = 2m + 1, prod(dims)
     length(rhs) == n * d || throw(DimensionMismatch("HB source coordinate count mismatch"))
@@ -249,11 +249,14 @@ function _HBEngine(side::_HBDeviceSide, dims::Vector{Int}, mixing::Vector{Vector
         size(t.A, 1) == n || throw(DimensionMismatch("linear term incidence must have one row per unknown"))
         length(t.Y) == m + 1 || throw(DimensionMismatch("linear term needs one admittance per HB column"))
     end
-    pre_pattern, pre_map, term_positions = _hb_union_pattern(pattern, term_list, n)
+    # Engines wrapped by a reduced engine never use their own preconditioner.
+    pre_pattern, pre_map, term_positions = preconditioner ? _hb_union_pattern(pattern, term_list, n) :
+        (spzeros(n, n), Int[], [Int[] for _ in term_list])
     pre_real = copy(pre_pattern)
     pre_complex = SparseMatrixCSC{ComplexF64,Int}(n, n, pre_pattern.colptr, pre_pattern.rowval,
         zeros(ComplexF64, nnz(pre_pattern)))
-    caches = [LinearSolveCache(; context="HB preconditioner block $j") for j in 0:m]
+    caches = preconditioner ? [LinearSolveCache(; context="HB preconditioner block $j") for j in 0:m] :
+        LinearSolveCache[]
     tm, qm, fm = reshape(time, n, ns), reshape(charge, n, ns), reshape(current, n, ns)
     sm = reshape(spectrum, n, length(spectrum) ÷ max(n, 1))
     pmax = maximum(t -> size(t.A, 2), term_list; init=0)
@@ -268,7 +271,7 @@ function _HBEngine(side::_HBDeviceSide, dims::Vector{Int}, mixing::Vector{Vector
     end
     protos = Any[sparse_mode ? (jacobian_prototype(x), jacobian_prototype(x)) : (nothing, nothing) for x in evs]
     pre_slots = [pre_complex]
-    for _ in 2:min(nt, max(m, 1))
+    for _ in 2:(preconditioner ? min(nt, max(m, 1)) : 1)
         push!(pre_slots, SparseMatrixCSC{ComplexF64,Int}(n, n, pre_pattern.colptr, pre_pattern.rowval,
             zeros(ComplexF64, nnz(pre_pattern))))
     end
