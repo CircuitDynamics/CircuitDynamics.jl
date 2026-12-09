@@ -692,8 +692,9 @@ end
 # after permutation: storage rows only couple the unknowns of one capacitor
 # cluster, inductor or device, and dq(0) rows only couple through shared
 # columns. Every connected component is decomposed independently (closed-form
-# for single rows/columns, dense SVD for small blocks, rank-revealing sparse QR
-# for large ones) with the global rank tolerances of the former dense SVD.
+# for single rows/columns, structural peeling plus a dense core with certified
+# ranks or a dense SVD for small blocks, rank-revealing sparse QR for large
+# ones) with the global rank tolerances of the former dense SVD.
 
 const _NL_DENSE_SPACE_LIMIT = 256
 
@@ -769,14 +770,6 @@ function _nl_component_blocks(A::SparseMatrixCSC, rows, cols, rowpos, colpos, co
     return blocks
 end
 
-# Nonzero entries (a, k, v) of a decomposition basis restricted to columns `ks`.
-function _nl_basis_entries(B, ks)
-    if B isa SparseMatrixCSC
-        return ((rowvals(B)[p], k, nonzeros(B)[p]) for k in ks for p in nzrange(B, k))
-    end
-    return ((a, k, B[a, k]) for k in ks for a in axes(B, 1))
-end
-
 # Orthonormal complement of a nonzero column b: a Householder reflector whose
 # first column is ±b/norm(b).
 function _nl_householder(b::AbstractVector{Float64})
@@ -785,7 +778,11 @@ function _nl_householder(b::AbstractVector{Float64})
     iszero(nb) && return Matrix{Float64}(I, k, k)
     v = copy(b)
     v[1] += (b[1] >= 0 ? nb : -nb)
-    H = Matrix{Float64}(I, k, k) .- (2/dot(v, v)) .* (v*v')
+    c = 2/dot(v, v)
+    H = Matrix{Float64}(undef, k, k)
+    for j in 1:k, i in 1:k
+        H[i, j] = (i == j) - c*(v[i]*v[j])
+    end
     return H
 end
 
@@ -869,36 +866,496 @@ function _nl_decompose_blocks(blocks; left::Bool, tolerance, dense_limit::Int)
     return dec, tolerance(smax)
 end
 
+# Structure-exploiting decomposition of one component.
+#
+# Every block is handled in "left" orientation: the charge block B itself, or
+# the transpose of a storage block (whose column space is the storage row
+# space). Peeling repeatedly removes a column with a single nonzero among the
+# remaining rows together with that row. In peel order the removed rows P and
+# columns J form an upper-triangular T and the remaining rows have no entries in
+# J, so after permutation
+#
+#     B = [T X; 0 B'],   null(Bᵀ) = {y : y_P = 0, y_R ∈ null(B'ᵀ)}.
+#
+# The left range is therefore span(e_P) ⊕ range(B') and the left null space
+# that of the core B' (exact, orthogonal splitting). The numerical rank is
+# certified against the tolerance of the full block: with e = σ_{r'+1}(B'),
+# σ_{p+r'+1}(B) ≤ e, and σ_{p+r'}(B) ≥ 1/(‖T⁻¹‖ + (1+‖T⁻¹X‖)/σ_{r'}(B')) - e,
+# where the norms are bounded by sparse triangular solves. Decisions that are
+# not certified with a margin (`_NL_RANK_MARGIN`) fall back to the dense SVD of
+# the whole block, so rank decisions agree with the dense reference.
+
+# Margin between certified singular-value bounds and the rank tolerance.
+const _NL_RANK_MARGIN = 16.0
+
+struct _NLFastBlock
+    pivots::Vector{Int}   # local rows spanned by unit vectors (left range)
+    core::Vector{Int}     # local rows of the core basis
+    U::Matrix{Float64}    # core left singular basis (complete when the null space is needed)
+    S::Vector{Float64}    # core singular values (or a common lower bound, see `_nl_core_svd`)
+    tau::Float64          # bound on ‖T⁻¹‖₂
+    xi::Float64           # bound on ‖T⁻¹X‖₂
+    lo::Float64           # lower bound on σmax of the block
+    hi::Float64           # upper bound on σmax of the block
+end
+
+const _NL_NO_INDEX = Int[]   # shared empty index list (never mutated)
+
 """
-    _nl_spaces(storage, dq0; dense_limit) -> (dynamic, differential, algebraic)
+One decomposed component in left orientation: unit vectors `e_pivots` and the
+first `rank` columns of `U` (rows `core`, or the local rows when `core` is
+empty) span the range; the remaining columns of `U` span the left null space.
+"""
+struct _NLBlockSpace
+    pivots::Vector{Int}
+    core::Vector{Int}
+    U::Matrix{Float64}
+    rank::Int
+end
+
+"""
+Dense (or sparse-QR) decomposition of one component with exact singular
+values: `U` is the left basis (charge) or the right basis `V` (storage);
+`pivots` lists the unit basis vectors of a full-rank QR block.
+"""
+struct _NLDenseDec
+    pivots::Vector{Int}
+    U::Matrix{Float64}
+    S::Vector{Float64}
+    qr::Bool
+end
+
+function _nl_dense_dec(d, left::Bool)
+    B = left ? d.U : d.V
+    if B isa SparseMatrixCSC   # identity basis of a full-rank sparse QR block
+        return _NLDenseDec(collect(1:size(B, 1)), zeros(0, 0), d.S, d.qr)
+    end
+    return _NLDenseDec(_NL_NO_INDEX, Matrix{Float64}(B), d.S, d.qr)
+end
+
+# `_nl_block_decomposition` of single-row/column blocks without run-time dispatch.
+function _nl_trivial_dec(B::Matrix{Float64}, left::Bool)
+    kr, kc = size(B)
+    if kc == 0
+        return _NLDenseDec(_NL_NO_INDEX, left ? Matrix{Float64}(I, kr, kr) : zeros(0, 0), Float64[], false)
+    elseif kr == 1
+        s = norm(B)
+        left && return _NLDenseDec(_NL_NO_INDEX, ones(1, 1), [s], false)
+        V = iszero(s) ? reshape([1.0; zeros(kc-1)], kc, 1) : reshape(vec(B) ./ s, kc, 1)
+        return _NLDenseDec(_NL_NO_INDEX, V, [s], false)
+    end
+    b = vec(B)
+    s = norm(b)
+    left && return _NLDenseDec(_NL_NO_INDEX, _nl_householder(b), [s], false)
+    return _NLDenseDec(_NL_NO_INDEX, fill(iszero(s) ? 1.0 : (b[1] >= 0 ? -1.0 : 1.0), 1, 1), [s], false)
+end
+
+function _nl_space(d::_NLDenseDec, tol)
+    return _NLBlockSpace(d.pivots, _NL_NO_INDEX, d.U, _nl_dec_rank(d, tol) - length(d.pivots))
+end
+
+# Rows/columns removed by singleton-column peeling of `B` (`Bt = Bᵀ` gives row
+# access); returns pivots in peel order, remaining rows and nonzero remaining
+# columns. Columns that are singletons in `B` itself are peeled first (the
+# largest per row), so their part of T is diagonal; cascaded singletons follow.
+function _nl_peel(B::SparseMatrixCSC{Float64,Int}, Bt::SparseMatrixCSC{Float64,Int})
+    kr, kc = size(B)
+    rv, rvt, nz = rowvals(B), rowvals(Bt), nonzeros(B)
+    cnt = [length(nzrange(B, j)) for j in 1:kc]
+    rowdone, coldone = falses(kr), falses(kc)
+    prow, pcol = Int[], Int[]
+    function peel!(i, j)
+        push!(prow, i); push!(pcol, j)
+        rowdone[i] = true; coldone[j] = true
+        for k in nzrange(Bt, i)
+            c = rvt[k]
+            coldone[c] || (cnt[c] -= 1)
+        end
+        return nothing
+    end
+    best, bestv = zeros(Int, kr), zeros(kr)
+    for j in 1:kc
+        cnt[j] == 1 || continue
+        k = first(nzrange(B, j))
+        abs(nz[k]) > bestv[rv[k]] && (best[rv[k]] = j; bestv[rv[k]] = abs(nz[k]))
+    end
+    for i in 1:kr
+        best[i] == 0 || peel!(i, best[i])
+    end
+    stack = [j for j in 1:kc if !coldone[j] && cnt[j] == 1]
+    while !isempty(stack)
+        j = pop!(stack)
+        (coldone[j] || cnt[j] != 1) && continue
+        i = 0
+        for k in nzrange(B, j)
+            rowdone[rv[k]] || (i = rv[k]; break)
+        end
+        peel!(i, j)
+        for k in nzrange(Bt, i)
+            c = rvt[k]
+            !coldone[c] && cnt[c] == 1 && push!(stack, c)
+        end
+    end
+    core = [i for i in 1:kr if !rowdone[i]]
+    ccols = [j for j in 1:kc if !coldone[j] && cnt[j] > 0]
+    return prow, pcol, core, ccols
+end
+
+# Upper bounds on ‖T⁻¹‖₂ and ‖T⁻¹X‖₂ (X = B[P, non-pivot columns]): the smaller
+# of √(‖·‖₁‖·‖∞) with |T⁻¹| ≤ M(T)⁻¹ (one triangular solve each way) and the
+# Frobenius norms from sparse solves with every column of [I X].
+function _nl_peel_bounds(B::SparseMatrixCSC{Float64,Int}, Bt::SparseMatrixCSC{Float64,Int}, prow, pcol)
+    p = length(prow)
+    p == 0 && return 0.0, 0.0
+    kr, kc = size(B)
+    rv, nz, rvt, nzt = rowvals(B), nonzeros(B), rowvals(Bt), nonzeros(Bt)
+    rpos, cpos = zeros(Int, kr), zeros(Int, kc)
+    for l in 1:p
+        rpos[prow[l]] = l; cpos[pcol[l]] = l
+    end
+    d = zeros(p)
+    for l in 1:p, k in nzrange(B, pcol[l])
+        rv[k] == prow[l] && (d[l] = nz[k])
+    end
+    # Row l of T has entries only in pivot columns m ≥ l (back substitution);
+    # column l only in pivot rows m ≤ l (forward substitution).
+    w, y = zeros(p), zeros(p)
+    for l in p:-1:1
+        sw, sy = 1.0, 0.0
+        for k in nzrange(Bt, prow[l])
+            v = abs(nzt[k])
+            m = cpos[rvt[k]]
+            if m > l
+                sw += v*w[m]; sy += v*y[m]
+            elseif m == 0
+                sy += v
+            end
+        end
+        w[l], y[l] = sw/abs(d[l]), sy/abs(d[l])
+    end
+    z = zeros(p)
+    for l in 1:p
+        s = 1.0
+        for k in nzrange(B, pcol[l])
+            m = rpos[rv[k]]
+            0 < m < l && (s += abs(nz[k])*z[m])
+        end
+        z[l] = s/abs(d[l])
+    end
+    x1 = 0.0
+    for c in 1:kc
+        cpos[c] == 0 || continue
+        s = 0.0
+        for k in nzrange(B, c)
+            m = rpos[rv[k]]
+            m == 0 || (s += z[m]*abs(nz[k]))
+        end
+        x1 = max(x1, s)
+    end
+    tau, xi = sqrt(maximum(w)*maximum(z)), sqrt(maximum(y)*x1)
+    # Column-oriented back substitution T x = b, b a column of [I X].
+    x = zeros(p)
+    function solve_norm2!(top)
+        s2 = 0.0
+        for m in top:-1:1
+            xm = x[m]/d[m]
+            x[m] = 0.0
+            iszero(xm) && continue
+            s2 += xm^2
+            for k in nzrange(B, pcol[m])
+                l = rpos[rv[k]]
+                0 < l < m && (x[l] -= nz[k]*xm)
+            end
+        end
+        return s2
+    end
+    fro_t = 0.0
+    for j in 1:p
+        x[j] = 1.0
+        fro_t += solve_norm2!(j)
+    end
+    fro_x = 0.0
+    for c in 1:kc
+        cpos[c] == 0 || continue
+        top = 0
+        for k in nzrange(B, c)
+            l = rpos[rv[k]]
+            l == 0 && continue
+            x[l] += nz[k]; top = max(top, l)
+        end
+        fro_x += solve_norm2!(top)
+    end
+    return min(tau, sqrt(fro_t)), min(xi, sqrt(fro_x))
+end
+
+# Bounds lo ≤ σmax(B) ≤ hi from column/row norms, ‖B‖_F and √(‖B‖₁‖B‖∞).
+function _nl_norm_bounds(B::SparseMatrixCSC{Float64,Int}, Bt::SparseMatrixCSC{Float64,Int})
+    colmax, n1, ninf = 0.0, 0.0, 0.0
+    for j in axes(B, 2)
+        v = view(nonzeros(B), nzrange(B, j))
+        colmax = max(colmax, norm(v)); n1 = max(n1, sum(abs, v; init=0.0))
+    end
+    rowmax = 0.0
+    for i in axes(Bt, 2)
+        v = view(nonzeros(Bt), nzrange(Bt, i))
+        rowmax = max(rowmax, norm(v)); ninf = max(ninf, sum(abs, v; init=0.0))
+    end
+    return max(colmax, rowmax), min(norm(nonzeros(B)), sqrt(n1*ninf))
+end
+
+# Left singular basis and singular values of a dense core; complete (kr×kr)
+# when `null`. Tall cores are reduced by Householder QR first: the singular
+# values of R are those of the core, and U = Q·diag(U_R, I). When R is well
+# conditioned (1/‖R⁻¹‖_F ≥ √eps·‖C‖_F) its SVD is skipped: U = Q and the
+# returned "singular values" all equal that lower bound on σmin, which is all
+# the rank certificate uses.
+function _nl_core_svd(C::Matrix{Float64}, null::Bool)
+    kr, kc = size(C)
+    if kc == 0
+        return null ? Matrix{Float64}(I, kr, kr) : zeros(kr, 0), Float64[]
+    elseif null && kr > kc
+        F = qr(C)
+        R = Matrix(F.R)
+        smin = any(iszero, diag(R)) ? 0.0 : 1/norm(inv(UpperTriangular(R)))
+        W = zeros(kr, kr)
+        if isfinite(smin) && smin >= sqrt(eps())*norm(C)
+            S = fill(smin, kc)
+            for i in 1:kr
+                W[i, i] = 1.0
+            end
+        else
+            G = svd(R)
+            S = G.S
+            W[1:kc, 1:kc] .= G.U
+            for i in kc+1:kr
+                W[i, i] = 1.0
+            end
+        end
+        lmul!(F.Q, W)
+        return W, S
+    end
+    G = svd(C)
+    return G.U, G.S
+end
+
+"""
+Structure-exploiting decomposition of a component block (charge block when
+`left`, storage block otherwise); `nothing` when it offers no saving over the
+dense SVD of the whole block.
+"""
+function _nl_fast_block(B::SparseMatrixCSC{Float64,Int}; left::Bool, force::Bool=false)
+    M = left ? dropzeros(B) : dropzeros!(sparse(transpose(B)))
+    Mt = sparse(transpose(M))
+    prow, pcol, core, ccols = _nl_peel(M, Mt)
+    if isempty(prow) && !force
+        # Nothing peeled: only the complete left basis of a non-square charge
+        # block is cheaper (QR for tall blocks, thin SVD for wide ones) than
+        # the full SVD.
+        (left && length(core) != length(ccols)) || return nothing
+    end
+    U, S = _nl_core_svd(Matrix(M[core, ccols]), left)
+    tau, xi = _nl_peel_bounds(M, Mt, prow, pcol)
+    lo, hi = _nl_norm_bounds(M, Mt)
+    isempty(S) || (lo = max(lo, S[1]))
+    return _NLFastBlock(prow, core, U, S, tau, xi, lo, max(lo, hi))
+end
+
+"""
+Core rank of a peeled block that is certified for every tolerance in
+`[tlo, thi]`, or `-1` when the decision is marginal.
+"""
+function _nl_fast_rank(f::_NLFastBlock, tlo::Float64, thi::Float64)
+    S = f.S
+    r = count(>(thi), S)
+    e = r < length(S) ? S[r+1] : 0.0
+    e <= tlo/_NL_RANK_MARGIN || return -1
+    isempty(f.pivots) && r == 0 && return r
+    L = 1/(f.tau + (r > 0 ? (1 + f.xi)/S[r] : 0.0))
+    (isfinite(L) && L - e >= _NL_RANK_MARGIN*thi) || return -1
+    return r
+end
+
+# Whether an exact singular-value rank decision is the same for every tolerance in [tlo, thi].
+_nl_dec_stable(d::_NLDenseDec, tlo, thi) = d.qr || !any(s -> tlo < s <= thi, d.S)
+
+"""
+Structure-exploiting counterpart of `_nl_decompose_blocks`: peeled blocks with
+certified rank decisions, dense SVD otherwise. Rank tolerances are those of
+`_nl_decompose_blocks`; when the σmax bounds of peeled blocks leave the global
+tolerance (or any exact decision) ambiguous, those blocks are decomposed densely.
+"""
+function _nl_decompose_structured(blocks; left::Bool, tolerance, dense_limit::Int)
+    nb = length(blocks)
+    old = Vector{Union{Nothing,_NLDenseDec}}(nothing, nb)
+    fast = Vector{Union{Nothing,_NLFastBlock}}(nothing, nb)
+    large = falses(nb)
+    smax = Ref(0.0)   # exact σmax over densely decomposed small blocks
+    for (k, B) in enumerate(blocks)
+        kr, kc = size(B)
+        if _nl_large_block(kr, kc, dense_limit)
+            large[k] = true
+            continue
+        elseif B isa SparseMatrixCSC
+            fast[k] = _nl_fast_block(B; left)
+            fast[k] === nothing || continue
+            old[k] = _nl_dense_dec(_nl_block_decomposition(Matrix(B); left, dense_limit), left)
+        else
+            old[k] = _nl_trivial_dec(B, left)
+        end
+        smax[] = _nl_dec_smax(old[k]::_NLDenseDec, smax[])
+    end
+    function densify!(k)
+        old[k] = _nl_dense_dec(_nl_block_decomposition(Matrix(blocks[k]); left, dense_limit), left)
+        fast[k] = nothing
+        smax[] = _nl_dec_smax(old[k], smax[])
+        return nothing
+    end
+    fast_bound(field) = maximum((getfield(f, field) for f in fast if f !== nothing); init=0.0)
+    if any(large)
+        # Same σmax estimate as `_nl_decompose_blocks`; it must not depend on
+        # the unknown exact σmax of a peeled block.
+        cn = maximum(_nl_colnorm_max(blocks[k]) for k in 1:nb if large[k])
+        est = max(smax[], cn, fast_bound(:lo))
+        for k in 1:nb
+            fast[k] !== nothing && fast[k].hi > est && densify!(k)
+        end
+        tol = tolerance(max(smax[], cn, fast_bound(:lo)))
+        for k in 1:nb
+            large[k] && (old[k] = _nl_dense_dec(_nl_block_decomposition(blocks[k]; left, tol, dense_limit), left))
+        end
+        tlo = thi = tol
+    else
+        tlo, thi = tolerance(max(smax[], fast_bound(:lo))), tolerance(max(smax[], fast_bound(:hi)))
+    end
+    ranks = zeros(Int, nb)
+    for k in 1:nb
+        f = fast[k]
+        f === nothing && continue
+        ranks[k] = _nl_fast_rank(f, tlo, thi)
+        ranks[k] < 0 && densify!(k)
+    end
+    if !any(large) && tlo != thi
+        tlo, thi = tolerance(max(smax[], fast_bound(:lo))), tolerance(max(smax[], fast_bound(:hi)))
+        if !all(d -> d === nothing || _nl_dec_stable(d, tlo, thi), old)
+            for k in 1:nb
+                fast[k] === nothing || densify!(k)
+            end
+            tlo = thi = tolerance(smax[])
+        end
+    end
+    spaces = Vector{_NLBlockSpace}(undef, nb)
+    for k in 1:nb
+        f = fast[k]
+        if f === nothing
+            spaces[k] = _nl_space(old[k]::_NLDenseDec, tlo)
+        else
+            spaces[k] = _NLBlockSpace(f.pivots, f.core, f.U, ranks[k])
+        end
+    end
+    return spaces, old
+end
+
+# Component blocks for the structured path: sparse for blocks that can be
+# peeled or are large, dense for single rows/columns.
+function _nl_component_blocks_structured(A::SparseMatrixCSC, rows, cols, rowpos, colpos, component, dense_limit)
+    sparse_block = [min(length(r), length(c)) > 1 || _nl_large_block(length(r), length(c), dense_limit)
+                    for (r, c) in zip(rows, cols)]
+    blocks = Any[sparse_block[b] ? nothing : zeros(length(r), length(c)) for (b, (r, c)) in enumerate(zip(rows, cols))]
+    triplets = [sparse_block[b] ? _NLTriplets() : nothing for b in eachindex(rows)]
+    rv, nz = rowvals(A), nonzeros(A)
+    for j in 1:size(A, 2), k in nzrange(A, j)
+        i = rv[k]
+        b = component[i]
+        if sparse_block[b]
+            _nl_push!(triplets[b], rowpos[i], colpos[j], nz[k])
+        else
+            blocks[b][rowpos[i], colpos[j]] += nz[k]
+        end
+    end
+    for b in eachindex(blocks)
+        sparse_block[b] && (blocks[b] = _nl_sparse(triplets[b], length(rows[b]), length(cols[b])))
+    end
+    return blocks
+end
+
+_nl_core_row(core::Vector{Int}, a::Int) = isempty(core) ? a : core[a]
+
+# Storage row-space basis entries (column `idx[...]`, basis vector `offset+k`).
+function _nl_emit_range!(T::_NLTriplets, s::_NLBlockSpace, idx, offset::Int)
+    for (l, a) in enumerate(s.pivots)
+        _nl_push!(T, idx[a], offset+l, 1.0)
+    end
+    p = length(s.pivots)
+    U = s.U
+    for k in 1:s.rank, a in axes(U, 1)
+        v = U[a, k]
+        iszero(v) || _nl_push!(T, idx[_nl_core_row(s.core, a)], offset+p+k, v)
+    end
+    return offset + p + s.rank
+end
+
+# Left range (`X`) and null (`A`) entries of one charge component; `scale` is
+# indexed by local row. Returns the updated counts.
+function _nl_emit_left!(X::_NLTriplets, A::_NLTriplets, s::_NLBlockSpace, rows, scale, rankq::Int, nalg::Int)
+    for (l, a) in enumerate(s.pivots)
+        v = 1/scale[a]
+        iszero(v) || _nl_push!(X, rankq+l, rows[a], v)
+    end
+    p = length(s.pivots)
+    U = s.U
+    ncol = size(U, 2)
+    rc = min(s.rank, ncol)
+    for k in 1:ncol, a in axes(U, 1)
+        u = U[a, k]
+        # Round-off entries of (unit-norm, scaled) left null vectors would put
+        # spurious support on uncancelled charge rows and fail the index check.
+        k > rc && abs(u) <= 64eps() && continue
+        b = _nl_core_row(s.core, a)
+        v = u/scale[b]
+        iszero(v) && continue
+        if k <= rc
+            _nl_push!(X, rankq+p+k, rows[b], v)
+        else
+            _nl_push!(A, nalg+k-rc, rows[b], v)
+        end
+    end
+    return rankq + p + rc, nalg + ncol - rc
+end
+
+"""
+    _nl_spaces(storage, dq0; dense_limit, structured) -> (dynamic, differential, algebraic)
 
 `dynamic` (`n×r`) is an orthonormal basis of the row space of the physical
 storage matrix; `differential` (`r×n`) and `algebraic` (`(n-r)×n`) are left
 bases of the range and left null space of the row/column-scaled `dq0`, divided
 by the row scales. Rank tolerances equal those of a global dense SVD;
-mismatched ranks raise `CircuitSolveError`.
+mismatched ranks raise `CircuitSolveError`. `structured=false` decomposes every
+small component with a dense SVD (reference path).
 """
 function _nl_spaces(storage::SparseMatrixCSC{Float64,Int}, dq::SparseMatrixCSC{Float64,Int};
-                    dense_limit::Int=_NL_DENSE_SPACE_LIMIT, row_groups=nothing)
+                    dense_limit::Int=_NL_DENSE_SPACE_LIMIT, row_groups=nothing, structured::Bool=true)
     n = size(dq, 1)
     if size(storage, 1) == 0
         return spzeros(n, 0), spzeros(0, n), sparse(1.0I, n, n)
     end
     # Row space of the storage matrix.
     srows, scols, srowpos, scolpos, scomp = _nl_components(storage)
-    sblocks = _nl_component_blocks(storage, srows, scols, srowpos, scolpos, scomp)
-    sdec, stol = _nl_decompose_blocks(sblocks; left=false, dense_limit,
-        tolerance=s -> maximum(size(storage))*eps()*s)
-    DI, DJ, DV = Int[], Int[], Float64[]
-    r = 0
-    for (d, cols) in zip(sdec, scols)
-        rank_c = _nl_dec_rank(d, stol)::Int
-        for (a, k, v) in _nl_basis_entries(d.V, 1:rank_c)
-            iszero(v) || (push!(DI, cols[a]); push!(DJ, r+k); push!(DV, v))
-        end
-        r += rank_c
+    stolerance = s -> maximum(size(storage))*eps()*s
+    sspaces = if structured
+        first(_nl_decompose_structured(
+            _nl_component_blocks_structured(storage, srows, scols, srowpos, scolpos, scomp, dense_limit);
+            left=false, dense_limit, tolerance=stolerance))
+    else
+        sdec, stol = _nl_decompose_blocks(_nl_component_blocks(storage, srows, scols, srowpos, scolpos, scomp);
+            left=false, dense_limit, tolerance=stolerance)
+        [_nl_space(_nl_dense_dec(d, false), stol) for d in sdec]
     end
-    dynamic = sparse(DI, DJ, DV, n, r)
+    D = _NLTriplets()
+    r = 0
+    for (s, cols) in zip(sspaces, scols)
+        r = _nl_emit_range!(D, s, cols, r)
+    end
+    dynamic = sparse(D.I, D.J, D.V, n, r)
     # Left range / null space of the row/column-scaled charge Jacobian.
     rv = rowvals(dq)
     rowscale = zeros(n)
@@ -922,38 +1379,36 @@ function _nl_spaces(storage::SparseMatrixCSC{Float64,Int}, dq::SparseMatrixCSC{F
         end
     end
     qrows, qcols, qrowpos, qcolpos, qcomp = _nl_components(scaled)
-    qblocks = _nl_component_blocks(scaled, qrows, qcols, qrowpos, qcolpos, qcomp)
-    qdec, qtol = _nl_decompose_blocks(qblocks; left=true, dense_limit,
-        tolerance=s -> 64eps()*n*s)
-    XI, XJ, XV = Int[], Int[], Float64[]
-    AI, AJ, AV = Int[], Int[], Float64[]
+    qtolerance = s -> 64eps()*n*s
+    qspaces, qdec = if structured
+        _nl_decompose_structured(
+            _nl_component_blocks_structured(scaled, qrows, qcols, qrowpos, qcolpos, qcomp, dense_limit);
+            left=true, dense_limit, tolerance=qtolerance)
+    else
+        dec, qtol = _nl_decompose_blocks(_nl_component_blocks(scaled, qrows, qcols, qrowpos, qcolpos, qcomp);
+            left=true, dense_limit, tolerance=qtolerance)
+        ddec = Union{Nothing,_NLDenseDec}[_nl_dense_dec(d, true) for d in dec]
+        [_nl_space(d, qtol) for d in ddec], ddec
+    end
+    X, A = _NLTriplets(), _NLTriplets()
     rankq, nalg = 0, 0
-    for (c, (d, rows)) in enumerate(zip(qdec, qrows))
-        rank_c = _nl_dec_rank(d, qtol)::Int
-        ncol = size(d.U, 2)::Int
-        scale = rowscale
-        if row_groups !== nothing && !d.qr && ncol > rank_c && length(rows) > 1
-            alt = _nl_group_left_basis(dq, rows, qcols[c], rowscale, row_groups, rank_c)
-            alt === nothing || ((d, scale) = alt)
-        end
-        for (a, k, u) in _nl_basis_entries(d.U, 1:ncol)
-            i = rows[a]
-            # Round-off entries of (unit-norm, scaled) left null vectors would put
-            # spurious support on uncancelled charge rows and fail the index check.
-            k > rank_c && abs(u) <= 64eps() && continue
-            v = u/scale[i]
-            iszero(v) && continue
-            if k <= rank_c
-                push!(XI, rankq+k); push!(XJ, i); push!(XV, v)
-            else
-                push!(AI, nalg+k-rank_c); push!(AJ, i); push!(AV, v)
+    for (c, (s, rows)) in enumerate(zip(qspaces, qrows))
+        scale = view(rowscale, rows)
+        ncol = length(s.pivots) + size(s.U, 2)
+        rank_c = length(s.pivots) + s.rank
+        isqr = qdec[c] !== nothing && qdec[c].qr
+        if row_groups !== nothing && !isqr && ncol > rank_c && length(rows) > 1
+            alt = _nl_group_left_basis(dq, rows, qcols[c], qrowpos, qcomp, c, rowscale, row_groups, rank_c;
+                                       structured)
+            if alt !== nothing
+                rankq, nalg = _nl_emit_left!(X, A, alt[1], rows, alt[2], rankq, nalg)
+                continue
             end
         end
-        rankq += min(rank_c, ncol)
-        nalg += ncol-min(rank_c, ncol)
+        rankq, nalg = _nl_emit_left!(X, A, s, rows, scale, rankq, nalg)
     end
     rankq == r || throw(CircuitSolveError("declared physical storage and q derivative ranks disagree"))
-    return dynamic, sparse(XI, XJ, XV, rankq, n), sparse(AI, AJ, AV, nalg, n)
+    return dynamic, sparse(X.I, X.J, X.V, rankq, n), sparse(A.I, A.J, A.V, nalg, n)
 end
 
 """
@@ -962,27 +1417,46 @@ one scale (the component maximum of the per-row scales). Left null vectors are
 combinations of KCL (or branch-voltage) rows whose weights are of equal size, so
 this metric computes them to round-off even when the per-row scaled block is
 ill conditioned (e.g. microfarad and picofarad charges sharing a cutset).
-Returns `nothing` unless the rank equals `rank_c` from the per-row metric.
+Returns `nothing` unless the rank equals `rank_c` from the per-row metric;
+otherwise the block space and the local row scales. With `structured`, a peeled
+decomposition with a certified rank is used when available.
 """
-function _nl_group_left_basis(dq, rows, cols, rowscale, groups, rank_c)
-    local_row = Dict(i => a for (a, i) in enumerate(rows))
-    scale = copy(rowscale)
-    for g in unique(groups[rows])
-        members = [i for i in rows if groups[i] == g]
-        m = maximum(rowscale[members])
-        scale[members] .= m
+function _nl_group_left_basis(dq, rows, cols, rowpos, component, c, rowscale, groups, rank_c; structured::Bool=false)
+    kr = length(rows)
+    scale = rowscale[rows]
+    for a in 1:kr, b in 1:kr
+        groups[rows[a]] == groups[rows[b]] && (scale[a] = max(scale[a], rowscale[rows[b]]))
     end
-    B = zeros(length(rows), length(cols))
+    B = zeros(kr, length(cols))
+    rv, nz = rowvals(dq), nonzeros(dq)
     for (b, j) in enumerate(cols), k in nzrange(dq, j)
-        a = get(local_row, rowvals(dq)[k], 0)
-        a == 0 || (B[a, b] += nonzeros(dq)[k]/scale[rows[a]])
+        i = rv[k]
+        component[i] == c && (B[rowpos[i], b] += nz[k]/scale[rowpos[i]])
     end
     for b in axes(B, 2)
         cmax = maximum(abs, view(B, :, b); init=0.0)
         cmax > 0 && (B[:, b] ./= cmax)
     end
+    tolerance = s -> 64eps()*size(dq, 1)*s
+    if structured && min(size(B)...) <= 1
+        d = _nl_trivial_dec(B, true)
+        tol = tolerance(maximum(d.S; init=0.0))
+        if _nl_dec_stable(d, tol/_NL_RANK_MARGIN, tol*_NL_RANK_MARGIN)
+            rk = _nl_dec_rank(d, tol)
+            rk == rank_c || return nothing
+            return _NLBlockSpace(_NL_NO_INDEX, _NL_NO_INDEX, d.U, rk), scale
+        end
+    elseif structured
+        f = _nl_fast_block(sparse(B); left=true, force=true)
+        rk = _nl_fast_rank(f, tolerance(f.lo), tolerance(f.hi))
+        if rk >= 0
+            length(f.pivots) + rk == rank_c || return nothing
+            return _NLBlockSpace(f.pivots, f.core, f.U, rk), scale
+        end
+    end
     F = svd(B; full=true)
     smax = maximum(F.S; init=0.0)
-    count(>(64eps()*size(dq, 1)*smax), F.S) == rank_c || return nothing
-    return (; U=F.U, S=F.S, V=F.V, qr=false), scale
+    rk = count(>(tolerance(smax)), F.S)
+    rk == rank_c || return nothing
+    return _NLBlockSpace(_NL_NO_INDEX, _NL_NO_INDEX, F.U, rk), scale
 end
