@@ -22,6 +22,32 @@ function nls_rowscale(dq)
     s[s .== 0] .= 1
     return s
 end
+# Row metric of the split: per-row scales, or with `row_groups` the per-unit
+# maximum over each component (the metric `_nl_group_left_basis` uses).
+function nls_metric(dq, row_groups)
+    s = nls_rowscale(dq)
+    row_groups === nothing && return Diagonal(s)
+    w = copy(s)
+    for rows in first(CircuitDynamics._nl_components(sparse(dq))), i in rows
+        w[i] = maximum(s[j] for j in rows if row_groups[j] == row_groups[i])
+    end
+    return Diagonal(w)
+end
+# Largest σ1/σr over the components of dq in metric w (columns normalized): the
+# conditioning that bounds how far two backward-stable splits may differ.
+function nls_kappa(dq, w)
+    B = Matrix(w) \ Matrix(dq)
+    B = B ./ max.(maximum(abs, B; dims=1, init=0.0), floatmin())
+    κ = 1.0
+    rows, cols = CircuitDynamics._nl_components(sparse(dq))
+    for (r, c) in zip(rows, cols)
+        isempty(c) && continue
+        sv = svdvals(B[r, c])
+        k = count(>(64eps()*size(dq, 1)*sv[1]), sv)
+        k > 0 && (κ = max(κ, sv[1]/sv[k]))
+    end
+    return κ
+end
 
 function nls_check(S, dq; row_groups=nothing, dense_limit=CircuitDynamics._NL_DENSE_SPACE_LIMIT)
     S, dq = sparse(S), sparse(dq)
@@ -29,11 +55,12 @@ function nls_check(S, dq; row_groups=nothing, dense_limit=CircuitDynamics._NL_DE
     new = CircuitDynamics._nl_spaces(S, dq; row_groups, dense_limit)
     @test all(size(new[k]) == size(ref[k]) for k in 1:3)
     size(new[1], 2) > 0 && @test Matrix(new[1])'*Matrix(new[1]) ≈ I atol=1e-12
-    w = Diagonal(nls_rowscale(dq))
-    @test nls_sin(new[1], ref[1]) <= 1e-10
-    @test nls_sin((new[2]*w)', (ref[2]*w)') <= 1e-10
-    @test nls_sin((new[3]*w)', (ref[3]*w)') <= 1e-10
+    w = nls_metric(dq, row_groups)
     n = size(dq, 1)
+    tol = max(1e-10, 64n*eps()*nls_kappa(dq, w))
+    @test nls_sin(new[1], ref[1]) <= 1e-10
+    @test nls_sin((new[2]*w)', (ref[2]*w)') <= tol
+    @test nls_sin((new[3]*w)', (ref[3]*w)') <= tol
     size(dq, 2) > 0 && @test norm(Matrix(new[3])*Matrix(dq)) <= 1e-10*max(1, norm(abs.(Matrix(new[3]))*abs.(Matrix(dq))))
     @test rank(Matrix(vcat(new[2], new[3])*w)) == n
     return new, ref
