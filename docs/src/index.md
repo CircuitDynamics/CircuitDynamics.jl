@@ -41,8 +41,8 @@ SPICE decks and the Julia interface.
     CircuitDynamics.jl is at version 0.1 and is not yet registered in Julia's
     General registry. Its interfaces, file formats and numerical coverage may
     change between releases. The companion packages
-    [`CircuitDynamicsGPU` and `NetlistSchematics`](companions.md) are at the
-    same stage.
+    [`CircuitDynamicsGPU`, `NetlistSchematics` and `PortEmbedCertificates`](companions.md)
+    are at the same stage.
 
 ## One circuit model, many analyses
 

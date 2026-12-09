@@ -166,6 +166,11 @@ response change is reported as `model.perturbation`.
 and checks a hold-out set; `examples/diode_mixer_hb.jl` uses the fitted model
 in multi-tone harmonic balance.
 
+A small fit error does not by itself bound how far a transient simulation of
+the fitted model can be from the measured hardware. The companion package
+[PortEmbedCertificates.jl](companions.md#PortEmbedCertificates.jl) computes
+such bounds for supported linear embeddings.
+
 ## Limitations
 
 - Touchstone 1.x only; no calibration or de-embedding.
