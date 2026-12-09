@@ -9,6 +9,9 @@ export CaseSpec, Solution, case_registry, case_by_name, case_metadata,
 
 # v0.5.4 deliberately rounds phi0 differently from Phi0/(2π).
 const PHI_BAR = 3.29105976e-16
+# Upstream revision required by CircuitDynamics' `solve_hb(...; backend=:josephson)`.
+const JC_BACKEND_REVISION = "0e7bb92f174f82b434e6834dd24fedda407c3f54"
+const ENGINES = (:circuitdynamics, :josephson, :circuitdynamics_josephson)
 const _BACKEND = Ref{Symbol}(:none)
 const _BACKEND_MODULE = Ref{Module}()
 
@@ -135,14 +138,21 @@ struct Solution
     end
 end
 
-"""Load exactly one package in a worker; selecting another requires a fresh process."""
+"""
+Load one engine in a worker; selecting another requires a fresh process.
+`:circuitdynamics_josephson` imports CircuitDynamics and the pinned upstream
+JosephsonCircuits revision, which activates the package's JC HB backend.
+"""
 function load_backend!(backend::Symbol)
-    backend in (:circuitdynamics, :josephson) || throw(ArgumentError("unknown backend $backend"))
+    backend in ENGINES || throw(ArgumentError("unknown backend $backend"))
     _BACKEND[] in (:none,backend) || throw(ArgumentError("backend isolation requires a fresh worker"))
     if _BACKEND[] == :none
-        package = backend == :circuitdynamics ? :CircuitDynamics : :JosephsonCircuits
-        Base.eval(@__MODULE__, Expr(:import, Expr(:., package)))
-        _BACKEND_MODULE[] = getfield(@__MODULE__, package)
+        packages = backend == :circuitdynamics ? (:CircuitDynamics,) :
+            backend == :josephson ? (:JosephsonCircuits,) : (:CircuitDynamics, :JosephsonCircuits)
+        for package in packages
+            Base.eval(@__MODULE__, Expr(:import, Expr(:., package)))
+        end
+        _BACKEND_MODULE[] = getfield(@__MODULE__, first(packages))
         _BACKEND[] = backend
     end
     mod = _BACKEND_MODULE[]
@@ -150,27 +160,33 @@ function load_backend!(backend::Symbol)
         throw(ArgumentError("JosephsonCircuits must be exactly 0.5.4"))
     backend == :josephson && mod.phi0 != PHI_BAR &&
         throw(ArgumentError("JosephsonCircuits phi0 does not match fixture physics"))
+    backend == :circuitdynamics_josephson &&
+        Base.get_extension(mod, :CircuitDynamicsJosephsonCircuitsExt) === nothing &&
+        throw(ArgumentError("the CircuitDynamics JosephsonCircuits extension did not load"))
     return mod
 end
 
 function _require_backend(backend)
-    backend in (:circuitdynamics, :josephson) || throw(ArgumentError("unknown backend $backend"))
+    backend in ENGINES || throw(ArgumentError("unknown backend $backend"))
     _BACKEND[] == backend || throw(ArgumentError("call load_backend!($backend) first"))
     return _BACKEND_MODULE[]
 end
 
 function prepare_backend(backend::Symbol, case::CaseSpec)
     _require_backend(backend)
+    backend == :circuitdynamics_josephson && case.analysis != :hb &&
+        throw(ArgumentError("the CircuitDynamics JosephsonCircuits backend is HB-only"))
     # Imports at runtime create new methods; invokelatest crosses that world boundary.
-    return Base.invokelatest(backend == :circuitdynamics ? _prepare_circuitdynamics : _prepare_josephson, case)
+    return Base.invokelatest(backend == :josephson ? _prepare_josephson : _prepare_circuitdynamics, case)
 end
 
 function solve_backend(backend::Symbol, prepared; tolerance=1e-10)
     _require_backend(backend)
     tol = _positive(tolerance, "solver tolerance")
     tol <= 1e-3 || throw(ArgumentError("solver tolerance exceeds correctness-fixture limit"))
-    return Base.invokelatest(backend == :circuitdynamics ? _solve_circuitdynamics : _solve_josephson,
-                            prepared, tol)
+    backend == :josephson && return Base.invokelatest(_solve_josephson, prepared, tol)
+    return Base.invokelatest(_solve_circuitdynamics, prepared, tol;
+        hb_backend=backend == :circuitdynamics ? :native : :josephson)
 end
 
 include("cases.jl")

@@ -10,7 +10,7 @@ function (k::_KineticInductorKernel)(y)
     v,i = y[1],y[2]
     lg,lk,star = k.geometric,k.kinetic,k.current_scale
     return SVector((lg+lk)*i+lk*i*(i/star)^2/3),SVector(-v),
-        SMatrix{1,2,Float64}(0.0,lg+lk*(1+(i/star)^2)),SMatrix{1,2,Float64}(-1.0,0.0)
+        SMatrix{1,2}(0.0,lg+lk*(1+(i/star)^2)),SMatrix{1,2}(-1.0,0.0)
 end
 
 function _kinetic_from_flux(k::_KineticInductorKernel,flux)

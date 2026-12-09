@@ -186,7 +186,7 @@ _hb_engine(p::MultiToneHBProblem; kwargs...) = _HBEngine(p.circuit, p.dims, p.mi
     2π .* p.frequency[2:end], hb_coordinates(p.source); terms=p.terms, kwargs...)
 
 """Converged multi-tone HB solution; `state` columns follow `mixing_frequencies`."""
-struct MultiToneHBResult
+struct MultiToneHBResult{J<:AbstractMatrix{Float64}}
     circuit::CompiledNonlinearCircuit
     problem::MultiToneHBProblem
     state::Matrix{ComplexF64}
@@ -196,7 +196,7 @@ struct MultiToneHBResult
     converged::Bool
     tolerance::Float64
     samples::Int
-    jacobian::Union{Matrix{Float64},SparseMatrixCSC{Float64,Int}}
+    jacobian::J
     solver::Symbol
     linear_iterations::Int
     continuation_steps::Int
@@ -210,12 +210,15 @@ hb_jacobian(r::MultiToneHBResult) = copy(r.jacobian)
 
 Quasi-periodic HB solve; accepts the same keywords as the single-tone
 `solve_hb(::NonlinearHBProblem)` (Newton tolerances, `solver`, `continuation`,
-`operating_point`, `initial` as a Fourier matrix or `MultiToneHBResult`).
+`operating_point`, `initial` as a Fourier matrix or `MultiToneHBResult`,
+`store_jacobian=:lazy|:auto|:dense|:sparse`). Optional `backend` selection and
+`harmonic_steps` are supported only by the single-tone frontend.
 """
 function solve_hb(p::MultiToneHBProblem; initial=nothing, operating_point=nothing,
         atol=1e-10, rtol=1e-8, maxiter=80, max_backtracks=40, solver=:auto,
         continuation=:auto, direct_limit=2000, gmres_memory=50, gmres_itmax=500,
-        continuation_steps=200, store_jacobian=:auto, dense_jacobian_limit=2000, threads=:auto)
+        continuation_steps=200, store_jacobian=:lazy, dense_jacobian_limit=2000, threads=:auto)
+    limit = _hb_jacobian_options(store_jacobian, dense_jacobian_limit)
     c = p.circuit
     n, columns = length(c.unknown_names), length(p.mixing) + 1
     X = _hb_initial(c, columns, initial, operating_point, p.sources, MultiToneHBResult; terms=p.terms)
@@ -225,8 +228,8 @@ function solve_hb(p::MultiToneHBProblem; initial=nothing, operating_point=nothin
     e = _hb_engine(p; threads)
     run = _hb_drive!(e, hb_coordinates(X); solver, continuation, options..., direct_limit,
         gmres_memory, gmres_itmax, continuation_steps)
-    J = _hb_store_jacobian(e, store_jacobian, _hb_integer(dense_jacobian_limit, "dense_jacobian_limit"))
-    _hb_check_converged!(e, run, J)
+    assembled = _hb_check_converged!(e, run)
+    J = _hb_store_jacobian(e, store_jacobian, limit; assembled)
     h = columns - 1
     return MultiToneHBResult(c, p, hb_coefficients(run.x, n, h), hb_coefficients(run.residual, n, h),
         run.residual_norm, run.iterations, true, run.tolerance, p.samples, J, run.solver,

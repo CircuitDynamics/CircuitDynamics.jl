@@ -66,6 +66,12 @@ function _hb_add_terms!(values, e::_HBEngine, column::Int)
     return values
 end
 
+# Size and row scales of an engine's Jacobian operator (GMRES, preconditioner,
+# factorization); a reduced engine (`reduction.jl`) has its own.
+_hb_size(e::_HBEngine) = e.n * e.d
+_hb_operator_scales(e::_HBEngine) = e.row_scales
+_hb_jacobian_evaluations(e::_HBEngine) = e.jacobian_evaluations
+
 # Row-scaled Jacobian operator `Dr⁻¹J` and right preconditioner `(Dr⁻¹J̄)⁻¹ = J̄⁻¹Dr`.
 struct _HBScaledJacobian{E}
     e::E
@@ -75,14 +81,14 @@ struct _HBPreconditioner{E}
 end
 for T in (:_HBScaledJacobian, :_HBPreconditioner)
     @eval begin
-        Base.size(A::$T) = (A.e.n * A.e.d, A.e.n * A.e.d)
-        Base.size(A::$T, i::Integer) = i <= 2 ? A.e.n * A.e.d : 1
+        Base.size(A::$T) = (_hb_size(A.e), _hb_size(A.e))
+        Base.size(A::$T, i::Integer) = i <= 2 ? _hb_size(A.e) : 1
         Base.eltype(::$T) = Float64
     end
 end
 function LinearAlgebra.mul!(y::AbstractVector, A::_HBScaledJacobian, v::AbstractVector)
     _hb_jvp!(y, A.e, v)
-    y ./= A.e.row_scales
+    y ./= _hb_operator_scales(A.e)
     return y
 end
 function LinearAlgebra.mul!(z::AbstractVector, P::_HBPreconditioner, u::AbstractVector)
@@ -133,10 +139,10 @@ function _hb_gmres_workspace!(ls::_HBLinearSolver, N::Int)
     return ls.workspace
 end
 
-function _hb_direct_solve!(x, e::_HBEngine, ls::_HBLinearSolver, b)
-    if ls.factored != e.jacobian_evaluations
-        factorize!(ls.direct, _hb_assemble(e); context="HB Jacobian")
-        ls.factored = e.jacobian_evaluations
+function _hb_direct_solve!(x, e, ls::_HBLinearSolver, b)
+    if ls.factored != _hb_jacobian_evaluations(e)
+        factorize!(ls.direct, _hb_assemble!(e); context="HB Jacobian")
+        ls.factored = _hb_jacobian_evaluations(e)
     end
     solve!(x, ls.direct, b)
     ls.direct_steps += 1
@@ -151,7 +157,11 @@ preconditioned restarted GMRES on the row-scaled system with relative
 tolerance `η` (inexact Newton). GMRES that makes no progress falls back to the
 direct solver when `n·d ≤ fallback_limit`, else raises `CircuitSolveError`.
 """
-function _hb_linear_solve!(x::AbstractVector, e::_HBEngine, ls::_HBLinearSolver, b::AbstractVector, η::Real)
+_hb_linear_solve!(x::AbstractVector, e, ls::_HBLinearSolver, b::AbstractVector, η::Real) =
+    _hb_operator_solve!(x, e, ls, b, η)
+
+# Solve with the engine's own Jacobian operator (see `_hb_linear_solve!`).
+function _hb_operator_solve!(x::AbstractVector, e, ls::_HBLinearSolver, b::AbstractVector, η::Real)
     ls.kind === :direct && return _hb_direct_solve!(x, e, ls, b)
     try
         _hb_precondition_factor!(e)
@@ -160,7 +170,7 @@ function _hb_linear_solve!(x::AbstractVector, e::_HBEngine, ls::_HBLinearSolver,
         length(x) <= ls.fallback_limit || rethrow()
         return _hb_direct_solve!(x, e, ls, b)
     end
-    rhs = b ./ e.row_scales
+    rhs = b ./ _hb_operator_scales(e)
     A = _HBScaledJacobian(e)
     ws = _hb_gmres_workspace!(ls, length(rhs))
     Krylov.gmres!(ws, A, rhs; N=_HBPreconditioner(e), restart=true, rtol=Float64(η), atol=0.0,
@@ -191,7 +201,7 @@ infinity norm, domain-invalid trials rejected. GMRES tolerances follow the
 Eisenstat–Walker (choice 2) forcing sequence, floored so the linear residual
 never needs to be far below the Newton tolerance.
 """
-function _hb_newton!(e::_HBEngine, ls::_HBLinearSolver, x0::AbstractVector; tolerance,
+function _hb_newton!(e, ls::_HBLinearSolver, x0::AbstractVector; tolerance,
                      maxiter, max_backtracks, eta_max=0.1, eta0=1e-2, armijo=1e-4)
     scales = e.row_scales
     x = copy(x0)

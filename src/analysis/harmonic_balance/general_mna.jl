@@ -131,12 +131,13 @@ hb_residual(p::NonlinearHBProblem,X) =
 hb_jacobian(p::NonlinearHBProblem,X) = last(_nl_hb_evaluate(p,hb_coordinates(X)))
 
 """
-Converged general-MNA HB solution. `jacobian` is the real-coordinate HB
-Jacobian at the solution: a dense `Matrix{Float64}` when
-`n·(2H+1) ≤ dense_jacobian_limit` (default 2000), otherwise a
-`SparseMatrixCSC{Float64,Int}` (same layout, see `hb_coordinates`).
+Converged general-MNA HB solution. `jacobian` is a lazy real-coordinate HB
+matrix at the solution by default (see `hb_coordinates`). Request
+`store_jacobian=:auto`, `:dense` or `:sparse` for eager storage.
+`hb_jacobian(result)` returns an owned materialized matrix, dense when
+`n·(2H+1) ≤ dense_jacobian_limit` (default 2000), sparse above.
 """
-struct NonlinearHBResult
+struct NonlinearHBResult{J<:AbstractMatrix{Float64}}
     circuit::CompiledNonlinearCircuit
     problem::NonlinearHBProblem
     f0::Float64
@@ -147,7 +148,7 @@ struct NonlinearHBResult
     converged::Bool
     tolerance::Float64
     samples::Int
-    jacobian::Union{Matrix{Float64},SparseMatrixCSC{Float64,Int}}
+    jacobian::J
     solver::Symbol
     linear_iterations::Int
     continuation_steps::Int
@@ -187,24 +188,80 @@ function _hb_initial(c, columns, initial, operating_point, sources, result_type;
     return X
 end
 
-function _hb_store_jacobian(e, mode::Symbol, dense_limit::Integer)
-    mode in (:auto, :dense, :sparse) ||
-        throw(ArgumentError("store_jacobian must be :auto, :dense or :sparse"))
-    J = _hb_assemble(e)
-    return mode === :dense || (mode === :auto && size(J,1) <= dense_limit) ? Matrix(J) : J
+function _hb_jacobian_options(mode, dense_limit)
+    mode in (:lazy, :auto, :dense, :sparse) ||
+        throw(ArgumentError("store_jacobian must be :lazy, :auto, :dense or :sparse"))
+    return _hb_integer(dense_limit, "dense_jacobian_limit")
 end
 
-# Converged-Jacobian nonsingularity check: sparse factorization (as `_nl_newton`)
-# for direct-sized problems, preconditioner pivots + GMRES probe otherwise.
-function _hb_check_converged!(e, run, J)
-    run.solver === :direct || size(J,1) <= run.linear.fallback_limit ||
-        return _hb_krylov_singularity_check!(e, run)
+function _hb_store_jacobian(e, mode, dense_limit; assembled=nothing)
+    limit = _hb_jacobian_options(mode, dense_limit)
+    dense = mode === :dense || (mode in (:auto, :lazy) && e.n*e.d <= limit)
+    if mode === :lazy
+        # A required direct-sized singularity check may already own the matrix.
+        # Otherwise retain only derivative samples, not the mutable solve engine.
+        build = if assembled === nothing
+            snapshot = _hb_jacobian_snapshot(e)
+            () -> _hb_assemble_snapshot(snapshot)
+        else
+            () -> assembled
+        end
+        return _HBLazyJacobian(e.n*e.d, () -> dense ? Matrix(build()) : build())
+    end
+    J = assembled === nothing ? _hb_assemble(e) : assembled
+    return dense ? Matrix(J) : J
+end
+
+"""
+    _hb_result_jacobian(problem::NonlinearHBProblem, state; mode=:lazy, dense_limit=2000)
+
+Build the full native MNA real-coordinate Jacobian at a Fourier state, including
+nonlinear storage and frequency-domain linear blocks. Derivative samples are
+captured immediately; lazy construction does not assemble the full matrix and
+subsequent mutations of `state` or the problem's arrays cannot change it.
+"""
+function _hb_result_jacobian(p::NonlinearHBProblem, state; mode=:lazy, dense_limit=2000)
+    _hb_jacobian_options(mode, dense_limit)
+    size(state) == size(p.source) || throw(DimensionMismatch("HB state spectrum mismatch"))
+    x = hb_coordinates(state)
+    e = _hb_engine(p)
+    _hb_residual!(similar(x), e, x; jacobian=true)
+    return _hb_store_jacobian(e, mode, dense_limit)
+end
+
+_hb_singular_error(run, message) =
+    NonlinearConvergenceError(:hb, :singular, run.iterations, run.residual_norm, message)
+
+# Exact check: numeric factorization of the in-place assembled converged
+# Jacobian in the Newton direct cache (its symbolic analysis is reused). Returns
+# the engine-owned matrix (the result reuses it; callers discard the engine),
+# or `nothing` when Newton already factored this Jacobian.
+function _hb_factor_converged!(e, run)
+    ls = run.linear
+    ls.factored == _hb_jacobian_evaluations(e) && return nothing
+    J = _hb_assemble!(e)
     try
-        factorize!(LinearSolveCache(; context="hb converged Jacobian"),
-            J isa SparseMatrixCSC ? J : sparse(J))
+        factorize!(ls.direct, J; context="hb converged Jacobian")
     catch err
         err isa CircuitSolveError || rethrow()
-        throw(NonlinearConvergenceError(:hb,:singular,run.iterations,run.residual_norm,err.message))
+        throw(_hb_singular_error(run, err.message))
+    end
+    ls.factored = _hb_jacobian_evaluations(e)
+    return J
+end
+
+# Converged-Jacobian nonsingularity check. Direct runs: exact factorization
+# (`_hb_factor_converged!`). Krylov runs: the cheap preconditioner + GMRES
+# certificate; when it fails on a direct-sized problem (`n·d ≤ fallback_limit`)
+# the exact factorization decides. Returns the assembled matrix, if any.
+function _hb_check_converged!(e, run)
+    run.solver === :direct && return _hb_factor_converged!(e, run)
+    try
+        _hb_krylov_singularity_check!(e, run)
+    catch err
+        err isa NonlinearConvergenceError && err.reason === :singular &&
+            _hb_size(e) <= run.linear.fallback_limit || rethrow()
+        return _hb_factor_converged!(e, run)
     end
     return nothing
 end
@@ -216,7 +273,7 @@ preconditioned GMRES solve of `J z = b` (fixed deterministic `b`) must reach
 `rtol=1e-8` without stagnation or breakdown and give a finite `z`.
 """
 function _hb_krylov_singularity_check!(e, run)
-    fail(message) = throw(NonlinearConvergenceError(:hb,:singular,run.iterations,run.residual_norm,
+    fail(message) = throw(_hb_singular_error(run,
         "converged HB Jacobian is singular or numerically rank deficient: "*message))
     try
         _hb_precondition_factor!(e)
@@ -224,7 +281,7 @@ function _hb_krylov_singularity_check!(e, run)
         err isa CircuitSolveError || rethrow()
         fail("harmonic preconditioner block ("*err.message*")")
     end
-    N = e.n*e.d
+    N = _hb_size(e)
     b = [isodd(i) ? 1.0 : -0.5 for i in 1:N]
     ws = _hb_gmres_workspace!(run.linear, N)
     Krylov.gmres!(ws, _HBScaledJacobian(e), b; N=_HBPreconditioner(e), restart=true,
@@ -272,15 +329,17 @@ end
              atol=1e-10, rtol=1e-8, maxiter=80, max_backtracks=40,
              solver=:auto, continuation=:auto, direct_limit=2000,
              gmres_memory=50, gmres_itmax=500, continuation_steps=200,
-             store_jacobian=:auto, dense_jacobian_limit=2000,
-             harmonic_steps=nothing, threads=:auto)
+             store_jacobian=:lazy, dense_jacobian_limit=2000,
+             harmonic_steps=nothing, threads=:auto, reduce=:auto,
+             backend=:native, backend_options=NamedTuple())
 
 Solve the retained real Fourier equations with damped Newton on an FFT
 residual (FFTW plans built once per solve). Supply a full Fourier initial
 guess, this circuit's explicit nonlinear operating point, or
 `operating_point=:auto` (computes `solve_dc` with the spectra's DC values first).
 
-`solver=:direct` factors the sparse HB Jacobian (`LinearSolveCache`);
+`solver=:direct` factors the sparse HB Jacobian (`LinearSolveCache`; values
+refilled in place on a fixed pattern, numeric refactorization per iteration);
 `solver=:krylov` uses matrix-free Jacobian products with restarted GMRES,
 right-preconditioned by the harmonic block-diagonal time-averaged Jacobian, and
 Eisenstat–Walker inexact-Newton tolerances. `:auto` picks direct when
@@ -297,10 +356,46 @@ spectrum (`initial` may itself be a result or spectrum with fewer harmonics).
 per-sample device evaluation and per-harmonic preconditioner factorization;
 `:auto` threads when Julia has several threads and `n·samples ≥ 4096`.
 
-The converged Jacobian is checked for singularity: by a sparse factorization
-when it is direct-sized, otherwise cheaply by the preconditioner pivots and a
-preconditioned GMRES probe (stagnation/breakdown raises
-`NonlinearConvergenceError(:hb, :singular, …)`).
+The converged Jacobian is checked for singularity (raising
+`NonlinearConvergenceError(:hb, :singular, …)`): direct solves refactor it
+numerically, reusing the Newton factorization's symbolic analysis; Krylov
+solves use the preconditioner pivots and a preconditioned GMRES probe
+(stagnation/breakdown fails it), confirmed by a sparse factorization when the
+problem is direct-sized (`n·(2H+1) ≤ 4·direct_limit`).
+A direct check assembles the converged sparse Jacobian; the lazy result reuses
+it and defers dense conversion. Krylov solves do not assemble a full Jacobian
+until it is accessed. `hb_jacobian(result)`
+returns an owned materialized matrix; `store_jacobian=:auto|:dense|:sparse`
+selects eager storage instead of the default `:lazy`.
+
+Exact unknown elimination (`reduce=:auto`, the default): the Newton linear
+systems are solved in a reduced set of Fourier unknowns when the circuit
+structure allows it. Branch currents that are explicit functions of their
+controlling quantities (a branch row `dq(y)/dt + a·i + h(y) = 0` with constant
+`a`, `i` entering other rows only through constant coefficients, e.g.
+Josephson junctions, diodes and current–charge laws) are eliminated at every
+harmonic: their rows are added into the KCL rows they couple to and the
+current is recovered from its own row. States defined by a linear integral
+relation (Josephson phase `φ̄ dδ/dt = v`, inductor and coupled-inductor
+currents, linear `@device` flux or charge states) keep only their DC component
+as an unknown; their other harmonics follow in closed form
+(`δₖ = Vₖ/(jkωφ̄)`, `Iₖ = Vₖ/(jkωL)`). Eligibility is detected structurally from
+the constant stamps and a trace of every device kernel. The factored or
+preconditioned reduced Jacobian is the exact Schur complement of the full one
+(singular exactly when it is), so Josephson and inductive circuits are solved
+with close to node-voltage problem sizes. Newton itself is unchanged: iterates,
+residuals, line search and convergence are those of the full formulation, and
+`state`, `residual`, `residual_norm` and the (lazy) `jacobian` have the same
+layout and meaning as with `reduce=:none`, which solves every linear system in
+the full formulation. Voltage-defined and current-controlled branches (V, E,
+H, nonlinear inductors) keep their unknowns. The integral-state harmonics of
+an initial guess are first made consistent with its node voltages.
+`solver=:auto` compares `direct_limit` with the full size `n·(2H+1)`, so
+reduction does not change the selected solver. Multi-tone HB and the nodal
+`HBProblem` are not reduced.
+
+`backend=:native` uses this solver and accepts no nonempty `backend_options`.
+Other backends are dispatched through the optional backend interface.
 
 Residual tolerances use the declared row scales, not waveform error bounds.
 Convergence does not certify dynamical stability or harmonic truncation error.
@@ -309,8 +404,18 @@ Unsupported phase trajectories and convergence failures are explicit errors.
 function solve_hb(p::NonlinearHBProblem;initial=nothing,operating_point=nothing,
         atol=1e-10,rtol=1e-8,maxiter=80,max_backtracks=40,solver=:auto,
         continuation=:auto,direct_limit=2000,gmres_memory=50,gmres_itmax=500,
-        continuation_steps=200,store_jacobian=:auto,dense_jacobian_limit=2000,
-        harmonic_steps=nothing,threads=:auto)
+        continuation_steps=200,store_jacobian=:lazy,dense_jacobian_limit=2000,
+        harmonic_steps=nothing,threads=:auto,reduce=:auto,backend=:native,backend_options=NamedTuple())
+    backend isa Symbol || throw(ArgumentError("HB backend must be a Symbol"))
+    reduce in (:auto, :none) || throw(ArgumentError("HB reduce must be :auto or :none"))
+    if backend !== :native
+        return CircuitDynamics._solve_hb_backend(Val(backend), p; initial, operating_point,
+            atol, rtol, maxiter, max_backtracks, solver, continuation, direct_limit,
+            gmres_memory, gmres_itmax, continuation_steps, store_jacobian,
+            dense_jacobian_limit, harmonic_steps, threads, backend_options)
+    end
+    isempty(backend_options) || throw(ArgumentError("backend=:native does not accept backend_options"))
+    limit = _hb_jacobian_options(store_jacobian, dense_jacobian_limit)
     c=p.circuit
     n,h = length(c.unknown_names),p.harmonics
     if harmonic_steps !== nothing
@@ -319,7 +424,7 @@ function solve_hb(p::NonlinearHBProblem;initial=nothing,operating_point=nothing,
         for hs in _hb_harmonic_stages(harmonic_steps,h)
             stage = solve_hb(_hb_truncated_problem(p,hs);initial,operating_point,atol,rtol,
                 maxiter,max_backtracks,solver,continuation,direct_limit,gmres_memory,gmres_itmax,
-                continuation_steps,store_jacobian=:sparse,threads)
+                continuation_steps,store_jacobian=:lazy,threads,reduce)
             initial = stage.state
         end
     end
@@ -327,11 +432,52 @@ function solve_hb(p::NonlinearHBProblem;initial=nothing,operating_point=nothing,
     scales = repeat(c.row_scales,2h+1)
     options = _hb_newton_options(atol,rtol,maxiter,max_backtracks,
         norm(hb_coordinates(p.source)./scales,Inf))
+    if reduce === :auto
+        reduced = _hb_solve_reduced(p,X;options,solver,continuation,direct_limit,gmres_memory,
+            gmres_itmax,continuation_steps,store_jacobian,limit,threads)
+        reduced === nothing || return reduced
+    end
     e = _hb_engine(p;threads)
     run = _hb_drive!(e,hb_coordinates(X);solver,continuation,options...,direct_limit,
         gmres_memory,gmres_itmax,continuation_steps)
-    J = _hb_store_jacobian(e,store_jacobian,_hb_integer(dense_jacobian_limit,"dense_jacobian_limit"))
-    _hb_check_converged!(e,run,J)
+    assembled = _hb_check_converged!(e,run)
+    J = _hb_store_jacobian(e,store_jacobian,limit; assembled)
+    state = hb_coefficients(run.x,n,h)
+    samples = reshape(run.x,n,2h+1)*p.synthesis'
+    for b in c.blocks
+        _branch_hb_solution_check(b.instance.implementation, b, state, samples)
+    end
+    residual = hb_coefficients(run.residual,n,h)
+    return NonlinearHBResult(c,p,p.f0,state,residual,run.residual_norm,run.iterations,
+        true,run.tolerance,p.samples,J,run.solver,run.linear.linear_iterations,
+        run.continuation_steps)
+end
+# Reduced-formulation solve (see `solve_hb`): a result, or `nothing` when no
+# unknown is eligible (or a non-proven plan failed; the caller then solves the
+# full formulation).
+function _hb_solve_reduced(p::NonlinearHBProblem,X;options,solver,continuation,direct_limit,
+        gmres_memory,gmres_itmax,continuation_steps,store_jacobian,limit,threads)
+    c,h = p.circuit,p.harmonics
+    n = length(c.unknown_names)
+    plan = _hb_reduction_plan(c,p.terms)
+    plan === nothing && return nothing
+    e = try
+        _HBReducedEngine(_hb_engine(p;threads,preconditioner=false),plan)
+    catch err
+        err isa ArgumentError || rethrow()
+        return nothing
+    end
+    run = try
+        _hb_drive!(e,_hb_consistent!(hb_coordinates(X),e);solver,continuation,options...,
+            direct_limit,gmres_memory,gmres_itmax,continuation_steps)
+    catch err
+        # A structure traced along control flow that depends on the state is
+        # proven only on that path: retry such plans in the full formulation.
+        err isa NonlinearConvergenceError && !plan.strict || rethrow()
+        return nothing
+    end
+    _hb_check_converged!(e,run)
+    J = _hb_store_jacobian(e.full,store_jacobian,limit)
     state = hb_coefficients(run.x,n,h)
     samples = reshape(run.x,n,2h+1)*p.synthesis'
     for b in c.blocks

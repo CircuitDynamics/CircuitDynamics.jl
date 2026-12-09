@@ -2,7 +2,13 @@ using TOML
 using Statistics
 
 const PROTOCOL_VERSION = 1
+# The two independent packages: they build the HB references and define the
+# budget-matched pair. CircuitDynamics with its JosephsonCircuits HB backend is
+# a third timed engine, judged against the same references (HB cases only).
 const BACKENDS = (:circuitdynamics, :josephson)
+const ENGINES = (BACKENDS..., :circuitdynamics_josephson)
+
+engines_for(analysis) = analysis == "hb" ? ENGINES : BACKENDS
 
 function positive_number(value, label)
     value isa Real && !(value isa Bool) && isfinite(value) && value > 0 ||
@@ -182,20 +188,21 @@ function comparison_row(name, analysis, candidates, confidence; smoke=false)
         "reference_confident" => confidence["passed"],
     )
     if smoke
-        for backend in BACKENDS
+        for backend in engines_for(analysis)
             eligible = filter(c -> c["backend"] == string(backend) && c["passed"], candidates)
             isempty(eligible) || (row["$(backend)_normalized_error"] =
                 minimum(c["normalized_error"] for c in eligible))
         end
         return row
     end
-    for backend in BACKENDS
+    for backend in engines_for(analysis)
         chosen = fastest_accepted(filter(c -> c["backend"] == string(backend), candidates))
         isnothing(chosen) && continue
         prefix = string(backend)
         for key in ("warm_seconds", "warm_min_seconds", "warm_max_seconds", "warm_bytes",
                     "warm_gc_seconds", "preparation_seconds", "solve_seconds",
-                    "normalized_error", "tolerance", "cold_wall_seconds")
+                    "normalized_error", "tolerance", "cold_wall_seconds",
+                    "cold_first_call_seconds", "cold_package_load_seconds")
             haskey(chosen, key) && (row["$(prefix)_$key"] = chosen[key])
         end
     end
@@ -204,6 +211,13 @@ function comparison_row(name, analysis, candidates, confidence; smoke=false)
         row["status"] = "budget_matched"
         row["speed_ratio_josephson_over_circuitdynamics"] =
             row["josephson_warm_seconds"] / row["circuitdynamics_warm_seconds"]
+        # Warm-time ratios against the third engine, when it has an accepted candidate.
+        if haskey(row, "circuitdynamics_josephson_warm_seconds")
+            row["speed_ratio_josephson_over_circuitdynamics_josephson"] =
+                row["josephson_warm_seconds"] / row["circuitdynamics_josephson_warm_seconds"]
+            row["speed_ratio_circuitdynamics_josephson_over_circuitdynamics"] =
+                row["circuitdynamics_josephson_warm_seconds"] / row["circuitdynamics_warm_seconds"]
+        end
     elseif !smoke && confidence["passed"]
         row["status"] = "no_accepted_candidate"
     end

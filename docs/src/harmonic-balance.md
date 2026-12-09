@@ -57,7 +57,10 @@ gives the minimal ``N \ge 2H + 1``. An explicit `samples=N` must satisfy
   evaluator computes ``q`` and ``f`` per sample, and a forward FFT projects them
   and applies ``i\omega_k`` to the charge. Cost ``O(N\cdot\text{devices} + n N \log N)``.
 - `solver=:direct` assembles the sparse real-coordinate HB Jacobian and
-  factors it with KLU.
+  factors it with KLU. The sparsity pattern is built once per solve (again only
+  if more device entries become time varying) and the values are refilled in
+  place each Newton iteration, so later iterations (and
+  continuation steps) only refactor numerically, reusing the symbolic analysis.
 - `solver=:krylov` uses inexact Newton with restarted GMRES and a right
   preconditioner that is block diagonal in the harmonics
   (``\bar G + i\omega_k \bar C`` with time-averaged device Jacobians). A stalled
@@ -70,8 +73,73 @@ Newton accepts a solution when the scaled residual infinity norm is at most
 `atol + rtol·max(1, ‖source‖)`, with Armijo backtracking; domain-invalid trial
 points are rejected. Failures raise [`NonlinearConvergenceError`](@ref) with
 the reason (`:domain`, `:maxiter`, `:line_search`, `:singular`,
-`:continuation`). The converged Jacobian (`result.jacobian`) is checked for
-singularity and stored dense up to 2000 coordinates, sparse above.
+`:continuation`). The converged Jacobian is checked for singularity even when
+its result storage is lazy.
+
+### Reduced unknowns
+
+By default (`reduce=:auto`) every Newton linear system is solved in a reduced
+set of Fourier unknowns, an exact reformulation of the same equations:
+
+- **Explicit branch currents** are eliminated at every harmonic. A branch row of
+  the form ``\dot q(y) + a\,i + h(y) = 0`` with constant ``a`` (``q`` and ``h``
+  independent of ``i``), whose current enters other rows only through constant
+  coefficients, is added into those (KCL) rows; ``\Delta i`` is recovered from
+  its own row. Josephson junctions, diodes, current–charge laws and
+  `@device` elements with such a current state qualify.
+- **Integral states** keep only their DC component. Rows
+  ``C\,\dot z + F_{zz} z + F x = 0`` with constant coefficients give the other
+  harmonics in closed form, ``z_k = -(i\omega_k C + F_{zz})^{-1} F x_k``: the
+  Josephson phase (``\delta_k = V_k/(i k\omega\bar\varphi)``), inductor currents
+  (``I_k = V_k/(i k \omega L)``), coupled inductors through the inverse inductance
+  matrix, and linear flux or charge states of `@device` elements.
+
+Eligibility is detected from the structure of the compiled circuit (constant
+stamps and a trace of every device kernel), not from device names. V, E and H
+branches, nonlinear inductors and states that steer the kernel's control flow
+keep their unknowns. The reduced Jacobian is the exact Schur complement of the
+full one, so it is singular exactly when the full Jacobian is (floating DC
+gauges and superconducting loops are still rejected), and the DC rows are
+unchanged. Newton iterates, residuals, line search and convergence are those
+of the full formulation: `result.state`, `residual`, `residual_norm` and
+`jacobian` cover all unknowns with the same layout and meaning, and iteration
+counts match. On a 16-junction ladder at ``H = 15`` the factored Jacobian has
+574 instead of 1550 real coordinates. `reduce=:none` solves the full
+formulation; `solver=:auto` decides with the full size ``n(2H+1)`` in both
+cases. Multi-tone HB and the nodal `HBProblem` are not reduced.
+
+### Result Jacobians
+
+All native HB frontends (general MNA, nodal and multi-tone) default to
+`store_jacobian=:lazy`. `result.jacobian` remains an
+`AbstractMatrix{Float64}` in the real Fourier coordinates below. Reading the
+property, its `size` or its `eltype` does not materialize it. Entry access,
+matrix operations, `lu`, `factorize`, `Matrix`, `copy` or `sparse` materialize
+and cache the Jacobian on first use. `hb_jacobian(result)` always returns an
+**owned materialized copy**: modifying that copy does not modify the result.
+`copy(result.jacobian)` and `sparse(result.jacobian)` also return owned matrices.
+
+Lazy storage snapshots the converged derivative data, including nonlinear
+storage and linear blocks. Later changes to `result.state`, nodal
+`result.voltage`, problem arrays, or a reused nodal workspace do not change
+the stored linearization. Re-solve to obtain a new linearization.
+Materialization is dense up to `dense_jacobian_limit=2000` real coordinates,
+sparse above. To request eager storage explicitly, use
+`store_jacobian=:auto` (the same threshold), `:dense` or `:sparse`.
+
+Lazy storage does **not** make Newton or its safety checks lazy. The direct
+solver still assembles and factors sparse Jacobians for Newton steps. Direct
+general MNA and multi-tone solves also refactor the converged Jacobian
+numerically in the Newton factorization; this singularity check is reused by
+the lazy result, with dense conversion deferred. A factorization already valid
+at exactly the converged iterate is not repeated. With `reduce=:auto` these
+checks factor (or probe) the reduced Jacobian, which is singular exactly when
+the full one is, and the lazy result keeps derivative snapshots of the full
+Jacobian. Krylov solves instead check
+preconditioner pivots and a deterministic GMRES probe, without assembling the
+full converged matrix; only when that check fails on a direct-sized problem
+(``n(2H + 1) \le 4 \cdot`` `direct_limit`) does a sparse factorization decide.
+Their lazy results retain per-sample derivative snapshots until matrix access.
 
 ### Initial guesses and continuation
 

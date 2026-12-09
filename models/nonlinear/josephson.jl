@@ -3,6 +3,22 @@ export JosephsonJunction, REDUCED_FLUX_QUANTUM
 """Reduced flux quantum `Φ₀/2π = ħ/2e` (Wb), relating Josephson phase and voltage (`v = Φ₀/2π · dδ/dt`)."""
 const REDUCED_FLUX_QUANTUM = 2.067833848e-15/(2π)
 
+struct _JosephsonKernel <: Function
+    critical_current::Float64
+    resistance::Float64
+    capacitance::Float64
+    phi_bar::Float64
+end
+
+function (k::_JosephsonKernel)(y)
+    v,i,d = y[1],y[2],y[3]
+    sn,cs = sincos(d)
+    ic,r,c,phi = k.critical_current,k.resistance,k.capacitance,k.phi_bar
+    return (SVector(c*v,phi*d),SVector(ic*sn+v/r-i,-v),
+        SMatrix{2,3}(c,0.0,0.0,0.0,0.0,phi),
+        SMatrix{2,3}(1/r,-1.0,-1.0,0.0,ic*cs,0.0))
+end
+
 """
 RCSJ: i=Ic*sin(delta)+v/R+C*vdot; v=phi_bar*deltadot.
 Phase is an actual radian unknown, not a voltage proxy. Stationary DC/AC and
@@ -14,13 +30,7 @@ function JosephsonJunction(; phi_bar=REDUCED_FLUX_QUANTUM, kw...)
     ic, r, c = critical_current, resistance, capacitance
     phi = _check_real(phi_bar,"reduced flux quantum";minimum=0,strict=true)
     phase = ConstitutiveQuantity("phase",:phase,:radian)
-    kernel = function(y)
-        v,i,d = y[1],y[2],y[3]
-        sn,cs = sincos(d)
-        (SVector(c*v,phi*d),SVector(ic*sn+v/r-i,-v),
-         SMatrix{2,3,Float64}(c,0.0,0.0,0.0,0.0,phi),
-         SMatrix{2,3,Float64}(1/r,-1.0,-1.0,0.0,ic*cs,0.0))
-    end
+    kernel = _JosephsonKernel(ic,r,c,phi)
     return BranchConstitutive([_nl_v(),_nl_i(),phase],[_nl_i(),_nl_v()],
         [_nl_q(),_nl_flux()],c>0 ? [1,3] : [3],kernel;
         energy_kernel=y->c*y[1]^2/2+phi*ic*(1-cos(y[3])),

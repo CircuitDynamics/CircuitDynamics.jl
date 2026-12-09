@@ -352,6 +352,46 @@ function Base.showerror(io::IO, error::HBConvergenceError)
           error.residual_norm, ": ", error.message)
 end
 
+mutable struct _HBLazyJacobian{F} <: AbstractMatrix{Float64}
+    dimension::Int
+    builder::Union{Nothing,F}
+    cache::Union{Nothing,Matrix{Float64},SparseMatrixCSC{Float64,Int}}
+    lock::ReentrantLock
+end
+
+_HBLazyJacobian(dimension, builder) = _HBLazyJacobian(dimension, builder, nothing, ReentrantLock())
+
+function _hb_materialize(J::_HBLazyJacobian)
+    lock(J.lock) do
+        if J.cache === nothing
+            J.cache = J.builder()
+            J.builder = nothing
+        end
+        return J.cache
+    end
+end
+
+Base.size(J::_HBLazyJacobian) = (J.dimension, J.dimension)
+Base.getindex(J::_HBLazyJacobian, i::Int, j::Int) = getindex(_hb_materialize(J), i, j)
+Base.setindex!(J::_HBLazyJacobian, value, i::Int, j::Int) =
+    setindex!(_hb_materialize(J), value, i, j)
+Base.copy(J::_HBLazyJacobian) = copy(_hb_materialize(J))
+Base.Matrix(J::_HBLazyJacobian) = Matrix(_hb_materialize(J))
+Base.Matrix{T}(J::_HBLazyJacobian) where {T} = Matrix{T}(_hb_materialize(J))
+Base.:(\)(J::_HBLazyJacobian, rhs::AbstractVecOrMat) = _hb_materialize(J) \ rhs
+Base.:*(J::_HBLazyJacobian, rhs::AbstractVector) = _hb_materialize(J) * rhs
+Base.all(f::Function, J::_HBLazyJacobian; dims=:) = all(f, _hb_materialize(J); dims)
+LinearAlgebra.mul!(y::AbstractVector, J::_HBLazyJacobian, x::AbstractVector) =
+    mul!(y, _hb_materialize(J), x)
+LinearAlgebra.mul!(y::AbstractVector, J::_HBLazyJacobian, x::AbstractVector,
+                   alpha::Number, beta::Number) =
+    mul!(y, _hb_materialize(J), x, alpha, beta)
+LinearAlgebra.lu(J::_HBLazyJacobian; kwargs...) = lu(_hb_materialize(J); kwargs...)
+LinearAlgebra.factorize(J::_HBLazyJacobian) = factorize(_hb_materialize(J))
+LinearAlgebra.norm(J::_HBLazyJacobian, p::Real=2) = norm(_hb_materialize(J), p)
+SparseArrays.sparse(J::_HBLazyJacobian) = copy(sparse(_hb_materialize(J)))
+SparseArrays.nnz(J::_HBLazyJacobian) = nnz(sparse(_hb_materialize(J)))
+
 """
 Result of a converged solve. `voltage` and `residual` are complex Fourier
 matrices, `residual_norm` is the real-coordinate infinity norm, `iterations`
@@ -360,14 +400,15 @@ derivative of nodal current residual with respect to voltage. `converged` is
 true only when the residual satisfies `tolerance`; failed solves throw.
 
 For `n` nodes and `H` harmonics, `jacobian` is a real
-`n*(2H+1) × n*(2H+1)` matrix. Both its current-residual rows and voltage columns
-use `[DC(all nodes); real(harmonic 1)(all nodes); imag(harmonic 1)(all nodes);
-real(harmonic 2)(all nodes); imag(harmonic 2)(all nodes); ...]`.
-Use the exported `hb_coordinates`/`hb_coefficients` to pack/unpack this layout.
+`n*(2H+1) × n*(2H+1)` matrix, lazy by default. Both its current-residual rows
+and voltage columns use `[DC(all nodes); real(harmonic 1)(all nodes);
+imag(harmonic 1)(all nodes); real(harmonic 2)(all nodes); ...]`.
+Use `hb_coordinates`/`hb_coefficients` to pack/unpack this layout, and
+`hb_jacobian(result)` for an owned materialized matrix.
 An injected current perturbation satisfies `jacobian * δvoltage = δsource`.
 Coordinates are Fourier coefficients, not peak/RMS or power-wave amplitudes.
 """
-struct HBResult
+struct HBResult{J<:AbstractMatrix{Float64}}
     f0::Float64
     voltage::Matrix{ComplexF64}
     residual::Matrix{ComplexF64}
@@ -376,7 +417,7 @@ struct HBResult
     converged::Bool
     tolerance::Float64
     samples::Int
-    jacobian::Matrix{Float64}
+    jacobian::J
 end
 
 function _hb_voltage!(ws, voltage)
@@ -394,7 +435,8 @@ end
     solve_hb(problem; initial=nothing, workspace=nothing, atol=1e-10,
              rtol=1e-8, maxiter=80, max_backtracks=40, armijo=1e-4,
              solver=:auto, direct_limit=2000, gmres_memory=50, gmres_itmax=500,
-             continuation=:none, continuation_steps=200, threads=:auto)
+             continuation=:none, continuation_steps=200, threads=:auto,
+             store_jacobian=:lazy, dense_jacobian_limit=2000)
 
 Damped Newton with an analytic real-coordinate Jacobian and backtracking, on
 the shared FFT harmonic-balance engine (the nodal admittance is an exact
@@ -412,12 +454,17 @@ GMRES (see `solve_hb(::NonlinearHBProblem)`), `:auto` picks direct when
 `nodes*(2H+1) <= direct_limit`. `continuation=:auto|:always` enables source-
 amplitude continuation (off by default for the nodal frontend). `threads`
 controls threaded per-sample device evaluation (`:auto` above a size threshold).
-The returned `jacobian` is always the dense real-coordinate matrix.
+The returned `jacobian` is a lazy real-coordinate matrix by default.
+`store_jacobian=:auto|:dense|:sparse` requests eager storage; `:auto` stores
+dense up to `dense_jacobian_limit`, sparse above. `hb_jacobian(result)` always
+returns an owned materialized matrix.
 """
 function solve_hb(problem::HBProblem; initial=nothing, workspace=nothing,
                   atol=1e-10, rtol=1e-8, maxiter=80, max_backtracks=40, armijo=1e-4,
                   solver=:auto, direct_limit=2000, gmres_memory=50, gmres_itmax=500,
-                  continuation=:none, continuation_steps=200, threads=:auto)
+                  continuation=:none, continuation_steps=200, threads=:auto,
+                  store_jacobian=:lazy, dense_jacobian_limit=2000)
+    limit = _hb_jacobian_options(store_jacobian, dense_jacobian_limit)
     absolute = _check_real(atol, "atol"; minimum=0, bool=true)
     relative = _check_real(rtol, "rtol"; minimum=0, bool=true)
     iterations = _hb_integer(maxiter, "maxiter")
@@ -443,7 +490,7 @@ function solve_hb(problem::HBProblem; initial=nothing, workspace=nothing,
     return HBResult(problem.f0, hb_coefficients(run.x, ws.nodes, ws.harmonics),
                     hb_coefficients(run.residual, ws.nodes, ws.harmonics),
                     run.residual_norm, run.iterations, true, tolerance, ws.samples,
-                    Matrix(_hb_assemble(ws.engine)))
+                    _hb_store_jacobian(ws.engine, store_jacobian, limit))
 end
 
 _hb_nodal_reason(reason::Symbol) = reason === :singular ? :singular_jacobian :
@@ -489,7 +536,7 @@ function hb_jacobian(problem::HBProblem, voltage; workspace=nothing)
     ws = _hb_workspace(problem, workspace)
     _hb_voltage!(ws, voltage)
     _hb_residual!(ws.residual, ws.engine, ws.x; jacobian=true)
-    return Matrix(_hb_assemble(ws.engine))
+    return Matrix(_hb_assemble!(ws.engine))
 end
 
 hb_jacobian(result::HBResult) = copy(result.jacobian)

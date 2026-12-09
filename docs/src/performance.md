@@ -133,11 +133,16 @@ serial run.
 about 20 ms (see [Harmonic balance](harmonic-balance.md#Performance)).
 
 **Comparison with JosephsonCircuits.jl.** On pumped Josephson-junction
-circuits, JosephsonCircuits.jl 0.5.4 is currently 2.7–12× faster than
-CircuitDynamics.jl at matched output accuracy; on linear AC ladders the two
-are within 1.6× of each other up to 8 cells. The
+circuits, JosephsonCircuits.jl 0.5.4 is currently 1.5–8.2× faster than the
+native CircuitDynamics.jl HB solver at matched output accuracy (1.5× on the
+64-junction ladder at 15 harmonics). The optional
+[JosephsonCircuits backend](josephson-backend.md) returns the same solutions
+as the native solver but is currently 3.7–8.6× slower than calling
+JosephsonCircuits.jl 0.5.4 directly, and slower than the native solver on most
+of these circuits. On linear AC ladders the two packages are within 2.5× of
+each other in either direction up to 8 cells. The
 [comparison record](https://github.com/itstorque/CircuitDynamics.jl/blob/main/docs/benchmarks/josephson-circuits-comparison.md)
-gives the method, the full results and a profile of where the
+gives the method, the full three-way results and a breakdown of where the
 harmonic-balance time goes.
 
 **Model reduction.** PRIMA reduces a 316×316 RC mesh to an order-32 model whose
@@ -177,7 +182,7 @@ for the options.
 | `benchmark/latency_mor.jl` | partitioned refactorization, bypass, reduced TD |
 | `benchmark/prima_mesh.jl` | PRIMA on a large RC mesh |
 | `benchmark/output_selection.jl` | output-driven pruning and PRIMA blocks |
-| `benchmark/josephson_circuits/run.jl` | budget-matched comparison with JosephsonCircuits.jl (separate environment) |
+| `benchmark/josephson_circuits/run.jl` | budget-matched comparison with JosephsonCircuits.jl and the JosephsonCircuits HB backend (separate environments) |
 | `app/latency.jl`, `app/latency_using.jl`, `app/latency_decks.jl`, `app/latency_cold.jl` | start-up latency (`latency_cold.jl`: fresh processes per deck, optionally with a system image) |
 | `test/performance/` | allocation, scaling-exponent and threading gates run by the test suite |
 

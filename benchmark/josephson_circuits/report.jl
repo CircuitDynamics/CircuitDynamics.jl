@@ -4,20 +4,21 @@ html_escape(value) = replace(string(value), '&' => "&amp;", '<' => "&lt;",
     '>' => "&gt;", '"' => "&quot;", '\'' => "&#39;")
 csv_escape(value) = "\"" * replace(string(value), "\"" => "\"\"") * "\""
 
-const REPORT_COLUMNS = [
-    "case", "analysis", "status", "validation_passed", "reference_kind", "reference_confident",
-    "circuitdynamics_warm_seconds", "josephson_warm_seconds",
-    "speed_ratio_josephson_over_circuitdynamics",
-    "circuitdynamics_preparation_seconds", "josephson_preparation_seconds",
-    "circuitdynamics_solve_seconds", "josephson_solve_seconds",
-    "circuitdynamics_warm_min_seconds", "josephson_warm_min_seconds",
-    "circuitdynamics_warm_max_seconds", "josephson_warm_max_seconds",
-    "circuitdynamics_warm_bytes", "josephson_warm_bytes",
-    "circuitdynamics_warm_gc_seconds", "josephson_warm_gc_seconds",
-    "circuitdynamics_normalized_error", "josephson_normalized_error",
-    "circuitdynamics_tolerance", "josephson_tolerance",
-    "circuitdynamics_cold_wall_seconds", "josephson_cold_wall_seconds",
-]
+const REPORT_COLUMNS = vcat(
+    ["case", "analysis", "status", "validation_passed", "reference_kind", "reference_confident"],
+    ["$(engine)_warm_seconds" for engine in ENGINES],
+    ["speed_ratio_josephson_over_circuitdynamics",
+     "speed_ratio_josephson_over_circuitdynamics_josephson",
+     "speed_ratio_circuitdynamics_josephson_over_circuitdynamics"],
+    ["$(engine)_$key" for key in ("preparation_seconds", "solve_seconds", "warm_min_seconds",
+        "warm_max_seconds", "warm_bytes", "warm_gc_seconds", "normalized_error", "tolerance",
+        "cold_wall_seconds", "cold_first_call_seconds", "cold_package_load_seconds")
+        for engine in ENGINES],
+)
+# Engine => (label, bar colour, colour name).
+const ENGINE_LABELS = Dict("circuitdynamics" => ("CircuitDynamics", "#2563eb", "blue"),
+    "josephson" => ("JosephsonCircuits", "#ea580c", "orange"),
+    "circuitdynamics_josephson" => ("CircuitDynamics with the JosephsonCircuits backend", "#16a34a", "green"))
 
 function write_csv(path, rows; columns=REPORT_COLUMNS)
     open(path, "w") do io
@@ -31,16 +32,20 @@ end
 function timing_svg(rows)
     measured = filter(row -> get(row, "status", "") == "budget_matched", rows)
     isempty(measured) && return "<p>No verified performance ratios are available.</p>"
-    width, height = 800, 70 + 70length(measured)
-    limit = maximum(max(row["circuitdynamics_warm_seconds"], row["josephson_warm_seconds"]) for row in measured)
+    width, height = 800, 70 + 95length(measured)
+    limit = maximum(maximum(get(row, "$(engine)_warm_seconds", 0.0) for engine in ENGINES)
+        for row in measured)
     io = IOBuffer()
     print(io, "<svg viewBox=\"0 0 $width $height\" role=\"img\" aria-label=\"Verified warm end-to-end timings\">")
-    print(io, "<text x=\"200\" y=\"20\">Blue: CircuitDynamics; orange: JosephsonCircuits. Fresh preparation + solve.</text>")
+    legend = join(("$(ENGINE_LABELS[string(e)][3]): $(ENGINE_LABELS[string(e)][1])" for e in ENGINES), "; ")
+    print(io, "<text x=\"5\" y=\"20\">$(html_escape(legend)). Fresh preparation + solve.</text>")
     for (i, row) in enumerate(measured)
-        y = 45 + 70(i - 1)
+        y = 45 + 95(i - 1)
         print(io, "<text x=\"5\" y=\"$(y + 12)\">$(html_escape(row["case"]))</text>")
-        for (offset, backend, color) in ((0, "circuitdynamics", "#2563eb"), (25, "josephson", "#ea580c"))
-            seconds = row["$(backend)_warm_seconds"]
+        for (offset, engine) in zip((0, 25, 50), string.(ENGINES))
+            haskey(row, "$(engine)_warm_seconds") || continue
+            color = ENGINE_LABELS[engine][2]
+            seconds = row["$(engine)_warm_seconds"]
             bar = 450seconds / limit
             label = @sprintf("%.4g ms", 1000seconds)
             print(io, "<rect x=\"200\" y=\"$(y + offset)\" width=\"$bar\" height=\"18\" fill=\"$color\"/>",
@@ -65,6 +70,8 @@ function write_reports(directory, rows, manifest)
             "<code>$(html_escape(manifest["source_revision"]))</code>.</p>")
         print(io, """<p>Ratios require both backends to meet the same physical output budget,
         pass independent physical audits, and have verified reference confidence.
+        On HB cases, CircuitDynamics with its JosephsonCircuits backend is a third engine
+        judged against the same references; its ratios are reported when it is also accepted.
         This is budget-matched accuracy, not a claim of identical measured errors.
         Warm timings include fresh circuit preparation and solving, not reuse of a converged pump.
         Cold wall time is a separate process containing exactly one analysis.

@@ -9,6 +9,11 @@ include("worker.jl")
 
 const ROOT = normpath(joinpath(@__DIR__, "..", ".."))
 const JC_ENV = joinpath(@__DIR__, "josephson_env")
+# CircuitDynamics (this checkout) plus the upstream JosephsonCircuits revision
+# required by `solve_hb(...; backend=:josephson)`.
+const JC_BACKEND_ENV = joinpath(@__DIR__, "josephson_backend_env")
+const ENGINE_PROJECTS = Dict("circuitdynamics" => ROOT, "josephson" => JC_ENV,
+    "circuitdynamics_josephson" => JC_BACKEND_ENV)
 # Everything that can change what `using CircuitDynamics` loads or computes.
 const SOLVER_PATHS = ["src", "ext", "models", "helpers", "Project.toml"]
 
@@ -90,7 +95,7 @@ solver_tree_ids(revision) =
 
 function harness_hashes()
     files = filter(path -> endswith(path, ".jl"), readdir(@__DIR__; join=true))
-    push!(files, joinpath(JC_ENV, "Project.toml"))
+    push!(files, joinpath(JC_ENV, "Project.toml"), joinpath(JC_BACKEND_ENV, "Project.toml"))
     return Dict(relpath(path, ROOT) => bytes2hex(sha256(read(path))) for path in files)
 end
 
@@ -135,7 +140,7 @@ function launch_worker(config, request, directory, tag)
         throw(ArgumentError("worker artifacts already exist for $tag"))
     request["output"] = result_path
     write_toml(request_path, request)
-    project = request["backend"] == "circuitdynamics" ? ROOT : JC_ENV
+    project = ENGINE_PROJECTS[request["backend"]]
     command = `$(config.julia) --startup-file=no --threads=$(config.threads) --project=$project $(@__FILE__) --worker $request_path`
     command = addenv(command, "JULIA_NUM_THREADS" => string(config.threads),
         "OPENBLAS_NUM_THREADS" => string(config.threads), "OMP_NUM_THREADS" => string(config.threads),
@@ -231,7 +236,8 @@ function benchmark_case(config, case, directory)
     candidates = Dict{String,Any}[]
     tolerances = config.mode == "smoke" || metadata["analysis"] == "ac" ?
         [minimum(config.tolerances)] : config.tolerances
-    for backend in BACKENDS, (index, tolerance) in enumerate(tolerances)
+    engines = engines_for(metadata["analysis"])
+    for backend in engines, (index, tolerance) in enumerate(tolerances)
         mode = config.mode == "smoke" ? "validate" : "warm"
         result = launch_worker(config, make_request(config, case, backend, mode, tolerance),
             directory, "$(backend)-candidate-$index")
@@ -254,7 +260,7 @@ function benchmark_case(config, case, directory)
         push!(candidates, candidate)
     end
     if config.mode != "smoke" && confidence["passed"]
-        for backend in BACKENDS
+        for backend in engines
             selected = fastest_accepted(filter(c -> c["backend"] == string(backend), candidates))
             isnothing(selected) && continue
             cold = launch_worker(config, make_request(config, case, backend, "cold", selected["tolerance"]),
@@ -262,6 +268,9 @@ function benchmark_case(config, case, directory)
             if cold["status"] == "ok" && solution_error(read_solution(cold["solution"]), reference,
                 metadata["analysis"]; reltol=config.output_reltol) <= 1
                 selected["cold_wall_seconds"] = cold["process_wall_seconds"]
+                # In-process first analysis (compilation included) and package import time.
+                selected["cold_first_call_seconds"] = cold["end_to_end_seconds"]
+                selected["cold_package_load_seconds"] = cold["package_load_seconds"]
             else
                 selected["status"] = "cold_accuracy_or_execution_failure"
                 for candidate in candidates
@@ -276,7 +285,7 @@ function benchmark_case(config, case, directory)
     row = comparison_row(metadata["name"], metadata["analysis"], candidates, confidence;
         smoke=config.mode == "smoke")
     row["validation_passed"] = confidence["passed"] &&
-        all(backend -> any(c -> c["backend"] == string(backend) && c["passed"], candidates), BACKENDS)
+        all(backend -> any(c -> c["backend"] == string(backend) && c["passed"], candidates), engines)
     config.mode == "smoke" &&
         (row["status"] = row["validation_passed"] ? "validation_passed" : "validation_failed")
     return row, candidates
@@ -321,6 +330,13 @@ function main(args=ARGS)
     jc_manifest = joinpath(JC_ENV, "Manifest.toml")
     isfile(jc_manifest) || error("Josephson environment is missing; run benchmark/josephson_circuits/setup.jl")
     manifest["josephson_manifest_sha256"] = bytes2hex(sha256(read(jc_manifest)))
+    if any(c -> JosephsonBenchmarkModels.case_metadata(c)["analysis"] == "hb", cases)
+        backend_manifest = joinpath(JC_BACKEND_ENV, "Manifest.toml")
+        isfile(backend_manifest) ||
+            error("JosephsonCircuits backend environment is missing; run benchmark/josephson_circuits/setup.jl")
+        manifest["josephson_backend_manifest_sha256"] = bytes2hex(sha256(read(backend_manifest)))
+        manifest["josephson_backend_revision"] = JosephsonBenchmarkModels.JC_BACKEND_REVISION
+    end
     cd_manifest = joinpath(ROOT, "Manifest.toml")
     isfile(cd_manifest) &&
         (manifest["circuitdynamics_manifest_sha256"] = bytes2hex(sha256(read(cd_manifest))))
@@ -340,7 +356,7 @@ function main(args=ARGS)
         columns=["case", "backend", "status", "passed", "tolerance", "normalized_error",
             "warm_seconds", "warm_min_seconds", "warm_max_seconds", "warm_bytes", "warm_gc_seconds",
             "preparation_seconds", "solve_seconds", "cold_wall_seconds",
-            "result", "stderr", "error", "rejection_reason"])
+            "cold_first_call_seconds", "cold_package_load_seconds", "result", "stderr", "error", "rejection_reason"])
     write_reports(output, rows, manifest)
     println("Report: ", joinpath(output, "report.html"))
     return all(row -> row["validation_passed"], rows) ? 0 : 1
