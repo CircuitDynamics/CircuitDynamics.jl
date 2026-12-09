@@ -480,7 +480,7 @@ end
 
 function _spice_real_value(x, context)
     x isa AbstractArray && throw(ArgumentError("$context must be a scalar"))
-    v = _sp_real(x, context)
+    v = Float64(_sp_real(x, context))::Float64
     isfinite(v) || throw(ArgumentError("$context is not finite"))
     return v
 end
@@ -505,7 +505,9 @@ _spice_string(e::_SNum) = repr(e.value)
 _spice_string(e::_SVar) = e.name
 _spice_string(e::_SProbe) = string(e.kind, "(", join(e.args, ","), ")")
 function _spice_string(e::_SCall)
-    args = _spice_string.(e.args)
+    # Typed: broadcasting this recursive method computes its element type with
+    # run-time inference in every session.
+    args = String[_spice_string(a) for a in e.args]
     e.name == "neg" && return "(-$(args[1]))"
     e.name == "!" && return "(!$(args[1]))"
     length(args) == 2 && e.name in _SPICE_OPERATORS && return "($(args[1])$(e.name)$(args[2]))"

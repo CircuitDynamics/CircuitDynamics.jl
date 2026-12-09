@@ -55,13 +55,14 @@ function _copy_meta_component(m::MetaComponent, memo::_SnapshotMemo)
 end
 
 function _copy_model_instance(m, memo::Union{Nothing,_SnapshotMemo}=nothing)
-    implementation = m.implementation isa RealMultiport ? _copy_multiport(m.implementation) :
-        m.implementation isa BranchConstitutive ? _copy_constitutive(m.implementation) :
-        m.implementation isa TerminalDevice ? m.implementation :
-        _copy_meta_component(m.implementation, memo)
+    impl = m.implementation      # a local, so that each branch below is concretely typed
+    implementation = impl isa RealMultiport ? _copy_multiport(impl) :
+        impl isa BranchConstitutive ? _copy_constitutive(impl) :
+        impl isa TerminalDevice ? impl :
+        _copy_meta_component(impl, memo)
     # Concrete-device definitions (`device_instance`) close over their own device,
     # so they are never shared and are copied directly.
-    definition = _copy_model_definition(m.definition, m.implementation isa TerminalDevice ? nothing : memo)
+    definition = _copy_model_definition(m.definition, impl isa TerminalDevice ? nothing : memo)
     return ModelInstance(m.name, definition, copy(m.parameters),
         copy(m.ports), implementation, m.reservoir, m.reduce, copy(m.terminals))
 end

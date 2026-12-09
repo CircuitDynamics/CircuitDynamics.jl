@@ -64,7 +64,7 @@ R2 b 0 50
     # deck holds one common model variant (or one common ordered pair); a deck
     # with another combination still compiles its engine code on first use.
     "diode_rs" => """
-* diodes with series resistance (1N4148-like): bridge rectifier, all analyses
+* diodes with series resistance (1N4148-like): bridge rectifier, all analyses, TMAX
 .model DR D(Is=2.52n Rs=0.568 N=1.752 Cjo=4p M=0.4 tt=20n)
 .subckt bridge a b p n
 D1 a p DR
@@ -80,7 +80,7 @@ CL p n 1n
 .op
 .ac dec 5 1k 100meg
 .dc V1 -1 1 0.5
-.tran 10n 2u
+.tran 10n 2u 0 5n
 .end
 """,
     "diode_plain" => """
@@ -96,7 +96,7 @@ C1 b 0 10p
 .end
 """,
     "bjt_full" => """
-* NPN Gummel-Poon with RB/RC/RE: common-emitter amplifier
+* NPN Gummel-Poon with RB/RC/RE: common-emitter amplifier, .save and TMAX
 .model QN NPN(IS=1e-14 BF=300 VAF=100 IKF=0.4 BR=4 RB=20 RC=0.1 RE=0.1 CJE=8p CJC=4p TF=350p TR=250n)
 VCC vcc 0 12
 VS src 0 SIN(0 10m 1k) AC 1
@@ -107,10 +107,11 @@ RC vcc c 4.7k
 Q1 c b e QN
 RE e 0 1k
 CE e 0 100u
+.save V(c) V(b)
 .op
 .ac dec 5 10 10meg
 .dc VCC 10 12 1
-.tran 20u 2m
+.tran 20u 2m 0 20u
 .end
 """,
     "bjt_plain" => """
@@ -131,7 +132,7 @@ RE e 0 1k
 .end
 """,
     "mos_plain" => """
-* MOSFETs without RD/RS: CMOS ring oscillator (.ic start) and transfer curve
+* MOSFETs without RD/RS: CMOS ring oscillator (.ic start, .save) and transfer curve
 .model nm NMOS(level=1 vto=0.7 kp=110u gamma=0.4 phi=0.7 lambda=0.04 cgso=0.3n cgdo=0.3n cgbo=0.1n)
 .model pm PMOS(level=1 vto=-0.7 kp=50u gamma=0.5 phi=0.7 lambda=0.05 cgso=0.3n cgdo=0.3n cgbo=0.1n)
 VDD vdd 0 3.3
@@ -145,6 +146,7 @@ C1 r1 0 20f
 C2 r2 0 20f
 C3 r3 0 20f
 .ic V(r1)=0
+.save V(r1) V(r2)
 .op
 .dc VDD 0 3.3 1.1
 .tran 0.05n 10n

@@ -29,17 +29,18 @@ function _nl_law(name, law)
 end
 function _nl_laws(c,waveforms)
     elements = filter(e->e.kind in (:V,:I),c.netlist.elements)
-    overrides = _transient_overrides(waveforms,getfield.(elements,:name),"waveform")
-    laws = [(name=e.name,stamp=c.source_stamps[e.name],
-             law=_nl_law(e.name,get(overrides,e.name,e.waveform===nothing ? e.dc : e.waveform)),
-             indices=findall(!iszero,c.source_stamps[e.name]))
-            for e in elements]
+    overrides = _transient_overrides(waveforms,[e.name for e in elements],"waveform")
+    raw = Any[_nl_law(e.name,get(overrides,e.name,e.waveform===nothing ? e.dc : e.waveform)) for e in elements]
     # Built-in laws are type-erased to one law type, so every deck with them
     # (any mix of DC, SIN, PULSE, PWL, EXP, SFFM, the reserved time source)
-    # shares one compiled TD engine; user callables keep their own type.
-    all(l -> _nl_erasable(l.law),laws) || return laws
-    return [(name=l.name,stamp=l.stamp,law=_NLErasedLaw(l.law isa Integer ? Float64(l.law) : l.law),
-             indices=l.indices) for l in laws]
+    # shares one compiled TD engine (and this vector its element type, so no
+    # collection code is compiled per law combination); user callables keep
+    # their own type.
+    all(_nl_erasable,raw) && return _NLErasedSource[(name=e.name,stamp=c.source_stamps[e.name],
+        law=_NLErasedLaw(law isa Integer ? Float64(law) : law),indices=findall(!iszero,c.source_stamps[e.name]))
+        for (e,law) in zip(elements,raw)]
+    return [(name=e.name,stamp=c.source_stamps[e.name],law=law,indices=findall(!iszero,c.source_stamps[e.name]))
+            for (e,law) in zip(elements,raw)]
 end
 
 # A built-in source law behind one concrete type. Evaluation branches on the
@@ -48,6 +49,7 @@ end
 struct _NLErasedLaw
     law::Any
 end
+const _NLErasedSource = @NamedTuple{name::String,stamp::Vector{Float64},law::_NLErasedLaw,indices::Vector{Int}}
 # (Plain reals only: other `Real` scalars keep their own law type.)
 _nl_erasable(law) = law isa Union{Float64,Integer} && !(law isa Bool) || law isa _NL_SOURCE_LAWS || law isa SpicePulseSource ||
     law isa SpiceSineSource || law isa SpicePWLSource || law isa _TimeWaveform

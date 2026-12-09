@@ -83,9 +83,12 @@ function _NLRateWorkspace(c, ev::NonlinearEvaluator)
         push!(candidates[rows[t]], cols[t])
     end
     target = _nl_transversal(candidates, n)
-    rows = target[rows]
-    S = sparse(rows, cols, ones(length(rows)), n, n)
-    index = [_nl_nz_index(S, rows[t], cols[t]) for t in eachindex(rows)]
+    # A new binding (not `rows = ...`): the comprehension below captures it,
+    # and a reassigned captured variable would be boxed, making every use of
+    # `rows` above a run-time dispatch.
+    placed = target[rows]
+    S = sparse(placed, cols, ones(length(placed)), n, n)
+    index = [_nl_nz_index(S, placed[t], cols[t]) for t in eachindex(placed)]
     q, f = findall(fromq), findall(!, fromq)
     linear = Int[]
     J = if nnz(S) > 0.2 * n^2

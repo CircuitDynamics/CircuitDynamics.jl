@@ -150,6 +150,18 @@ function _terminal_state(spec)
     return ConstitutiveQuantity(string(name), quantity, quantity == :voltage ? :volt : :ampere)
 end
 
+# A device built from a cached storage analysis. The cache holds `Any`: this
+# method specializes on the cached tuple only (one compiled method for every
+# device type; the constructor call is dispatched).
+function _terminal_from_cache(T, proto, label, terms, st, parameters, kernel, jacobian, lim, energy, linear,
+                              stored_energy, cached)
+    @nospecialize T proto terms st parameters kernel jacobian lim stored_energy
+    rows, labels, units, range, affine = cached
+    stored_energy === nothing || _terminal_check_energy(proto, stored_energy)
+    return T(label, terms, st, parameters, kernel, jacobian, lim, copy(rows), copy(labels),
+        copy(units), copy(range), energy, _terminal_linear(label, affine, linear), stored_energy)
+end
+
 function TerminalDevice(name, terminals, kernel; states=(), parameters=NamedTuple(),
                         jacobian=nothing, limiter=nothing, limit_pairs=(),
                         energy::Symbol=:unverified, linear::Union{Nothing,Bool}=nothing,
@@ -185,12 +197,8 @@ function TerminalDevice(name, terminals, kernel; states=(), parameters=NamedTupl
     # instances) share the validated storage analysis.
     key = (T, kernel, jacobian, lim, parameters, terms, st)
     cached = lock(() -> get(_TERMINAL_STORAGE_CACHE, key, nothing), _TERMINAL_STORAGE_LOCK)
-    if cached !== nothing
-        rows, labels, units, range, affine = cached
-        stored_energy === nothing || _terminal_check_energy(proto, stored_energy)
-        return T(label, terms, st, parameters, kernel, jacobian, lim, copy(rows), copy(labels),
-            copy(units), copy(range), energy, _terminal_linear(label, affine, linear), stored_energy)
-    end
+    cached === nothing || return _terminal_from_cache(T, proto, label, terms, st, parameters, kernel, jacobian, lim,
+        energy, linear, stored_energy, cached)
     # Validate the kernel protocol (shapes; values may be singular at some states,
     # e.g. sqrt at 0, which the evaluator reports as DomainError when reached).
     y0 = zero(SVector{L,Float64})

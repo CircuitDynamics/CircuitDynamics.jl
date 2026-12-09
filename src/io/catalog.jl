@@ -137,62 +137,85 @@ function _load_model_catalog(data; definitions=BUILTIN_MODEL_FACTORIES)
     registry = ModelRegistry()
     for entry in data["models"]
         entry isa AbstractDict || throw(ArgumentError("models must be catalog tables"))
-        device = haskey(entry, "terminals")
-        base = Set(["id", "version", "description", "definition", "parameters",
-            device ? "terminals" : "ports", "capabilities", "validity", "energy", "noise"])
-        setdiff(Set(keys(entry)), Set([device ? "required_terminals" : "reducible"])) == base ||
-            throw(ArgumentError("unknown or missing model schema fields"))
-        all(key -> entry[key] isa AbstractString,
-            ("id", "description", "definition", "validity", "energy", "noise")) &&
-            all(key -> entry[key] isa AbstractVector, ("parameters", device ? "terminals" : "ports", "capabilities")) ||
-            throw(ArgumentError("invalid model schema value types"))
-        get(entry,"reducible",false) isa Bool ||
-            throw(ArgumentError("model reducible metadata must be boolean"))
-        factory = get(definitions, entry["definition"], nothing)
-        factory isa Function || throw(ArgumentError("unknown trusted model definition"))
-        parameters = ModelParameter[]
-        for p in entry["parameters"]
-            p isa AbstractDict && all(key -> haskey(p, key), ("name", "unit", "default")) ||
-                throw(ArgumentError("parameter tables require name, unit and default"))
-            p["name"] isa AbstractString && p["unit"] isa AbstractString ||
-                throw(ArgumentError("parameter names/units must be strings"))
-            all(key -> key in ("name", "unit", "default", "lower", "upper", "strict_lower", "strict_upper"), keys(p)) ||
-                throw(ArgumentError("unknown parameter schema field"))
-            push!(parameters, ModelParameter(p["name"], Symbol(p["unit"]), p["default"];
-                lower=get(p, "lower", -Inf), upper=get(p, "upper", Inf),
-                strict_lower=get(p, "strict_lower", false), strict_upper=get(p, "strict_upper", false)))
-        end
-        ports = ModelPort[]
-        if device
-            all(t -> t isa AbstractString, entry["terminals"]) ||
-                throw(ArgumentError("device terminals must be strings"))
-            required = get(entry, "required_terminals", nothing)
-            required === nothing || (required isa Integer && !(required isa Bool)) ||
-                throw(ArgumentError("required_terminals must be an integer"))
-            all(cap -> cap isa AbstractString, entry["capabilities"]) ||
-                throw(ArgumentError("capabilities must be named strings"))
-            register_model!(registry, ModelDefinition(entry["id"], entry["version"], factory;
-                description=entry["description"], parameters, capabilities=entry["capabilities"],
-                validity=entry["validity"], energy=Symbol(entry["energy"]), noise=Symbol(entry["noise"]),
-                terminals=entry["terminals"], required_terminals=required))
-            continue
-        end
-        for p in entry["ports"]
-            p isa AbstractDict || throw(ArgumentError("ports must be tables"))
-            Set(keys(p)) in (Set(["name", "positive", "negative"]),
-                Set(["name", "positive", "negative", "reference"])) ||
-                throw(ArgumentError("invalid port schema"))
-            all(key -> p[key] isa AbstractString, ("name", "positive", "negative")) ||
-                throw(ArgumentError("port names/terminals must be strings"))
-            push!(ports, ModelPort(p["name"], p["positive"], p["negative"]; reference=get(p, "reference", nothing)))
-        end
-        all(cap -> cap isa AbstractString, entry["capabilities"]) ||
-            throw(ArgumentError("capabilities must be named strings"))
-        register_model!(registry, ModelDefinition(entry["id"], entry["version"], factory;
-            description=entry["description"], parameters, ports, capabilities=entry["capabilities"],
-            validity=entry["validity"], energy=Symbol(entry["energy"]), noise=Symbol(entry["noise"]),
-            reducible=get(entry,"reducible",Symbol(entry["energy"]) == :lumped_passive)))
+        _catalog_register!(registry, entry, definitions)
     end
     isempty(registry.definitions) && throw(ArgumentError("catalog must contain models"))
     return registry
+end
+
+# One catalog table, behind a function barrier: the tables are dictionaries of
+# `Any` values, and these methods compile once for their concrete type instead
+# of dispatching every lookup at run time.
+function _catalog_register!(registry, entry::AbstractDict, definitions)
+    device = haskey(entry, "terminals")
+    base = Set(["id", "version", "description", "definition", "parameters",
+        device ? "terminals" : "ports", "capabilities", "validity", "energy", "noise"])
+    setdiff(Set(keys(entry)), Set([device ? "required_terminals" : "reducible"])) == base ||
+        throw(ArgumentError("unknown or missing model schema fields"))
+    all(key -> entry[key] isa AbstractString,
+        ("id", "description", "definition", "validity", "energy", "noise")) &&
+        all(key -> entry[key] isa AbstractVector, ("parameters", device ? "terminals" : "ports", "capabilities")) ||
+        throw(ArgumentError("invalid model schema value types"))
+    get(entry,"reducible",false) isa Bool ||
+        throw(ArgumentError("model reducible metadata must be boolean"))
+    factory = get(definitions, entry["definition"], nothing)
+    factory isa Function || throw(ArgumentError("unknown trusted model definition"))
+    parameters = ModelParameter[]
+    for p in entry["parameters"]
+        p isa AbstractDict || throw(ArgumentError("parameter tables require name, unit and default"))
+        push!(parameters, _catalog_parameter(p))
+    end
+    ports = ModelPort[]
+    if device
+        _catalog_strings(entry["terminals"]) || throw(ArgumentError("device terminals must be strings"))
+        required = get(entry, "required_terminals", nothing)
+        required === nothing || (required isa Integer && !(required isa Bool)) ||
+            throw(ArgumentError("required_terminals must be an integer"))
+        _catalog_strings(entry["capabilities"]) || throw(ArgumentError("capabilities must be named strings"))
+        register_model!(registry, ModelDefinition(entry["id"], entry["version"], factory;
+            description=entry["description"], parameters, capabilities=entry["capabilities"],
+            validity=entry["validity"], energy=Symbol(entry["energy"]), noise=Symbol(entry["noise"]),
+            terminals=entry["terminals"], required_terminals=required))
+        return nothing
+    end
+    for p in entry["ports"]
+        p isa AbstractDict || throw(ArgumentError("ports must be tables"))
+        push!(ports, _catalog_port(p))
+    end
+    _catalog_strings(entry["capabilities"]) || throw(ArgumentError("capabilities must be named strings"))
+    register_model!(registry, ModelDefinition(entry["id"], entry["version"], factory;
+        description=entry["description"], parameters, ports, capabilities=entry["capabilities"],
+        validity=entry["validity"], energy=Symbol(entry["energy"]), noise=Symbol(entry["noise"]),
+        reducible=get(entry,"reducible",Symbol(entry["energy"]) == :lumped_passive)))
+    return nothing
+end
+
+# `all(x -> x isa AbstractString, v)` as a loop (the higher-order `all` does
+# not specialize on the predicate and would be compiled in every session).
+function _catalog_strings(v)
+    for x in v
+        x isa AbstractString || return false
+    end
+    return true
+end
+
+function _catalog_parameter(p::AbstractDict)
+    all(key -> haskey(p, key), ("name", "unit", "default")) ||
+        throw(ArgumentError("parameter tables require name, unit and default"))
+    p["name"] isa AbstractString && p["unit"] isa AbstractString ||
+        throw(ArgumentError("parameter names/units must be strings"))
+    all(key -> key in ("name", "unit", "default", "lower", "upper", "strict_lower", "strict_upper"), keys(p)) ||
+        throw(ArgumentError("unknown parameter schema field"))
+    return ModelParameter(p["name"], Symbol(p["unit"]), p["default"];
+        lower=get(p, "lower", -Inf), upper=get(p, "upper", Inf),
+        strict_lower=get(p, "strict_lower", false), strict_upper=get(p, "strict_upper", false))
+end
+
+function _catalog_port(p::AbstractDict)
+    Set(keys(p)) in (Set(["name", "positive", "negative"]),
+        Set(["name", "positive", "negative", "reference"])) ||
+        throw(ArgumentError("invalid port schema"))
+    all(key -> p[key] isa AbstractString, ("name", "positive", "negative")) ||
+        throw(ArgumentError("port names/terminals must be strings"))
+    return ModelPort(p["name"], p["positive"], p["negative"]; reference=get(p, "reference", nothing))
 end

@@ -21,6 +21,13 @@ function _hb_grid_index(m, dims, half::Bool)
     return index
 end
 
+function _hb_fft_plans(time::Array{Float64,N}, spectrum::Array{ComplexF64,N}, conv_f::Array{ComplexF64},
+                       samples::Int) where {N}
+    flags = FFTW.ESTIMATE | FFTW.UNALIGNED
+    return (FFTW.plan_rfft(time, 2:N; flags), FFTW.plan_brfft(spectrum, samples, 2:N; flags),
+        FFTW.plan_fft!(conv_f; flags))
+end
+
 # Structural Jacobian pattern (union of dq and df) and the block-coupled
 # ("varying") subset. Sparse evaluators supply `jacobian_prototype`; for the
 # dense baseline evaluator the pattern is derived from the compiled circuit.
@@ -220,11 +227,12 @@ function _HBEngine(side::_HBDeviceSide, dims::Vector{Int}, mixing::Vector{Vector
     time = zeros(n, dims...)
     charge, current = zeros(n, dims...), zeros(n, dims...)
     spectrum = zeros(ComplexF64, n, dims[1] ÷ 2 + 1, dims[2:end]...)
-    flags = FFTW.ESTIMATE | FFTW.UNALIGNED
-    forward = FFTW.plan_rfft(time, 2:(k + 1); flags)
-    backward = FFTW.plan_brfft(spectrum, dims[1], 2:(k + 1); flags)
     conv_f, conv_q = zeros(ComplexF64, dims...), zeros(ComplexF64, dims...)
-    conv_plan = FFTW.plan_fft!(conv_f; flags)
+    # The array ranks depend on the tone count, so the plans are built behind an
+    # inference barrier: run-time dispatch plans the concrete array types, and
+    # the package image holds no rank-generic FFTW planner code (whose
+    # abstract-signature edges are expensive to validate at load time).
+    forward, backward, conv_plan = Base.inferencebarrier(_hb_fft_plans)(time, spectrum, conv_f, dims[1])
     pattern, sparse_mode = side.pattern, side.sparse_mode
     nz = nnz(pattern)
     column = zeros(Int, nz)

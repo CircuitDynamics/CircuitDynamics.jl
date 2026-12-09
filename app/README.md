@@ -17,7 +17,7 @@ status: 0 success, 1 usage error, 2 simulation error.
 ## Cold start
 
 `CircuitDynamics` ships a PrecompileTools workload (`src/core/precompile.jl`), so a fresh
-process loads in about 1.5 s (`app/latency_using.jl` breaks it down) and the first DC/AC/TD/HB solve of a small circuit
+process loads in about 1.4 s (`app/latency_using.jl` breaks it down) and the first DC/AC/TD/HB solve of a small circuit
 takes milliseconds (`julia --project=. app/latency.jl` measures both). SPICE
 decks are covered by a second workload of representative decks
 (`src/core/precompile_decks.jl`, one deck per common device-model variant);
@@ -26,30 +26,33 @@ decks are covered by a second workload of representative decks
 figures are in [`docs/benchmarks/ltspice-parity.md`](../docs/benchmarks/ltspice-parity.md)
 (cold-start table) and summarized on the
 [Performance](https://www.itstorque.com/CircuitDynamics.jl/stable/performance/)
-page of the manual. For LTspice-like start-up of a command-line tool,
-bake the package and the CLI into a custom sysimage with
-[PackageCompiler.jl](https://github.com/JuliaLang/PackageCompiler.jl).
-PackageCompiler is **not** a dependency of CircuitDynamics; install it in a separate
-environment:
+page of the manual. For LTspice-like start-up of a command-line tool, compile the package and the
+CLI into a custom system image with
+[PackageCompiler.jl](https://github.com/JuliaLang/PackageCompiler.jl):
 
 ```sh
-julia -e 'using Pkg; Pkg.activate("circuitdynamics-build"; shared=true); Pkg.add("PackageCompiler")'
-julia --project=. -e 'using Pkg; Pkg.instantiate()'
-julia --project=. -e '
-    push!(LOAD_PATH, "@circuitdynamics-build")
-    using PackageCompiler
-    create_sysimage(["CircuitDynamics"]; sysimage_path="circuitdynamics-sim.so",
-        precompile_execution_file="app/precompile_app.jl")'
+julia --startup-file=no app/build_sysimage.jl          # writes app/build/circuitdynamics.<dylib|so|dll>
+julia -J app/build/circuitdynamics.dylib --startup-file=no --project=. app/circuitdynamics-sim.jl circuit.cir --time
 ```
 
-(On macOS and Windows the conventional extensions are `.dylib` and `.dll`.) Then run the CLI with the sysimage:
+PackageCompiler is **not** a dependency of CircuitDynamics: the build script
+installs it into a separate shared environment (`@circuitdynamics-build`;
+`--env=NAME` selects another) and builds the image for this checkout. The image
+contains the package workloads, the representative SPICE decks run through the
+CLI (`app/precompile_app.jl`) and the CLI's own functions. `--output=FILE` sets
+the image path and `--cpu-target=generic` builds an image for other machines of
+the same architecture (the default, `native`, targets the build machine). The
+build takes several minutes.
 
-```sh
-julia -J circuitdynamics-sim.so --startup-file=no --project=. app/circuitdynamics-sim.jl circuit.cir --time
-```
-
-`using CircuitDynamics` then takes negligible time and the first solve runs
-native code compiled into the image. Rebuild the system image after updating
-CircuitDynamics; a stale image runs the old code without warning. A relocatable executable (`create_app`)
-additionally needs a small wrapper package defining `julia_main()::Cint` that
-calls `main(ARGS)` from `circuitdynamics-sim.jl`; the sysimage route above avoids that.
+With the image, `using CircuitDynamics` takes negligible time and the first
+solve runs native code compiled into the image: the first result of a small
+deck arrives 0.25–0.35 s after the process starts (1.5–1.7 s without it, Apple
+M1). Use the image's extension (`.so` on Linux, `.dll` on Windows) in the `-J`
+path. Rebuild the image after
+updating CircuitDynamics, its dependencies or the CLI; a stale image runs the
+old code without warning. `julia app/latency_cold.jl [--sysimage=FILE]`
+measures the time from process start to the first result of the parity
+suite's small decks in fresh processes, with or without an image. A
+relocatable executable (`create_app`) additionally needs a small wrapper
+package defining `julia_main()::Cint` that calls `main(ARGS)` from
+`circuitdynamics-sim.jl`; the system-image route above avoids that.

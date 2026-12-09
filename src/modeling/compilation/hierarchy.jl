@@ -273,8 +273,8 @@ function _meta_primitive_template(component::MetaComponent)
             x === nothing && return nothing
             x
         end
-        spec(t) = (name = _node_name(_meta_name(t, "node")); k = findfirst(==(name), component.pins);
-            name == "0" ? (0, "0") : k === nothing ? (0, name) : (k, name))
+        spec(t) = (node = _node_name(_meta_name(t, "node")); k = findfirst(==(node), component.pins);
+            node == "0" ? (0, "0") : k === nothing ? (0, node) : (k, node))
         push!(kinds, kind); push!(suffixes, "/" * label); push!(prefixes, lowercase(string(kind)) * ":")
         push!(nodes, (spec(tokens[2]), spec(tokens[3]))); push!(values, value)
     end

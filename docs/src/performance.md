@@ -146,15 +146,22 @@ transient runs in milliseconds (see [Model reduction](reduction.md#PRIMA-and-SPR
 ## Start-up latency
 
 Precompilation after installing or changing the package takes about two
-minutes. In a fresh process `using CircuitDynamics` takes about 1.5 s, almost
+minutes. In a fresh process `using CircuitDynamics` takes about 1.4 s, almost
 all of it loading the package image. Precompiled workloads cover SPICE decks
 with diodes, BJTs, MOSFETs, JFETs, switches and behavioral sources;
 DC/AC/transient/HB analyses; PRIMA; and sweeps. The first `run_netlist` of a
-covered deck then takes 7–144 ms, and the first result of a small deck arrives
-1.7–2.1 s after the process starts. User-written `@device` kernels compile on
-first use. For command-line use, a custom system image removes most of the
-loading time (see the repository's
-[`app/README.md`](https://github.com/itstorque/CircuitDynamics.jl/blob/main/app/README.md)).
+covered small deck then takes 35–180 ms, and its first result arrives
+1.5–1.7 s after the process starts. User-written `@device` kernels compile on
+first use.
+
+For command-line use, a custom system image removes the loading time:
+`julia app/build_sysimage.jl` builds one with
+[PackageCompiler.jl](https://github.com/JuliaLang/PackageCompiler.jl) (not a
+package dependency; the script installs it in a separate environment), after
+which a small deck's first result arrives 0.25–0.35 s after the process
+starts. Rebuild the image after updating the package. See the repository's
+[`app/README.md`](https://github.com/itstorque/CircuitDynamics.jl/blob/main/app/README.md)
+for the options.
 
 ## Reproducing measurements
 
@@ -171,7 +178,7 @@ loading time (see the repository's
 | `benchmark/prima_mesh.jl` | PRIMA on a large RC mesh |
 | `benchmark/output_selection.jl` | output-driven pruning and PRIMA blocks |
 | `benchmark/josephson_circuits/run.jl` | budget-matched comparison with JosephsonCircuits.jl (separate environment) |
-| `app/latency.jl`, `app/latency_using.jl`, `app/latency_decks.jl` | start-up latency |
+| `app/latency.jl`, `app/latency_using.jl`, `app/latency_decks.jl`, `app/latency_cold.jl` | start-up latency (`latency_cold.jl`: fresh processes per deck, optionally with a system image) |
 | `test/performance/` | allocation, scaling-exponent and threading gates run by the test suite |
 
 Each script documents its command line. Run benchmarks with

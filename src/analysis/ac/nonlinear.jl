@@ -59,7 +59,7 @@ function solve_ac(c::CompiledNonlinearCircuit,frequency::Frequency;
             (isempty(blocks) ? "" : " with these linear blocks (use solve_dc(c, linear_blocks))")))
     _nl_stationary_branch(c,op.state)
     elements = filter(e->e.kind in (:I,:V),c.netlist.elements)
-    overrides = _transient_overrides(sources,getfield.(elements,:name),"AC source")
+    overrides = _transient_overrides(sources,[e.name for e in elements],"AC source")
     values = Dict(e.name=>fill(ComplexF64(get(overrides,e.name,e.ac)),length(frequency)) for e in elements)
     all(a->all(isfinite,a),Base.values(values)) || throw(ArgumentError("AC sources must be finite"))
     x = zeros(ComplexF64,length(op.state),length(frequency))
