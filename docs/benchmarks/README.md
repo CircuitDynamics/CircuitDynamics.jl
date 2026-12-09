@@ -14,7 +14,7 @@ pages.
 | [`circuit-fixtures.md`](circuit-fixtures.md) | five circuit workloads with independent correctness references and CPU timings | `benchmark/circuits.jl` |
 | [`ltspice-fixture-harness.md`](ltspice-fixture-harness.md) | harness that exports the circuit fixtures to LTspice and compares waveforms | `benchmark/ltspice_export.jl`, `benchmark/ltspice.py` |
 | [`ltspice-registry-report.md`](ltspice-registry-report.md) | generated report of the registry comparison harness (small catalog circuits, default and tight LTspice profiles) | `benchmark/ltspice/compare.py` |
-| [`josephson-circuits-comparison.md`](josephson-circuits-comparison.md) | budget-matched comparison with JosephsonCircuits.jl 0.5.4 on linear AC ladders and Josephson-junction DC and harmonic balance; HB profile of CircuitDynamics.jl | `benchmark/josephson_circuits/run.jl --benchmark`, `benchmark/josephson_circuits/profile_circuitdynamics_hb.jl` |
+| [`josephson-circuits-comparison.md`](josephson-circuits-comparison.md) | budget-matched three-way comparison of the native HB solver, JosephsonCircuits.jl 0.5.4 and the JosephsonCircuits HB backend on Josephson-junction harmonic balance, plus linear AC ladders and DC; stage breakdowns of the native solver and the backend | `benchmark/josephson_circuits/run.jl --benchmark`, `benchmark/josephson_circuits/profile_circuitdynamics_hb.jl`, `benchmark/josephson_circuits/profile_josephson_backend_hb.jl`, `benchmark/josephson_circuits/josephson_revision_timing.jl` |
 
 The registry report was generated before the current precompile workloads;
 its fresh-process ("cold") Julia times of 10–19 s do not reflect current

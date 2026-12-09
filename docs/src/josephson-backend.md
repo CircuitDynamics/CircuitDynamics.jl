@@ -294,8 +294,14 @@ CI separately verifies that the older registered JC release is rejected
 with installation instructions, using the benchmark's isolated legacy
 environment.
 
-The historical
+The
 [comparison record](https://github.com/itstorque/CircuitDynamics.jl/blob/main/docs/benchmarks/josephson-circuits-comparison.md)
-measures the older tagged JC implementation using fixture-specific adapters
-in separate processes. Its timing ratios are not measurements of this
-extension or of the pinned newer upstream revision.
+times this backend, with the pinned revision, against the native solver and
+against the registered JC 0.5.4 called directly, on the same Josephson
+fixtures and in separate processes. There the backend reproduces the native
+solution to within Newton tolerance and is currently 3.7–8.6× slower than the
+direct 0.5.4 call and, on most fixtures, slower than the native solver. Most
+of the difference is the pinned revision's own solve, which takes 2.7–5.5×
+as long as 0.5.4 on the same circuit, and, for problems with at most 2000 real
+coordinates, the nonsingularity check's factorization of the full
+CircuitDynamics Jacobian.
