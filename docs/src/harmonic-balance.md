@@ -76,6 +76,38 @@ the reason (`:domain`, `:maxiter`, `:line_search`, `:singular`,
 `:continuation`). The converged Jacobian is checked for singularity even when
 its result storage is lazy.
 
+### Reduced unknowns
+
+By default (`reduce=:auto`) every Newton linear system is solved in a reduced
+set of Fourier unknowns, an exact reformulation of the same equations:
+
+- **Explicit branch currents** are eliminated at every harmonic. A branch row of
+  the form ``\dot q(y) + a\,i + h(y) = 0`` with constant ``a`` (``q`` and ``h``
+  independent of ``i``), whose current enters other rows only through constant
+  coefficients, is added into those (KCL) rows; ``\Delta i`` is recovered from
+  its own row. Josephson junctions, diodes, current–charge laws and
+  `@device` elements with such a current state qualify.
+- **Integral states** keep only their DC component. Rows
+  ``C\,\dot z + F_{zz} z + F x = 0`` with constant coefficients give the other
+  harmonics in closed form, ``z_k = -(i\omega_k C + F_{zz})^{-1} F x_k``: the
+  Josephson phase (``\delta_k = V_k/(i k\omega\bar\varphi)``), inductor currents
+  (``I_k = V_k/(i k \omega L)``), coupled inductors through the inverse inductance
+  matrix, and linear flux or charge states of `@device` elements.
+
+Eligibility is detected from the structure of the compiled circuit (constant
+stamps and a trace of every device kernel), not from device names. V, E and H
+branches, nonlinear inductors and states that steer the kernel's control flow
+keep their unknowns. The reduced Jacobian is the exact Schur complement of the
+full one, so it is singular exactly when the full Jacobian is (floating DC
+gauges and superconducting loops are still rejected), and the DC rows are
+unchanged. Newton iterates, residuals, line search and convergence are those
+of the full formulation: `result.state`, `residual`, `residual_norm` and
+`jacobian` cover all unknowns with the same layout and meaning, and iteration
+counts match. On a 16-junction ladder at ``H = 15`` the factored Jacobian has
+574 instead of 1550 real coordinates. `reduce=:none` solves the full
+formulation; `solver=:auto` decides with the full size ``n(2H+1)`` in both
+cases. Multi-tone HB and the nodal `HBProblem` are not reduced.
+
 ### Result Jacobians
 
 All native HB frontends (general MNA, nodal and multi-tone) default to
@@ -100,7 +132,10 @@ solver still assembles and factors sparse Jacobians for Newton steps. Direct
 general MNA and multi-tone solves also refactor the converged Jacobian
 numerically in the Newton factorization; this singularity check is reused by
 the lazy result, with dense conversion deferred. A factorization already valid
-at exactly the converged iterate is not repeated. Krylov solves instead check
+at exactly the converged iterate is not repeated. With `reduce=:auto` these
+checks factor (or probe) the reduced Jacobian, which is singular exactly when
+the full one is, and the lazy result keeps derivative snapshots of the full
+Jacobian. Krylov solves instead check
 preconditioner pivots and a deterministic GMRES probe, without assembling the
 full converged matrix; only when that check fails on a direct-sized problem
 (``n(2H + 1) \le 4 \cdot`` `direct_limit`) does a sparse factorization decide.
