@@ -1,6 +1,6 @@
 # Source-amplitude continuation and the shared HB solve driver.
 
-function _hb_solver_kind(e::_HBEngine, solver::Symbol, direct_limit::Integer)
+function _hb_solver_kind(e, solver::Symbol, direct_limit::Integer)
     solver in (:auto, :direct, :krylov) ||
         throw(ArgumentError("HB solver must be :auto, :direct or :krylov"))
     return solver === :auto ? (e.n * e.d <= direct_limit ? :direct : :krylov) : solver
@@ -11,7 +11,7 @@ Run Newton from `x0`; on a `NonlinearConvergenceError` (and `continuation=:auto`
 fall back to source continuation. `continuation=:always` skips the plain attempt,
 `:none` disables it. Returns the λ=1 Newton result only.
 """
-function _hb_drive!(e::_HBEngine, x0::AbstractVector; solver=:auto, continuation=:auto,
+function _hb_drive!(e, x0::AbstractVector; solver=:auto, continuation=:auto,
                     tolerance, maxiter, max_backtracks, direct_limit=2000,
                     gmres_memory=50, gmres_itmax=500, continuation_steps=200, armijo=1e-4)
     continuation in (:auto, :none, :always) ||
@@ -43,7 +43,7 @@ steps are adaptive (secant predictor, warm starts); when the step collapses
 with a bordered Newton corrector. Only a solution converged at exactly λ=1 is
 returned; every failure raises `NonlinearConvergenceError(:hb, :continuation, …)`.
 """
-function _hb_continuation!(e::_HBEngine, ls::_HBLinearSolver, x0::AbstractVector; tolerance,
+function _hb_continuation!(e, ls::_HBLinearSolver, x0::AbstractVector; tolerance,
                            maxiter, max_backtracks, max_steps=200, original=nothing,
                            min_step=1 / 256)
     n = e.n
@@ -98,7 +98,7 @@ function _hb_continuation!(e::_HBEngine, ls::_HBLinearSolver, x0::AbstractVector
     end
 end
 
-function _hb_arclength!(e::_HBEngine, ls::_HBLinearSolver, x, λ, xprev, λprev, setλ!, drive;
+function _hb_arclength!(e, ls::_HBLinearSolver, x, λ, xprev, λprev, setλ!, drive;
                         tolerance, maxiter, max_backtracks, steps, max_steps, reason,
                         corrector_iterations=25)
     sx = e.state_scales
