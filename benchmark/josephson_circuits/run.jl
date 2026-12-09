@@ -268,6 +268,9 @@ function benchmark_case(config, case, directory)
             if cold["status"] == "ok" && solution_error(read_solution(cold["solution"]), reference,
                 metadata["analysis"]; reltol=config.output_reltol) <= 1
                 selected["cold_wall_seconds"] = cold["process_wall_seconds"]
+                # In-process first analysis (compilation included) and package import time.
+                selected["cold_first_call_seconds"] = cold["end_to_end_seconds"]
+                selected["cold_package_load_seconds"] = cold["package_load_seconds"]
             else
                 selected["status"] = "cold_accuracy_or_execution_failure"
                 for candidate in candidates
@@ -353,7 +356,7 @@ function main(args=ARGS)
         columns=["case", "backend", "status", "passed", "tolerance", "normalized_error",
             "warm_seconds", "warm_min_seconds", "warm_max_seconds", "warm_bytes", "warm_gc_seconds",
             "preparation_seconds", "solve_seconds", "cold_wall_seconds",
-            "result", "stderr", "error", "rejection_reason"])
+            "cold_first_call_seconds", "cold_package_load_seconds", "result", "stderr", "error", "rejection_reason"])
     write_reports(output, rows, manifest)
     println("Report: ", joinpath(output, "report.html"))
     return all(row -> row["validation_passed"], rows) ? 0 : 1

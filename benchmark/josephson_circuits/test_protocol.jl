@@ -74,12 +74,15 @@ end
     @test engines_for("hb") == ENGINES
     @test engines_for("ac") == engines_for("dc") == BACKENDS
     @test :circuitdynamics_josephson in ENGINES && !(:circuitdynamics_josephson in BACKENDS)
-    third = merge(good, Dict("backend" => "circuitdynamics_josephson", "warm_seconds" => 0.8))
+    third = merge(good, Dict("backend" => "circuitdynamics_josephson", "warm_seconds" => 0.8,
+        "cold_first_call_seconds" => 3.0))
     hb = comparison_row("ladder", "hb", [good, other, third], confidence)
     @test hb["status"] == "budget_matched"
     @test hb["circuitdynamics_josephson_warm_seconds"] == 0.8
     @test hb["speed_ratio_josephson_over_circuitdynamics_josephson"] == 0.5
     @test hb["speed_ratio_circuitdynamics_josephson_over_circuitdynamics"] == 4
+    @test hb["circuitdynamics_josephson_cold_first_call_seconds"] == 3
+    @test "circuitdynamics_josephson_cold_first_call_seconds" in REPORT_COLUMNS
     # The third engine never enters AC/DC rows, and its absence does not block a ratio.
     @test !haskey(comparison_row("rlc", "ac", [good, other, third], confidence),
         "circuitdynamics_josephson_warm_seconds")

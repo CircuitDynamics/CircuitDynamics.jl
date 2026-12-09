@@ -12,7 +12,8 @@ const REPORT_COLUMNS = vcat(
      "speed_ratio_circuitdynamics_josephson_over_circuitdynamics"],
     ["$(engine)_$key" for key in ("preparation_seconds", "solve_seconds", "warm_min_seconds",
         "warm_max_seconds", "warm_bytes", "warm_gc_seconds", "normalized_error", "tolerance",
-        "cold_wall_seconds") for engine in ENGINES],
+        "cold_wall_seconds", "cold_first_call_seconds", "cold_package_load_seconds")
+        for engine in ENGINES],
 )
 # Engine => (label, bar colour, colour name).
 const ENGINE_LABELS = Dict("circuitdynamics" => ("CircuitDynamics", "#2563eb", "blue"),

@@ -201,7 +201,8 @@ function comparison_row(name, analysis, candidates, confidence; smoke=false)
         prefix = string(backend)
         for key in ("warm_seconds", "warm_min_seconds", "warm_max_seconds", "warm_bytes",
                     "warm_gc_seconds", "preparation_seconds", "solve_seconds",
-                    "normalized_error", "tolerance", "cold_wall_seconds")
+                    "normalized_error", "tolerance", "cold_wall_seconds",
+                    "cold_first_call_seconds", "cold_package_load_seconds")
             haskey(chosen, key) && (row["$(prefix)_$key"] = chosen[key])
         end
     end
