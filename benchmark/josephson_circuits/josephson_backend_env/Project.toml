@@ -1,0 +1,11 @@
+[deps]
+CircuitDynamics = "f4d8e93b-706e-4e50-a216-845ac83d7f13"
+JosephsonCircuits = "23a5dba6-321f-4fcf-be1e-689e290df087"
+
+[sources]
+CircuitDynamics = {path = "../../.."}
+JosephsonCircuits = {url = "https://github.com/kpobrien/JosephsonCircuits.jl", rev = "0e7bb92f174f82b434e6834dd24fedda407c3f54"}
+
+[compat]
+JosephsonCircuits = "0.5.4"
+julia = "1.11"
