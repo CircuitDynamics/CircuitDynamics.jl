@@ -12,8 +12,34 @@ import Krylov
 import QuadGK
 using PrecompileTools: @setup_workload, @compile_workload
 
-include("network.jl")
-include("connections.jl")
+# RF network layer (lib/RFNetworks). Its public API is re-exported unchanged, and the
+# functions are imported so that CircuitDynamics can add circuit-level methods.
+using RFNetworks
+import RFNetworks:
+    AbstractNoiseModel, CallenWeltonNoise, ConversionWorkspace, CovarianceNoise,
+    FlickerNoise, Frequency, Network, NoiseNetwork, RationalModel, ShotNoise,
+    ThermalNoise, WhiteNoise, attenuator, cascade, cascade!, connect, flicker_noise_psd,
+    group_delay, innerconnect, integrate_noise_psd, integrated_noise_power, interpolate,
+    ispassive, isreciprocal, linearized_covariance, load, matched, noise_covariance,
+    noise_factor, noise_figure, nports, open_circuit, output_noise_psd,
+    passivity_violations, propagate_covariance, rational_response, read_touchstone,
+    renormalize, s2t, s2y, s2y!, s2z, s2z!, s_db, series_impedance, short,
+    shot_noise_psd, shunt_admittance, state_space, t2s, terminate, thermal_noise_psd,
+    thru, transmission_line, vector_fit, write_touchstone, y2s, y2s!, z2s, z2s!
+export
+    AbstractNoiseModel, CallenWeltonNoise, ConversionWorkspace, CovarianceNoise,
+    FlickerNoise, Frequency, Network, NoiseNetwork, RationalModel, ShotNoise,
+    ThermalNoise, WhiteNoise, attenuator, cascade, cascade!, connect, flicker_noise_psd,
+    group_delay, innerconnect, integrate_noise_psd, integrated_noise_power, interpolate,
+    ispassive, isreciprocal, linearized_covariance, load, matched, noise_covariance,
+    noise_factor, noise_figure, nports, open_circuit, output_noise_psd,
+    passivity_violations, propagate_covariance, rational_response, read_touchstone,
+    renormalize, s2t, s2y, s2y!, s2z, s2z!, s_db, series_impedance, short,
+    shot_noise_psd, shunt_admittance, state_space, t2s, terminate, thermal_noise_psd,
+    thru, transmission_line, vector_fit, write_touchstone, y2s, y2s!, z2s, z2s!
+import RFNetworks: _check_real, _hb_integer, _impedances, _parameter_shape, _check_sdef,
+    _vi_coeffs, _vf_realization, _state_space_block, _noise_power_references,
+    _noise_covariance_array, _noise_psd_matrix, _NOISE_BOLTZMANN, _NOISE_RTOL
 
 include("modeling/validation/scalars.jl")
 include("../models/primitives/sources.jl")
@@ -49,7 +75,6 @@ include("../models/primitives/series_rlc.jl")
 include("../models/rf/attenuator.jl")
 include("../models/rf/amplifier.jl")
 include("../models/rf/circulator.jl")
-include("../models/rf/transmission_line.jl")
 include("../models/rf/resonators.jl")
 include("../models/superconducting/compact_nanowire.jl")
 include("../models/superconducting/moving_boundary.jl")
@@ -57,7 +82,6 @@ include("../models/superconducting/hotspot.jl")
 
 include("io/catalog.jl")
 include("io/netlist.jl")
-include("io/touchstone.jl")
 include("modeling/compilation/netlist.jl")
 include("modeling/compilation/hierarchy.jl")
 include("modeling/compilation/models.jl")
@@ -70,7 +94,6 @@ include("modeling/validation/nonlinear.jl")
 include("modeling/validation/optional_linear.jl")
 include("modeling/frontend/optional_linear.jl")
 
-include("analysis/noise.jl")
 include("analysis/ac/chain.jl")
 include("analysis/ac/linear.jl")
 include("analysis/ac/multiport.jl")
@@ -114,7 +137,7 @@ include("modeling/validation/analysis_contracts.jl")
 include("reduction/topology.jl")
 include("reduction/prima.jl")
 include("rf/linear_block.jl")
-include("rf/vector_fitting.jl")
+include("rf/rational_models.jl")
 include("analysis/sciml_nonlinear.jl")
 include("io/spice/expressions.jl")
 include("io/spice/waveforms.jl")
