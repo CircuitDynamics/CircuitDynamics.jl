@@ -7,10 +7,9 @@ include("testhelpers.jl")
 @info "Wall-clock timing assertions $(timing_tests_enabled() ? "enabled" : "skipped (set CIRCUITDYNAMICS_TIMING_TESTS=1 to run them)")"
 
 @testset "CircuitDynamics.jl" begin
-    include("models/network.jl")
-    include("models/touchstone.jl")
-    include("analysis/noise.jl")
-    include("analysis/quantum_noise.jl")
+    # Network, Touchstone, noise-network and vector-fitting tests live in lib/RFNetworks/test.
+    include("exported_api.jl")
+    include("analysis/quantum_noise_examples.jl")
     include("analysis/harmonic_balance.jl")
     include("analysis/network_embedding.jl")
     include("models/resonators.jl")
@@ -56,7 +55,7 @@ include("testhelpers.jl")
     include("analysis/topology_reduction.jl")
     include("analysis/prima.jl")
     include("analysis/hb_rf_blocks.jl")
-    include("analysis/vector_fitting.jl")
+    include("analysis/rational_models.jl")
     include("analysis/controlled_sources.jl")
     include("io/spice_numbers.jl")
     include("io/spice_netlist.jl")

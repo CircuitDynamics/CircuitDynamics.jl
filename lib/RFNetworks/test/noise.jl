@@ -5,7 +5,7 @@ struct _NoiseTestModel <: AbstractNoiseModel
     density::Float64
 end
 
-function CircuitDynamics.noise_covariance(model::_NoiseTestModel, network::Network)
+function RFNetworks.noise_covariance(model::_NoiseTestModel, network::Network)
     C = zeros(ComplexF64, nports(network), nports(network), length(network))
     C[end, end, :] .= model.density
     return C

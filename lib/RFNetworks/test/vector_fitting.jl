@@ -1,7 +1,7 @@
 using Test
 using LinearAlgebra
 using Random
-using CircuitDynamics
+using RFNetworks
 
 # Known 2-port admittance with one real pole and two complex pairs.
 function vft_known(rng)
@@ -69,7 +69,7 @@ vft_sigma(model, f) = opnorm(rational_response(model, f))
     end
 
     @testset "Touchstone fixture: lossy L-C low-pass" begin
-        path = joinpath(@__DIR__, "..", "fixtures", "lowpass_filter.s2p")
+        path = joinpath(@__DIR__, "fixtures", "lowpass_filter.s2p")
         network = read_touchstone(path)
         @test nports(network) == 2 && first(network.frequency.hz) == 0
         raw = vector_fit(network; poles=8, passivity=false)
@@ -84,13 +84,8 @@ vft_sigma(model, f) = opnorm(rational_response(model, f))
         diagnostics = passivity_violations(model)
         @test isempty(diagnostics.frequencies) && diagnostics.worst <= 1e-10
         @test maximum(abs, Network(model, network.frequency).s - network.s) < 1e-5
-        multiport = RealMultiport(model)
-        @test multiport.references == [50.0, 50.0]
-        block = LinearBlock(model, ["a", "b"])
-        @test isreal(block_admittance(block, 0.0))
-        @test block_admittance(block, 1.234e9) ≈ s2y(reshape(model(1.234e9), 2, 2, 1), 50.0)[:, :, 1]
-        mp_block = LinearBlock(multiport, ["a", "b"])
-        @test block_admittance(mp_block, 1.234e9) ≈ block_admittance(block, 1.234e9) rtol=1e-9
+        # Circuit realizations need CircuitDynamics (see its rational-model tests).
+        @test_throws ArgumentError state_space(model; block=true)
         # Admittance-parameter fit of the same data (finite Y thanks to the series loss).
         ymodel = vector_fit(network; poles=8, parameter=:y)
         @test ymodel.passive === true
@@ -99,12 +94,11 @@ vft_sigma(model, f) = opnorm(rational_response(model, f))
             1e-4 * maximum(abs, Y)
         hermitian_min(x) = eigmin(Hermitian((ymodel(x) + ymodel(x)') / 2))
         @test minimum(hermitian_min, dense) >= -1e-12 * maximum(abs, Y)
-        @test_throws ArgumentError RealMultiport(ymodel)
         @test_throws ArgumentError vector_fit(renormalize(network, [50, 75]; s_def=:pseudo); poles=8)
     end
 
     @testset "Passivity enforcement of non-passive data" begin
-        network = read_touchstone(joinpath(@__DIR__, "..", "fixtures", "lowpass_filter.s2p"))
+        network = read_touchstone(joinpath(@__DIR__, "fixtures", "lowpass_filter.s2p"))
         gain = Network(network.frequency, network.s .* 1.03)
         unenforced = vector_fit(gain; poles=8, passivity=false)
         diagnostics = passivity_violations(unenforced)

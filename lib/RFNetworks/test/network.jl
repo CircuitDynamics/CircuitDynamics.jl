@@ -101,7 +101,7 @@ end
     result = innerconnect(n, [(2, 5), (3, 4)])
     for k in 1:2
         sk = s[:, :, k]
-        se, l, ext = CircuitDynamics._connection_response(sk, [(2, 5), (3, 4)])
+        se, l, ext = RFNetworks._connection_response(sk, [(2, 5), (3, 4)])
         @test ext == [1, 6]
         @test result.s[:, :, k] ≈ se
         ae = randn(rng, ComplexF64, 2)

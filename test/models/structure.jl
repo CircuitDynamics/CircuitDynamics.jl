@@ -75,7 +75,11 @@ using TOML
         :sciml_circuit, :sciml_problem, :sciml_state)
     @test all(name -> name in names(CircuitDynamics), public_names)
     @test Set(filter(name -> endswith(name, ".jl"), readdir(joinpath(root, "src")))) ==
-        Set(["CircuitDynamics.jl", "network.jl", "connections.jl", "reduction.jl"])
+        Set(["CircuitDynamics.jl", "reduction.jl"])
+    # The network layer (formerly src/network.jl and src/connections.jl) is lib/RFNetworks.
+    @test Set(filter(name -> endswith(name, ".jl"), readdir(joinpath(root, "lib", "RFNetworks", "src")))) ==
+        Set(["RFNetworks.jl", "validation.jl", "network.jl", "connections.jl", "media.jl",
+             "touchstone.jl", "noise.jl", "vector_fitting.jl"])
     implementations = (
         "models/primitives/resistor.jl" => "function _catalog_resistor",
         "models/primitives/inductor.jl" => "function _catalog_inductor",
@@ -86,6 +90,8 @@ using TOML
         "models/rf/attenuator.jl" => "function _catalog_attenuator",
         "models/rf/amplifier.jl" => "function _catalog_amplifier",
         "models/rf/circulator.jl" => "function _catalog_circulator",
+        "lib/RFNetworks/src/network.jl" => "struct Network",
+        "lib/RFNetworks/src/media.jl" => "function attenuator",
         "models/nonlinear/diode.jl" => "function DiodeModel",
         "models/nonlinear/charge.jl" => "function NonlinearCapacitor",
         "models/nonlinear/kinetic_inductor.jl" => "function KineticInductor",
