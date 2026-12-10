@@ -89,7 +89,8 @@ end
 """
     nports(network)
 
-Number of ports (also defined for `NoiseNetwork`s and compiled port networks).
+Number of ports (also defined for `NoiseNetwork`s, `RationalModel`s and the
+port models of dependent packages, such as compiled port networks).
 """
 nports(n::Network) = size(n.s, 1)
 Base.length(n::Network) = length(n.frequency)

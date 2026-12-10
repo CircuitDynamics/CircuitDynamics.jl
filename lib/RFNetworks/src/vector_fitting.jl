@@ -83,14 +83,19 @@ Models with a nonzero `E` (improper) have no such realization.
 
 With `block=true` the result is the port-admittance `LinearStateSpaceBlock`
 (`:s` models converted on their references) for time-domain embedding with
-`state_space_instance`.
+`state_space_instance`; this form is provided by CircuitDynamics.
 """
 function state_space(m::RationalModel; block::Bool=false)
-    block && return LinearStateSpaceBlock(m)
+    block && return _state_space_block(m)
     all(iszero, m.E) || throw(ArgumentError("model has a nonzero s·E term; no proper state-space realization"))
     A, B, C = _vf_realization(m.poles, m.residues)
     return (; A, B, C, D=copy(m.D))
 end
+
+# Circuit-level realization behind `state_space(model; block=true)`; CircuitDynamics
+# adds the `RationalModel` method returning a `LinearStateSpaceBlock`.
+_state_space_block(m) = throw(ArgumentError(
+    "state_space(model; block=true) requires CircuitDynamics (LinearStateSpaceBlock)"))
 
 function _vf_realization(poles, residues)
     p = size(residues, 1)
@@ -134,27 +139,6 @@ function _vf_residues_from_C(poles, C, p)
         end
     end
     return residues
-end
-
-"""
-    RealMultiport(model::RationalModel; energy=:unverified)
-
-Causal state-space multiport (`E = I`) of a power-wave `:s` model with real
-references, for TD/AC embedding (`state_space` realization).
-"""
-function RealMultiport(m::RationalModel; energy=:unverified)
-    m.parameter === :s && m.s_def === :power ||
-        throw(ArgumentError("RealMultiport requires a power-wave :s rational model"))
-    ss = state_space(m)
-    n = size(ss.A, 1)
-    return RealMultiport(Matrix{Float64}(I, n, n), ss.A, ss.B, ss.C, ss.D, m.z0; energy)
-end
-
-_linear_block_ports(m::RationalModel, ::Int) = nports(m)
-function _block_source_admittance(b::LinearBlock, m::RationalModel, f)
-    H = rational_response(m, f)
-    m.parameter === :y && return H
-    return _block_s2y(b, reshape(H, size(H)..., 1), m.z0, m.s_def, f)
 end
 
 # Real-coefficient basis columns for the pole list at Laplace points `s`.
