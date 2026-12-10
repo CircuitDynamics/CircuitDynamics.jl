@@ -14,6 +14,8 @@ const JC_BACKEND_REVISION = "0e7bb92f174f82b434e6834dd24fedda407c3f54"
 const ENGINES = (:circuitdynamics, :josephson, :circuitdynamics_josephson)
 const _BACKEND = Ref{Symbol}(:none)
 const _BACKEND_MODULE = Ref{Module}()
+# SuperconductingDevices (the RCSJ model) for the CircuitDynamics engines.
+const _DEVICES_MODULE = Ref{Module}()
 
 function _positive(value, label; zero=false)
     value isa Real && !(value isa Bool) ||
@@ -140,19 +142,22 @@ end
 
 """
 Load one engine in a worker; selecting another requires a fresh process.
-`:circuitdynamics_josephson` imports CircuitDynamics and the pinned upstream
-JosephsonCircuits revision, which activates the package's JC HB backend.
+The CircuitDynamics engines also import SuperconductingDevices (the RCSJ
+model); `:circuitdynamics_josephson` adds the pinned upstream JosephsonCircuits
+revision, which activates the package's JC HB backend.
 """
 function load_backend!(backend::Symbol)
     backend in ENGINES || throw(ArgumentError("unknown backend $backend"))
     _BACKEND[] in (:none,backend) || throw(ArgumentError("backend isolation requires a fresh worker"))
     if _BACKEND[] == :none
-        packages = backend == :circuitdynamics ? (:CircuitDynamics,) :
-            backend == :josephson ? (:JosephsonCircuits,) : (:CircuitDynamics, :JosephsonCircuits)
+        packages = backend == :circuitdynamics ? (:CircuitDynamics, :SuperconductingDevices) :
+            backend == :josephson ? (:JosephsonCircuits,) :
+            (:CircuitDynamics, :SuperconductingDevices, :JosephsonCircuits)
         for package in packages
             Base.eval(@__MODULE__, Expr(:import, Expr(:., package)))
         end
         _BACKEND_MODULE[] = getfield(@__MODULE__, first(packages))
+        backend == :josephson || (_DEVICES_MODULE[] = getfield(@__MODULE__, :SuperconductingDevices))
         _BACKEND[] = backend
     end
     mod = _BACKEND_MODULE[]

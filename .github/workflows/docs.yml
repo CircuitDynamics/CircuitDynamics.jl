@@ -21,7 +21,8 @@ jobs:
         run: |
           julia --project=docs -e '
             using Pkg
-            Pkg.develop([PackageSpec(path=pwd()), PackageSpec(path="helpers/NetlistSchematics")])
+            Pkg.develop([PackageSpec(path=pwd()), PackageSpec(path="helpers/NetlistSchematics"),
+                PackageSpec(path="lib/SuperconductingDevices")])
             Pkg.instantiate()'
       - name: Test crawler metadata generation
         run: julia --project=docs docs/test_seo.jl

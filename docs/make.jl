@@ -1,5 +1,6 @@
 using Documenter
 using CircuitDynamics
+using SuperconductingDevices
 
 include(joinpath(@__DIR__, "api_groups.jl"))
 include(joinpath(@__DIR__, "seo.jl"))
@@ -12,9 +13,11 @@ const PRETTY_URLS = get(ENV, "CI", "false") == "true"
 include(joinpath(@__DIR__, "diagrams", "build.jl"))
 
 DocMeta.setdocmeta!(CircuitDynamics, :DocTestSetup, :(using CircuitDynamics); recursive=true)
+DocMeta.setdocmeta!(SuperconductingDevices, :DocTestSetup,
+    :(using CircuitDynamics, SuperconductingDevices); recursive=true)
 
 makedocs(;
-    modules=[CircuitDynamics],
+    modules=[CircuitDynamics, SuperconductingDevices],
     sitename="CircuitDynamics.jl",
     authors="CircuitDynamics.jl contributors",
     format=Documenter.HTML(;
@@ -62,8 +65,12 @@ makedocs(;
             "Julia netlists and hierarchy" => "netlists.md",
             "Devices" => "devices.md",
             "Model catalog" => "catalog.md",
-            "Superconducting nanowires" => "nanowires.md",
             "Optional integrations" => "integrations.md",
+        ],
+        "SuperconductingDevices.jl" => [
+            "Overview" => "superconducting.md",
+            "Superconducting nanowires" => "nanowires.md",
+            "API reference" => "api/nanowires.md",
         ],
         "Performance" => [
             "Performance overview" => "performance.md",
@@ -85,7 +92,6 @@ makedocs(;
             "Reduction and compiled ports" => "api/reduction.md",
             "RF networks and linear blocks" => "api/rf-networks.md",
             "Noise" => "api/noise.md",
-            "Superconducting nanowires" => "api/nanowires.md",
             "Optional integrations" => "api/integrations.md",
             "Errors" => "api/errors.md",
         ],

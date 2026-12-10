@@ -101,8 +101,9 @@ Newton limiting, linear folding and the SPICE models in detail.
 
 [`load_model_catalog`](@ref) and [`load_nonlinear_catalog`](@ref) return a
 [`ModelRegistry`](@ref) of trusted [`ModelDefinition`](@ref)s: RLC primitives, a
-causal amplifier, circulators, the SPICE diode, a nonlinear capacitor, a Josephson
-junction, a kinetic inductor and superconducting-nanowire models.
+causal amplifier, circulators, the SPICE diode and a nonlinear capacitor, plus
+the models of loaded model packages (the Josephson junction and kinetic
+inductor of [SuperconductingDevices.jl](superconducting.md)).
 [`instantiate_model`](@ref) binds parameters (with SI units and bounds) and
 terminals to make an owned instance:
 

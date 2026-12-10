@@ -67,7 +67,8 @@ julia --project=helpers/CircuitDynamicsGPU/test/metal helpers/CircuitDynamicsGPU
 - Passive meta components flattened through the existing component library.
 - Existing `CurrentChargeLaw` models, including `@poly`, `NonlinearCapacitor`
   and `LossyCapacitor`.
-- Existing `KineticInductor` models.
+- Existing `KineticInductor` models (SuperconductingDevices.jl), or any model
+  implementing `CircuitDynamics.lc_section_descriptor`.
 
 The scalar IR preserves `dQ/dV`, differential inductance, polynomial voltage
 scales, branch orientation and stored energy. Both topology adapters consume
@@ -164,10 +165,9 @@ initial package.
 From the repository root, bootstrap each environment once:
 
 ```sh
-julia --project=helpers/CircuitDynamicsGPU -e 'using Pkg; Pkg.develop(path=pwd()); Pkg.instantiate()'
-julia --project=helpers/CircuitDynamicsGPU helpers/CircuitDynamicsGPU/test/runtests.jl
+julia --project=helpers/CircuitDynamicsGPU -e 'using Pkg; Pkg.test()'
 
-julia --project=helpers/CircuitDynamicsGPU/test/metal -e 'using Pkg; Pkg.develop([PackageSpec(path=pwd()), PackageSpec(path=joinpath(pwd(),"helpers","CircuitDynamicsGPU"))]); Pkg.instantiate()'
+julia --project=helpers/CircuitDynamicsGPU/test/metal -e 'using Pkg; Pkg.develop([PackageSpec(path=pwd()), PackageSpec(path=joinpath(pwd(),"helpers","CircuitDynamicsGPU")), PackageSpec(path=joinpath(pwd(),"lib","SuperconductingDevices"))]); Pkg.instantiate()'
 julia --project=helpers/CircuitDynamicsGPU/test/metal helpers/CircuitDynamicsGPU/test/metal/runtests.jl
 ```
 

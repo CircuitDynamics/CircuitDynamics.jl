@@ -30,7 +30,7 @@ function write_api_redirects(build; prettyurls=true)
         path = joinpath(directory, file)
         path == overview && continue
         relative = page_path(relpath(path, dirname(overview)); prettyurls)
-        for id in eachmatch(r"\bid=\"(CircuitDynamics\.[^\"]+)\"", read(path, String))
+        for id in eachmatch(r"\bid=\"((?:CircuitDynamics|SuperconductingDevices)\.[^\"]+)\"", read(path, String))
             haskey(targets, id[1]) && targets[id[1]] != relative &&
                 error("API symbol anchor appears on different topic pages: $(id[1])")
             targets[id[1]] = relative

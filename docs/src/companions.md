@@ -14,6 +14,22 @@ depend on any of them.
 
 ![How the packages relate](assets/ecosystem.svg)
 
+## Packages in this repository
+
+[SuperconductingDevices.jl](superconducting.md), in `lib/SuperconductingDevices`,
+provides the Josephson junction, kinetic inductor, nanowire and hotspot models;
+it depends on CircuitDynamics.jl and is loaded with `using SuperconductingDevices`.
+While the packages are unregistered, install it after CircuitDynamics.jl with
+the `subdir` keyword:
+
+```julia
+using Pkg
+Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl")
+Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl", subdir="lib/SuperconductingDevices")
+```
+
+The companion packages below are independent of it.
+
 ## NetlistSchematics.jl
 
 A dependency-free helper that converts a **SPICE netlist to an SVG schematic**. It
@@ -79,8 +95,8 @@ node_voltage(trace, "output")
 Metal requires an explicit `precision=Float32` (the default is Float64, and
 precision is never reduced silently). GPU packages are not loaded implicitly,
 and there is no CPU fallback when a requested device is unavailable. Supported
-circuits are linear R/L/C circuits with sources, catalog kinetic inductors and
-current–charge laws. The package simulates one circuit per call and makes no
+circuits are linear R/L/C circuits with sources, catalog kinetic inductors
+(SuperconductingDevices.jl) and current–charge laws. The package simulates one circuit per call and makes no
 performance claim relative to the CPU engine; compare small signals against a
 Float64 CPU run. This block is not executed during the documentation build
 because it requires GPU hardware. See the package

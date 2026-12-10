@@ -53,6 +53,31 @@ the JosephsonCircuits HB backend are optional package extensions. The
 [JosephsonCircuits backend guide](docs/src/josephson-backend.md) describes the
 supported upstream revision and automatic lowering of compatible HB problems.
 
+The superconducting device models (RCSJ Josephson junction, kinetic inductor,
+nanowires, SNSPD and nTron models, netlist hotspots) are the separate package
+[SuperconductingDevices.jl](lib/SuperconductingDevices/README.md) in
+`lib/SuperconductingDevices`, which depends on CircuitDynamics.jl. In a
+checkout, add it with `Pkg.develop(path="lib/SuperconductingDevices")` (on
+Julia 1.10, develop both packages in one call). Both packages are unregistered;
+from GitHub, add CircuitDynamics.jl first, then the subdirectory:
+
+```sh
+julia -e 'using Pkg
+    Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl")
+    Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl", subdir="lib/SuperconductingDevices")'
+```
+
+> **Migration.** `using SuperconductingDevices` is now required for
+> `JosephsonJunction`, `REDUCED_FLUX_QUANTUM`, `KineticInductor`, `Nanowire`,
+> `SNSPD`, `NTron`, `GalvanicNTron`, `EnergyPulse`, `CurrentPulse`,
+> `simulate_snspd`, `simulate_ntron`, the hotspot types (`HotspotModel`,
+> `HotspotAttachment`, `hotspot_resistance`, ...) and the moving-boundary
+> functions, and for the catalog models `nonlinear.josephson_rcsj` and
+> `nonlinear.kinetic_inductor` (SPICE decks that use them fail with a message
+> naming the package when it is not loaded). Model IDs, parameters and results
+> are unchanged; see the
+> [migration notes](https://www.itstorque.com/CircuitDynamics.jl/stable/superconducting/#Migration-from-earlier-versions).
+
 ## Quick start: a SPICE deck
 
 [`run_netlist`](https://www.itstorque.com/CircuitDynamics.jl/stable/spice/)
@@ -147,7 +172,7 @@ model = vector_fit(network; poles=8)            # causal, passive rational model
 | Area | Capabilities | Guide |
 |---|---|---|
 | Circuit input | SPICE decks; strict Julia netlists and `NetlistElement`s; hierarchical meta-components; versioned model catalog | [SPICE decks](https://www.itstorque.com/CircuitDynamics.jl/stable/spice/), [Julia netlists](https://www.itstorque.com/CircuitDynamics.jl/stable/netlists/), [model catalog](https://www.itstorque.com/CircuitDynamics.jl/stable/catalog/) |
-| Devices | SPICE diode (series resistance, depletion and diffusion charge, breakdown), Gummel–Poon BJT, level-1 MOSFET (charge-conserving gate charge, body effect), JFET, switches with hysteresis, behavioral sources; `@device` models with internal states and automatic Jacobians; catalog diode, nonlinear capacitor, Josephson junction, kinetic inductor; superconducting nanowires | [Devices](https://www.itstorque.com/CircuitDynamics.jl/stable/devices/), [nanowires](https://www.itstorque.com/CircuitDynamics.jl/stable/nanowires/) |
+| Devices | SPICE diode (series resistance, depletion and diffusion charge, breakdown), Gummel–Poon BJT, level-1 MOSFET (charge-conserving gate charge, body effect), JFET, switches with hysteresis, behavioral sources; `@device` models with internal states and automatic Jacobians; catalog diode and nonlinear capacitor; Josephson junction, kinetic inductor and superconducting nanowires in SuperconductingDevices.jl | [Devices](https://www.itstorque.com/CircuitDynamics.jl/stable/devices/), [SuperconductingDevices.jl](https://www.itstorque.com/CircuitDynamics.jl/stable/superconducting/) |
 | DC | Newton with update-norm convergence, junction limiting and residual line search; gmin and source stepping; pseudo-transient continuation; `.dc` sweeps | [Analyses](https://www.itstorque.com/CircuitDynamics.jl/stable/analyses/) |
 | AC | linear and biased nonlinear sparse sweeps, threaded over frequency; O(N) solves for ladders; S-parameter and rational N-port blocks | [Analyses](https://www.itstorque.com/CircuitDynamics.jl/stable/analyses/) |
 | Transient | adaptive local-error control with trapezoidal, BE, BDF2, TR-BDF2 and variable-order BDF; breakpoints; event location; ideal transmission lines; Jacobian reuse; output selection; exact fixed-step linear engine | [Transient analysis](https://www.itstorque.com/CircuitDynamics.jl/stable/transient/) |
@@ -221,7 +246,8 @@ reduced size.
 Further scripts cover RF networks, noise, resonators, the telegrapher-equation
 comparison, model-catalog and nonlinear-model validation, meta-components,
 reduced transmission lines, nonlinear section reduction and superconducting
-nanowires; circuit factories are in [`examples/circuits`](examples/circuits)
+nanowires (these load SuperconductingDevices.jl; run them with
+`--project=lib/SuperconductingDevices`); circuit factories are in [`examples/circuits`](examples/circuits)
 and analysis drivers in [`examples/experiments`](examples/experiments). Plot
 scripts write self-contained HTML and SVG files to `examples/plots/` without a
 plotting package.
@@ -231,6 +257,11 @@ plotting package.
 <p align="center">
   <img src="docs/src/assets/ecosystem.svg" alt="How the packages relate" width="700">
 </p>
+
+The superconducting device models are a package of this repository,
+[SuperconductingDevices](lib/SuperconductingDevices/README.md) in
+[`lib/`](lib), which depends on CircuitDynamics.jl (see
+[Installation](#installation)).
 
 Three separately loaded packages extend CircuitDynamics.jl, which does not
 depend on any of them. Two live in [`helpers/`](helpers):
@@ -264,7 +295,13 @@ point and a system-image recipe are in [`app/`](app/README.md).
 ```sh
 OPENBLAS_NUM_THREADS=1 julia --project=. -e 'using Pkg; Pkg.test()'   # about 15 minutes
 julia -t 4 --project=. test/performance/threading.jl                  # threaded paths
+julia --project=lib/SuperconductingDevices -e 'using Pkg; Pkg.test()' # SuperconductingDevices
 ```
+
+The core suite loads SuperconductingDevices.jl as a test-only dependency
+(through `[sources]` on Julia 1.11 and newer; on Julia 1.10, develop both
+packages into an environment and run `Pkg.test("CircuitDynamics")` there, as
+CI does).
 
 The suite covers analytic circuit identities, SPICE-model physics,
 finite-difference Jacobians, LTspice-generated fixtures and golden waveforms,
@@ -286,6 +323,7 @@ allocation checks always run.
 | [`src/io`](src/io) | Touchstone, netlists, SPICE decks, `.raw` files |
 | [`src/reduction`](src/reduction), [`src/rf`](src/rf) | reduction; RF linear blocks and vector fitting |
 | [`models`](models) | device implementations and versioned catalogs |
+| [`lib/SuperconductingDevices`](lib/SuperconductingDevices/README.md) | the SuperconductingDevices.jl package: Josephson, kinetic-inductor, nanowire and hotspot models |
 | [`test`](test), [`benchmark`](benchmark), [`examples`](examples) | tests, benchmark scripts, examples |
 | [`docs`](docs/README.md) | manual sources, [benchmark records](docs/benchmarks/README.md) and [design records](docs/design/README.md) |
 

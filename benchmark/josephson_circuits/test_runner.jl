@@ -25,7 +25,12 @@ const JC = JosephsonComparison
     @test all(id -> occursin(r"^[0-9a-f]{40}$", id), values(tree_ids))
 
     @test Set(keys(JC.ENGINE_PROJECTS)) == Set(string.(JC.ENGINES))
-    @test JC.ENGINE_PROJECTS["circuitdynamics"] == JC.ROOT
+    @test JC.ENGINE_PROJECTS["circuitdynamics"] == JC.CD_ENV
+    cd_project = JC.TOML.parsefile(joinpath(JC.CD_ENV, "Project.toml"))
+    @test normpath(joinpath(JC.CD_ENV, cd_project["sources"]["CircuitDynamics"]["path"])) == normpath(JC.ROOT)
+    @test normpath(joinpath(JC.CD_ENV, cd_project["sources"]["SuperconductingDevices"]["path"])) ==
+        normpath(JC.ROOT, "lib", "SuperconductingDevices")
+    @test haskey(JC.harness_hashes(), relpath(joinpath(JC.CD_ENV, "Project.toml"), JC.ROOT))
     @test isfile(joinpath(JC.ENGINE_PROJECTS["circuitdynamics_josephson"], "Project.toml"))
     @test haskey(JC.harness_hashes(), relpath(joinpath(JC.JC_BACKEND_ENV, "Project.toml"), JC.ROOT))
     backend_project = JC.TOML.parsefile(joinpath(JC.JC_BACKEND_ENV, "Project.toml"))

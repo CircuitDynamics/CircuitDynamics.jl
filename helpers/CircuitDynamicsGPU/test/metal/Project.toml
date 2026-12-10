@@ -2,6 +2,7 @@
 Metal = "dde4c033-4e86-420c-a63e-0dd931031962"
 CircuitDynamics = "f4d8e93b-706e-4e50-a216-845ac83d7f13"
 CircuitDynamicsGPU = "f17cf714-80ab-4efe-bd8a-796b2387509e"
+SuperconductingDevices = "7e5cb1f8-f69f-4f8b-af23-a71da043e7de"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [compat]

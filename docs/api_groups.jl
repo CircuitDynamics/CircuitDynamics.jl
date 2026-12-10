@@ -12,7 +12,8 @@ const API_REFERENCE_GROUPS = (
         :netlist_network,
     ),
     :models => (
-        :load_model_catalog, :load_nonlinear_catalog, :write_model_catalog, :ModelRegistry, :ModelDefinition,
+        :load_model_catalog, :load_nonlinear_catalog, :write_model_catalog, :register_catalog_model!,
+        :ModelRegistry, :ModelDefinition,
         :ModelParameter, :ModelPort, :SIValue, :model_ids, :register_model!,
         :instantiate_model, :ModelInstance, :ModelAssembly, :compile_models,
         :compile_nonlinear, :compile_dae, :CircuitDAE, :CompiledModelCircuit,
@@ -26,7 +27,6 @@ const API_REFERENCE_GROUPS = (
         :constitutive_dissipation, :CurrentChargeLaw, :VoltagePolynomial,
         :compile_current_charge, :current_charge_values, Symbol("@poly"),
         :nonlinear_values, :nonlinear_residual, :DiodeModel, :NonlinearCapacitor,
-        :JosephsonJunction, :REDUCED_FLUX_QUANTUM, :KineticInductor,
         :LossyCapacitor, :SeriesRLC, :RealMultiport, :AbstractNonlinearDevice,
         :Diode, :PolynomialDevice, :device_current, :device_conductance,
         :device_charge, :device_capacitance, :LinearStateSpaceBlock,
@@ -43,7 +43,7 @@ const API_REFERENCE_GROUPS = (
     :transient => (
         :solve_transient, :solve_transient_unified, :initialize_nonlinear,
         :TransientResult, :ModelTransientResult, :NonlinearTransientResult,
-        :TransientEvent, :event_times, :event_count, :event_device, :event_guards!,
+        :TransientEvent, :AbstractTransientEvent, :event_times, :event_count, :event_device, :event_guards!,
         :event_apply!, :event_initialize!, :event_freeze!, :event_state,
         :event_state!, :event_guard_scale, :energy_terms, :EnergyTerms,
     ),
@@ -87,15 +87,6 @@ const API_REFERENCE_GROUPS = (
         :noise_factor, :noise_figure, :shot_noise_psd, :flicker_noise_psd,
         :integrate_noise_psd, :integrated_noise_power,
     ),
-    :nanowires => (
-        :Nanowire, :SNSPD, :NTron, :GalvanicNTron, :CurrentPulse, :EnergyPulse,
-        :NanowireTrace, :simulate_snspd, :simulate_ntron, :critical_current,
-        :nanowire_resistance, :nanowire_impedance, :nanowire_network, :pulse_energy,
-        :HotspotModel, :HotspotAttachment, :HotspotEvent, :hotspot_parameters,
-        :hotspot_rate, :hotspot_resistance, :MovingBoundaryNanowire,
-        :MovingBoundaryState, :moving_boundary_rate, :moving_boundary_derivative,
-        :moving_boundary_correct, :moving_boundary_scales, :moving_boundary_transition,
-    ),
     :extensions => (
         :symbolic_circuit, :SymbolicCircuit, :symbolic_response, :SymbolicResponse,
         :evaluate_symbolic, :sciml_circuit, :SciMLCircuit, :SciMLNonlinearCircuit,
@@ -104,7 +95,7 @@ const API_REFERENCE_GROUPS = (
     :errors => (
         :CircuitSolveError, :NonlinearConvergenceError, :HBConvergenceError,
         :PassivityError, :ReductionToleranceError, :SectionReductionError,
-        :NanowireIntegrationError, :SweepError,
+        :SweepError,
     ),
 )
 
