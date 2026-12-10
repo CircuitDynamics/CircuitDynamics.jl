@@ -25,9 +25,10 @@ types is in the [SuperconductingDevices API](api/nanowires.md).
 
 ## Installation
 
-The packages are not yet registered. Add CircuitDynamics.jl, then
-SuperconductingDevices.jl from the `lib/SuperconductingDevices` directory of
-the same repository:
+The package requires Julia 1.11 or newer. The packages are not yet
+registered, and Pkg does not follow a dependency's `[sources]` when a package is
+added by URL, so add CircuitDynamics.jl first, then SuperconductingDevices.jl
+from the `lib/SuperconductingDevices` directory of the same repository:
 
 ```julia
 using Pkg
@@ -35,11 +36,15 @@ Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl")
 Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl", subdir="lib/SuperconductingDevices")
 ```
 
-In a checkout of the repository, `Pkg.develop(path="lib/SuperconductingDevices")`
-adds the package; Julia 1.11 and later resolve its CircuitDynamics dependency
-to the same checkout through the `[sources]` section of its `Project.toml`. On
-Julia 1.10, develop both packages:
-`Pkg.develop([PackageSpec(path="."), PackageSpec(path="lib/SuperconductingDevices")])`.
+Adding SuperconductingDevices.jl alone by URL fails to resolve the
+unregistered CircuitDynamics.jl. To install a branch or a local clone, pass
+`rev="<branch>"` to both calls, or a `file://` URL or path as `url`.
+
+In a checkout of the repository, `julia --project=lib/SuperconductingDevices`
+uses the package directly: the `[sources]` section of its `Project.toml`
+resolves CircuitDynamics.jl to the same checkout.
+`Pkg.develop(path="lib/SuperconductingDevices")` adds it to another environment
+(and also develops the checkout's CircuitDynamics.jl).
 
 ## Migration from earlier versions
 

@@ -22,8 +22,9 @@ catalogs). It doubles as the reference example of an external model library.
 
 ## Installation
 
-The packages are not yet registered. Install CircuitDynamics first, then this
-package from the same repository:
+Julia 1.11 or newer is required. The packages are not yet registered, and Pkg
+does not follow a dependency's `[sources]` when a package is added by URL, so
+add CircuitDynamics first, then this package from the same repository:
 
 ```julia
 using Pkg
@@ -31,10 +32,10 @@ Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl")
 Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl", subdir="lib/SuperconductingDevices")
 ```
 
-For development in a checkout, `Pkg.develop(path="lib/SuperconductingDevices")`
-(Julia 1.11 and later resolve CircuitDynamics through the `[sources]` entry of
-`Project.toml`; on Julia 1.10 develop both: `Pkg.develop([PackageSpec(path="."),
-PackageSpec(path="lib/SuperconductingDevices")])`).
+In a checkout, `julia --project=lib/SuperconductingDevices` uses the package
+directly: its `Project.toml` resolves CircuitDynamics to the same checkout
+through `[sources]` (`Pkg.develop(path="lib/SuperconductingDevices")` adds it
+to another environment).
 
 ## Usage
 

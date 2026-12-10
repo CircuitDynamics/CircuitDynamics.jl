@@ -57,9 +57,12 @@ The superconducting device models (RCSJ Josephson junction, kinetic inductor,
 nanowires, SNSPD and nTron models, netlist hotspots) are the separate package
 [SuperconductingDevices.jl](lib/SuperconductingDevices/README.md) in
 `lib/SuperconductingDevices`, which depends on CircuitDynamics.jl. In a
-checkout, add it with `Pkg.develop(path="lib/SuperconductingDevices")` (on
-Julia 1.10, develop both packages in one call). Both packages are unregistered;
-from GitHub, add CircuitDynamics.jl first, then the subdirectory:
+checkout, `julia --project=lib/SuperconductingDevices` uses it directly (its
+`[sources]` entry resolves CircuitDynamics.jl to the same checkout), and
+`Pkg.develop(path="lib/SuperconductingDevices")` adds it to another
+environment. Both packages are unregistered, and Pkg does not follow a
+dependency's `[sources]` for packages added by URL, so from GitHub add
+CircuitDynamics.jl first, then the subdirectory:
 
 ```sh
 julia -e 'using Pkg
@@ -298,10 +301,8 @@ julia -t 4 --project=. test/performance/threading.jl                  # threaded
 julia --project=lib/SuperconductingDevices -e 'using Pkg; Pkg.test()' # SuperconductingDevices
 ```
 
-The core suite loads SuperconductingDevices.jl as a test-only dependency
-(through `[sources]` on Julia 1.11 and newer; on Julia 1.10, develop both
-packages into an environment and run `Pkg.test("CircuitDynamics")` there, as
-CI does).
+The core suite loads SuperconductingDevices.jl from `lib/SuperconductingDevices`
+as a test-only dependency (`[extras]` with a `[sources]` path).
 
 The suite covers analytic circuit identities, SPICE-model physics,
 finite-difference Jacobians, LTspice-generated fixtures and golden waveforms,

@@ -27,25 +27,16 @@ jobs:
       - uses: julia-actions/cache@v2
       - uses: julia-actions/julia-buildpkg@v1
       - uses: julia-actions/julia-runtest@v1
-        if: matrix.julia-version != '1.10'
-      # Julia 1.10 ignores [sources]: develop the test-only dependency
-      # lib/SuperconductingDevices next to this package, then test from there.
-      - name: Pkg.test with lib/SuperconductingDevices developed (Julia 1.10)
-        if: matrix.julia-version == '1.10'
-        run: |
-          julia --project=@circuitdynamics-test --startup-file=no -e '
-            using Pkg
-            Pkg.develop([PackageSpec(path=pwd()), PackageSpec(path="lib/SuperconductingDevices")])
-            Pkg.test("CircuitDynamics"; julia_args=["--check-bounds=yes"])'
 
   superconducting:
+    # The package resolves CircuitDynamics from this checkout through [sources].
     name: SuperconductingDevices (Julia ${{ matrix.julia-version }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        julia-version: ['1.10', '1.11']
+        julia-version: ['1.11', '1.12']
     steps:
       - uses: actions/checkout@v4
       - uses: julia-actions/setup-julia@v2
@@ -53,15 +44,7 @@ jobs:
           version: ${{ matrix.julia-version }}
       - uses: julia-actions/cache@v2
       - name: Test lib/SuperconductingDevices
-        if: matrix.julia-version != '1.10'
         run: julia --project=lib/SuperconductingDevices --startup-file=no -e 'using Pkg; Pkg.test()'
-      - name: Test lib/SuperconductingDevices with CircuitDynamics developed (Julia 1.10)
-        if: matrix.julia-version == '1.10'
-        run: |
-          julia --project=@superconducting-test --startup-file=no -e '
-            using Pkg
-            Pkg.develop([PackageSpec(path=pwd()), PackageSpec(path="lib/SuperconductingDevices")])
-            Pkg.test("SuperconductingDevices")'
 
   threads:
     # Threaded paths (sweep, AC chunks, TD kernels/samples, HB samples) must be
