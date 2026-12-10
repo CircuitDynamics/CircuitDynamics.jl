@@ -34,6 +34,8 @@ order. Currents are positive-to-negative; energies are in joules. `energy_balanc
 is stored-energy change minus integrated source power less resistive loss.
 Currents and energies of the linear engine are computed from the stored states
 on first access (`currents[name]`, `stored_energy`, `energy_balance`).
+`hotspot_resistances`, `hotspot_normal` and `events` (`AbstractTransientEvent`
+records) are filled by inductor attachments (`nanowires`) and empty otherwise.
 """
 struct TransientResult{C<:LinearCircuit}
     circuit::C
@@ -47,7 +49,7 @@ struct TransientResult{C<:LinearCircuit}
     steps::Int
     hotspot_resistances::Dict{String,Vector{Float64}}
     hotspot_normal::Dict{String,Vector{Bool}}
-    events::Vector{HotspotEvent}
+    events::Vector{AbstractTransientEvent}
     lazy::Union{Nothing,_TDLazy}
 end
 TransientResult(circuit::LinearCircuit, time, state, currents, sources, stored, balance, method, steps,
@@ -713,8 +715,9 @@ function _solve_linear_transient(circuit, times; waveforms=Dict(), initial=nothi
         r === nothing || return r
     end
     selected = _linear_save_selection(circuit, save)
-    isempty(nanowires) || return _solve_hotspot(circuit, times; waveforms, initial, method, maxstep, breakpoints, maxsteps, initial_atol,
-        initial_rtol, nanowires, rtol, atol, resistance_atol, minstep, maxiters)
+    isempty(nanowires) || return solve_inductor_attachments(first(Base.values(nanowires)), circuit, times; waveforms,
+        initial, method, maxstep, breakpoints, maxsteps, initial_atol, initial_rtol, nanowires, rtol, atol,
+        resistance_atol, minstep, maxiters)
     samples = collect(times)
     samples isa AbstractVector || throw(ArgumentError("times must be one-dimensional"))
     time = [_check_real(t, "output time"; minimum=0) for t in samples]
@@ -910,7 +913,7 @@ function solve_transient(circuit::LinearCircuit{T}, times; engine::Symbol=:legac
     result isa TransientResult && return result
     return TransientResult(circuit, result.time, result.state, result.currents, result.sources,
         Float64[], Float64[], result.method, result.steps,
-        Dict{String,Vector{Float64}}(), Dict{String,Vector{Bool}}(), HotspotEvent[], result.lazy)
+        Dict{String,Vector{Float64}}(), Dict{String,Vector{Bool}}(), AbstractTransientEvent[], result.lazy)
 end
 
 @doc (@doc _solve_linear_transient) solve_transient
@@ -944,7 +947,7 @@ function _solve_tline_linear_transient(circuit::LinearCircuit, times; initial=no
     # Energies stay lazy (shared with the nonlinear result).
     return TransientResult(circuit, r.time, r.state, r.currents, r.sources, Float64[],
         Float64[], r.method, r.steps, Dict{String,Vector{Float64}}(),
-        Dict{String,Vector{Bool}}(), HotspotEvent[], getfield(r, :lazy))
+        Dict{String,Vector{Bool}}(), AbstractTransientEvent[], getfield(r, :lazy))
 end
 
 solve_transient(netlist::Netlist, times; kwargs...) =
@@ -957,16 +960,4 @@ function branch_current(result::TransientResult, name)
     key = lowercase(string(name))
     haskey(result.currents, key) || throw(ArgumentError("unknown circuit element '$name'"))
     return copy(result.currents[key])
-end
-
-"""
-    hotspot_resistance(result::TransientResult, name) -> Vector{Float64}
-
-Hotspot resistance (Ω) of the attachment on host inductor `name` at the
-result's sample times (`solve_transient(...; nanowires=...)`).
-"""
-function hotspot_resistance(result::TransientResult, name)
-    key = lowercase(string(name))
-    haskey(result.hotspot_resistances, key) || throw(ArgumentError("unknown hotspot '$name'"))
-    return copy(result.hotspot_resistances[key])
 end

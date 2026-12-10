@@ -161,7 +161,8 @@ resistance state carries `resistance_atol`. Results are adapted to the legacy
 legacy engine). Reported resistances are projected onto `[0, Rnormal]` (bound
 events are located to the event tolerance).
 """
-function _solve_hotspot(circuit, times; waveforms, initial, method, maxstep,
+function CircuitDynamics.solve_inductor_attachments(::Union{HotspotModel,HotspotAttachment},
+        circuit::LinearCircuit, times; waveforms, initial, method, maxstep,
         breakpoints, maxsteps, initial_atol, initial_rtol, nanowires, rtol, atol,
         resistance_atol, minstep, maxiters)
     setup = _hotspot_setup(circuit, times; waveforms, method, maxstep, breakpoints, maxsteps,
@@ -292,6 +293,18 @@ function _hotspot_result(circuit, c, r, setup, names, srow, unknown, kappa)
     sort!(events; by=e -> e.time)
     return TransientResult(circuit, copy(time), state, currents, sources, stored, balance,
         r.method, r.steps, resistance, normal, events)
+end
+
+"""
+    hotspot_resistance(result::TransientResult, name) -> Vector{Float64}
+
+Hotspot resistance (Ω) of the attachment on host inductor `name` at the
+result's sample times (`solve_transient(...; nanowires=...)`).
+"""
+function hotspot_resistance(result::TransientResult, name)
+    key = lowercase(string(name))
+    haskey(result.hotspot_resistances, key) || throw(ArgumentError("unknown hotspot '$name'"))
+    return copy(result.hotspot_resistances[key])
 end
 
 # ---------------------------------------------------------------------------

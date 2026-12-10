@@ -10,8 +10,10 @@ const BUILTIN_DEVICE_FACTORIES = _BUILTIN_DEVICE_FACTORIES
 const _MAIN_CATALOG = joinpath(@__DIR__, "..", "..", "models", "catalog.toml")
 const _SEMICONDUCTOR_CATALOG = joinpath(@__DIR__, "..", "..", "models", "semiconductor", "catalog.toml")
 
-"""Load the shipped definitions: the thirteen catalog models and, by default,
-the SPICE N-terminal devices (`spice.diode`, `spice.npn`, `spice.pnp`,
+"""Load the shipped definitions: the built-in catalog models, the models of
+loaded model packages (registered with [`register_catalog_model!`](@ref), e.g.
+the Josephson junction and kinetic inductor of SuperconductingDevices) and, by
+default, the SPICE N-terminal devices (`spice.diode`, `spice.npn`, `spice.pnp`,
 `spice.nmos`, `spice.pmos`, `spice.njf`, `spice.pjf`, `spice.vswitch`). Without
 `path` the registry is built from the models' Julia declarations (the
 checked-in `models/catalog.toml` and `models/semiconductor/catalog.toml` are
@@ -21,7 +23,7 @@ factories whitelisted in `definitions`; no model data or source directories are
 scanned or evaluated dynamically."""
 function load_model_catalog(path=nothing; definitions=BUILTIN_MODEL_FACTORIES,
                             semiconductor::Bool=path === nothing)
-    registry = _load_model_catalog(path === nothing ? _declared_catalog(:main) : TOML.parsefile(path);
+    registry = _load_model_catalog(path === nothing ? _declared_default_catalog() : TOML.parsefile(path);
         definitions)
     if semiconductor
         devices = _load_model_catalog(_declared_catalog(:semiconductor); definitions)
@@ -60,6 +62,10 @@ end
 # The declared catalog as the dictionary `TOML.parse` returns for its file.
 _declared_catalog(catalog::Symbol) = Dict{String,Any}("schema_version" => 1,
     "models" => Any[Dict{String,Any}(d.fields) for d in _CATALOG_DECLARATIONS if d.catalog == catalog])
+# The default two-terminal catalog: the built-in `:main` models and every
+# package catalog (`register_catalog_model!`), without the SPICE devices.
+_declared_default_catalog() = Dict{String,Any}("schema_version" => 1,
+    "models" => Any[Dict{String,Any}(d.fields) for d in _CATALOG_DECLARATIONS if d.catalog != :semiconductor])
 
 const _CATALOG_HEADERS = Dict(
     :main => "# Generated from the model declarations (`_declare_catalog!` in models/*);\n" *
@@ -83,12 +89,18 @@ _toml_table(fields) = "{" * join(["$k=$(_toml_value(v))" for (k, v) in fields], 
     write_model_catalog(path, catalog=:main)
 
 Write the TOML catalog (`:main` → `models/catalog.toml`, `:semiconductor` →
-`models/semiconductor/catalog.toml`) generated from the shipped model
-declarations. The checked-in files are this output; a test keeps them in sync.
+`models/semiconductor/catalog.toml`, or a package catalog registered with
+[`register_catalog_model!`](@ref)) generated from the model declarations. The
+checked-in files are this output; a test keeps them in sync.
 """
 function write_model_catalog(io::IO, catalog::Symbol=:main)
-    haskey(_CATALOG_HEADERS, catalog) || throw(ArgumentError("unknown built-in catalog $catalog"))
-    print(io, _CATALOG_HEADERS[catalog], "schema_version = 1\n")
+    header = get(_CATALOG_HEADERS, catalog) do
+        any(d -> d.catalog == catalog, _CATALOG_DECLARATIONS) ||
+            throw(ArgumentError("unknown model catalog $catalog"))
+        "# Generated from the package's model declarations (`register_catalog_model!`);\n" *
+        "# regenerate with `CircuitDynamics.write_model_catalog(path, :$catalog)`.\n"
+    end
+    print(io, header, "schema_version = 1\n")
     for d in _CATALOG_DECLARATIONS
         d.catalog == catalog || continue
         print(io, "\n[[models]]\n")
@@ -112,9 +124,11 @@ const _CATALOG_TABLE_ORDER = Dict(
     "ports" => ("name", "positive", "negative", "reference"))
 _catalog_table_fields(key, t) = [k => t[k] for k in _CATALOG_TABLE_ORDER[key] if haskey(t, k)]
 
-"""Backward-compatible four-entry nonlinear view of the consolidated catalog."""
+"""Backward-compatible nonlinear view (`nonlinear.*` models) of the consolidated
+catalog: the diode and nonlinear capacitor, plus the Josephson junction and
+kinetic inductor when SuperconductingDevices is loaded."""
 function load_nonlinear_catalog(path=nothing)
-    data = path === nothing ? _declared_catalog(:main) : TOML.parsefile(path)
+    data = path === nothing ? _declared_default_catalog() : TOML.parsefile(path)
     # Preserve strict schema validation before selecting the legacy view.
     registry = _load_model_catalog(data; definitions=BUILTIN_MODEL_FACTORIES)
     nonlinear = ModelRegistry()

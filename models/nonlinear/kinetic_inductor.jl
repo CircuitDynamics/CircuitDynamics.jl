@@ -13,21 +13,10 @@ function (k::_KineticInductorKernel)(y)
         SMatrix{1,2}(0.0,lg+lk*(1+(i/star)^2)),SMatrix{1,2}(-1.0,0.0)
 end
 
-function _kinetic_from_flux(k::_KineticInductorKernel,flux)
-    total = k.geometric+k.kinetic
-    fraction = k.kinetic/total
-    current = if iszero(fraction)
-        flux/total
-    else
-        root = sqrt(fraction)
-        2k.current_scale/root*sinh(asinh(1.5root*flux/(total*k.current_scale))/3)
-    end
-    slope = inv(total+k.kinetic*(current/k.current_scale)^2)
-    energy = total*current^2/2+k.kinetic*current^2*(current/k.current_scale)^2/4
-    all(isfinite,(current,slope,energy)) && slope>0 ||
-        throw(DomainError(flux,"kinetic flux inversion overflowed"))
-    return (; current,slope,energy)
-end
+# Section flux law (nonlinear LC sections, `lc_section_descriptor`).
+CircuitDynamics.lc_section_descriptor(m::BranchConstitutive{<:_KineticInductorKernel}) =
+    (; geometric_inductance=m.kernel.geometric, kinetic_inductance=m.kernel.kinetic,
+       current_scale=m.kernel.current_scale)
 
 """
 Kinetic flux law with separate geometric and kinetic inductances:

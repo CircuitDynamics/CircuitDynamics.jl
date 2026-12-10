@@ -101,7 +101,7 @@ struct HotspotAttachment
 end
 
 """An actual localized hybrid transition, with continuous branch current."""
-struct HotspotEvent
+struct HotspotEvent <: AbstractTransientEvent
     time::Float64
     branch::String
     kind::Symbol
@@ -110,3 +110,4 @@ struct HotspotEvent
     resistance_before::Float64
     resistance_after::Float64
 end
+

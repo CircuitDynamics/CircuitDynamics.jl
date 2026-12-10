@@ -109,7 +109,7 @@ function solve_transient_unified(circuit::LinearCircuit, times; waveforms=Dict()
         for e in circuit.netlist.elements if _reports_current(e) && haskey(r.currents, e.name))
     return TransientResult(circuit, copy(r.time), state, currents, copy(r.sources), copy(r.stored_energy),
         copy(r.energy_balance), r.method, r.steps, Dict{String,Vector{Float64}}(),
-        Dict{String,Vector{Bool}}(), HotspotEvent[])
+        Dict{String,Vector{Bool}}(), AbstractTransientEvent[])
 end
 
 solve_transient_unified(netlist::Union{Netlist,HierarchicalNetlist}, times; kwargs...) =
