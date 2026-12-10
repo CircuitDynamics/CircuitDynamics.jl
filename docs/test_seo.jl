@@ -42,6 +42,7 @@ using .DocumentationSEO: STABLE_URL, SITE_DESCRIPTION, HTML_SIZE_LIMIT,
                     ```@raw html
                     <details><summary id="CircuitDynamics.foo-Tuple{AbstractVector{&lt;:Real}}">Foo</summary></details>
                     <details><summary id="CircuitDynamics.foo-Tuple{AbstractVector{&lt;:Real}}">Foo overload</summary></details>
+                    <details><summary id="RFNetworks.bar">Bar</summary></details>
                     ```
                     """)
                 makedocs(;
@@ -56,12 +57,19 @@ using .DocumentationSEO: STABLE_URL, SITE_DESCRIPTION, HTML_SIZE_LIMIT,
                 redirects = write_api_redirects(build; prettyurls)
                 symbol = "CircuitDynamics.foo-Tuple{AbstractVector{&lt;:Real}}"
                 target = prettyurls ? "spice/" : "api/spice.html"
-                @test redirects == Dict(symbol => target)
+                @test redirects == Dict(symbol => target, "CircuitDynamics.bar" => target)
                 overview = joinpath(build, prettyurls ? "api/index.html" : "api.html")
                 overview_html = read(overview, String)
                 @test occursin("id=\"$symbol\" data-api-redirect href=\"$target#$symbol\"", overview_html)
+                # Symbols re-exported from RFNetworks keep their former CircuitDynamics anchors.
+                @test occursin("id=\"CircuitDynamics.bar\" data-api-redirect href=\"$target#RFNetworks.bar\"",
+                               overview_html)
+                topic = joinpath(build, prettyurls ? "api/spice/index.html" : "api/spice.html")
+                topic_html = read(topic, String)
+                @test occursin("id=\"CircuitDynamics.bar\" data-api-redirect href=\"#RFNetworks.bar\"", topic_html)
                 @test write_api_redirects(build; prettyurls) == redirects
                 @test read(overview, String) == overview_html
+                @test read(topic, String) == topic_html
                 @test filesize(overview) <= HTML_SIZE_LIMIT
                 urls = write_crawler_files(build; prettyurls)
                 expected = sort([STABLE_URL * (prettyurls ? "" : "index.html"), STABLE_URL *

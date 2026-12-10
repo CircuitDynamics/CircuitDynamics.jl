@@ -1,8 +1,43 @@
 # Companion packages
 
 ```@meta
-Description = "Extend CircuitDynamics.jl with NetlistSchematics.jl for SPICE-to-SVG schematics, CircuitDynamicsGPU.jl for GPU circuit simulation and PortEmbedCertificates.jl for certified error bounds on S-parameter transients."
+Description = "The RFNetworks.jl network layer and SuperconductingDevices.jl model library in the CircuitDynamics.jl repository, and companion packages: NetlistSchematics.jl for SPICE-to-SVG schematics, CircuitDynamicsGPU.jl for GPU circuit simulation and PortEmbedCertificates.jl for certified error bounds on S-parameter transients."
 ```
+
+## Packages in this repository
+
+The repository contains three packages:
+
+| Package | Path | Contents |
+|---|---|---|
+| CircuitDynamics.jl | repository root | circuit compilation, analyses, devices, model reduction and circuit-level RF embeddings |
+| RFNetworks.jl | `lib/RFNetworks` | [`Network`](@ref) data, S/Z/Y/T conversions, connections, ideal media, Touchstone files, noise networks and vector fitting; depends only on standard libraries |
+| SuperconductingDevices.jl | `lib/SuperconductingDevices` | [Josephson junction, kinetic inductor, nanowire and hotspot models](superconducting.md); depends on CircuitDynamics.jl |
+
+CircuitDynamics.jl depends on RFNetworks.jl and re-exports its complete public
+API, so `using CircuitDynamics` provides every name documented under
+[RF networks and vector fitting](rf-networks.md) and [Noise analysis](noise.md).
+RFNetworks.jl can also be used on its own with `using RFNetworks`.
+SuperconductingDevices.jl is loaded with `using SuperconductingDevices`. None of
+the packages is registered yet. Pkg does not read a dependency's `[sources]` when
+a package is added by URL, so install them in dependency order (SuperconductingDevices.jl
+only if you need its models):
+
+```julia
+using Pkg
+Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl", subdir="lib/RFNetworks")
+Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl")
+Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl", subdir="lib/SuperconductingDevices")
+```
+
+In a clone of the repository, and when a checkout is developed with
+`Pkg.develop(path=...)`, the `[sources]` section of `Project.toml` locates
+`lib/RFNetworks` and `lib/SuperconductingDevices`; no separate step is needed.
+RFNetworks.jl and SuperconductingDevices.jl have their own test suites:
+`julia --project=lib/RFNetworks -e 'using Pkg; Pkg.test()'` and
+`julia --project=lib/SuperconductingDevices -e 'using Pkg; Pkg.test()'`.
+
+## Separately loaded packages
 
 Three separately loaded packages extend CircuitDynamics.jl. NetlistSchematics.jl
 and CircuitDynamicsGPU.jl are in the repository's `helpers/` folder;
@@ -14,7 +49,7 @@ depend on any of them.
 
 ![How the packages relate](assets/ecosystem.svg)
 
-## NetlistSchematics.jl
+### NetlistSchematics.jl
 
 A dependency-free helper that converts a **SPICE netlist to an SVG schematic**. It
 does not simulate, evaluate expressions or call LTspice, and it is independent of
@@ -49,7 +84,7 @@ Other entry points are `circuit_graph`, `write_svg`, `netlist_to_svg` and
 `read_netlist`; see the package
 [README](https://github.com/itstorque/CircuitDynamics.jl/blob/main/helpers/NetlistSchematics/README.md).
 
-## CircuitDynamicsGPU.jl
+### CircuitDynamicsGPU.jl
 
 A separately loaded simulation package for existing CircuitDynamics.jl netlists and
 model assemblies, running on Metal (Apple Silicon), CUDA or the CPU through
@@ -79,15 +114,15 @@ node_voltage(trace, "output")
 Metal requires an explicit `precision=Float32` (the default is Float64, and
 precision is never reduced silently). GPU packages are not loaded implicitly,
 and there is no CPU fallback when a requested device is unavailable. Supported
-circuits are linear R/L/C circuits with sources, catalog kinetic inductors and
-current–charge laws. The package simulates one circuit per call and makes no
+circuits are linear R/L/C circuits with sources, catalog kinetic inductors
+(SuperconductingDevices.jl) and current–charge laws. The package simulates one circuit per call and makes no
 performance claim relative to the CPU engine; compare small signals against a
 Float64 CPU run. This block is not executed during the documentation build
 because it requires GPU hardware. See the package
 [README](https://github.com/itstorque/CircuitDynamics.jl/blob/main/helpers/CircuitDynamicsGPU/README.md)
 for details.
 
-## PortEmbedCertificates.jl
+### PortEmbedCertificates.jl
 
 [PortEmbedCertificates.jl](https://github.com/itstorque/PortEmbedCertificates.jl)
 computes **certified time-domain error bounds for circuit simulations that embed
@@ -112,10 +147,11 @@ adapter is a package extension that loads when both packages are present. The
 bounds are conditional on the recorded assumptions and cover supported linear
 embeddings and exact-delay cases only; nonlinear circuits and arbitrary or
 uncertain delays are not supported. The package requires Julia 1.11 or newer.
-Both packages are unregistered:
+The packages are unregistered:
 
 ```julia
 using Pkg
+Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl", subdir="lib/RFNetworks")
 Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl")
 Pkg.add(url="https://github.com/itstorque/PortEmbedCertificates.jl")
 ```

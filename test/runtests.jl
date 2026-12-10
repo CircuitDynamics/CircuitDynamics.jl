@@ -2,15 +2,15 @@ using Test
 using LinearAlgebra
 using Random
 using CircuitDynamics
+using SuperconductingDevices
 
 include("testhelpers.jl")
 @info "Wall-clock timing assertions $(timing_tests_enabled() ? "enabled" : "skipped (set CIRCUITDYNAMICS_TIMING_TESTS=1 to run them)")"
 
 @testset "CircuitDynamics.jl" begin
-    include("models/network.jl")
-    include("models/touchstone.jl")
-    include("analysis/noise.jl")
-    include("analysis/quantum_noise.jl")
+    # Network, Touchstone, noise-network and vector-fitting tests live in lib/RFNetworks/test.
+    include("exported_api.jl")
+    include("analysis/quantum_noise_examples.jl")
     include("analysis/harmonic_balance.jl")
     include("analysis/network_embedding.jl")
     include("models/resonators.jl")
@@ -20,6 +20,7 @@ include("testhelpers.jl")
     include("analysis/optional_linear_core.jl")
     include("models/catalog.jl")
     include("models/structure.jl")
+    include("models/model_packages.jl")
     include("cross_domain/model_circuit.jl")
     include("models/invalid.jl")
     include("models/current_charge.jl")
@@ -34,9 +35,6 @@ include("testhelpers.jl")
     include("cross_domain/resonator_hybridization.jl")
     include("telegraph_ladder.jl")
     include("cross_domain/reduced_ladder_reference.jl")
-    include("models/nanowire.jl")
-    include("cross_domain/galvanic_ntron.jl")
-    include("cross_domain/hotspot_transient.jl")
     include("cross_domain/reduction.jl")
     include("analysis/reduced_td.jl")
     include("analysis/nonlinear_sections.jl")
@@ -56,7 +54,7 @@ include("testhelpers.jl")
     include("analysis/topology_reduction.jl")
     include("analysis/prima.jl")
     include("analysis/hb_rf_blocks.jl")
-    include("analysis/vector_fitting.jl")
+    include("analysis/rational_models.jl")
     include("analysis/controlled_sources.jl")
     include("io/spice_numbers.jl")
     include("io/spice_netlist.jl")

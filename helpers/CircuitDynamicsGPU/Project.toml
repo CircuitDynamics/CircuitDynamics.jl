@@ -25,7 +25,12 @@ CircuitDynamics = "0.1"
 julia = "1.10"
 
 [extras]
+SuperconductingDevices = "7e5cb1f8-f69f-4f8b-af23-a71da043e7de"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
+[sources]
+CircuitDynamics = {path = "../.."}
+SuperconductingDevices = {path = "../../lib/SuperconductingDevices"}
+
 [targets]
-test = ["Test"]
+test = ["SuperconductingDevices", "Test"]

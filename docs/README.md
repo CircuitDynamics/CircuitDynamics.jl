@@ -27,7 +27,7 @@ From the repository root, prepare the documentation environment with the same
 dependencies as CI, then run the SEO tests and build:
 
 ```sh
-julia --project=docs -e 'using Pkg; Pkg.develop([PackageSpec(path=pwd()), PackageSpec(path="helpers/NetlistSchematics")]); Pkg.instantiate()'
+julia --project=docs -e 'using Pkg; Pkg.develop([PackageSpec(path="lib/RFNetworks"), PackageSpec(path=pwd()), PackageSpec(path="helpers/NetlistSchematics")]); Pkg.instantiate()'
 julia --project=docs docs/test_seo.jl
 DOCS_DEPLOY=false CI=true julia --project=docs docs/make.jl
 ```

@@ -8,7 +8,7 @@ index, the `kind` label returned by the device's `event_apply!`, and the
 device's local coordinates (terminal voltages, internal states) before and
 after the transition (internal states may be reset).
 """
-struct TransientEvent
+struct TransientEvent <: AbstractTransientEvent
     time::Float64
     device::String
     guard::Int

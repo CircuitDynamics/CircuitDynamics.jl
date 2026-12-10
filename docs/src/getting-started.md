@@ -6,16 +6,20 @@ Description = "Install CircuitDynamics.jl, run a SPICE deck with run_netlist, bu
 
 ## Installation
 
-CircuitDynamics.jl requires Julia 1.10 or newer (continuous integration tests
-Julia 1.10, 1.11 and 1.12). The package is not yet registered; install it
-from the repository:
+CircuitDynamics.jl requires Julia 1.11 or newer (continuous integration tests
+Julia 1.11 and 1.12). The package is not yet registered. Its RF network
+layer, [RFNetworks](companions.md#Packages-in-this-repository), is a separate
+package in the same repository. Pkg does not read a dependency's `[sources]`
+when a package is added by URL, so add RFNetworks first:
 
 ```julia
 using Pkg
+Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl", subdir="lib/RFNetworks")
 Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl")
 ```
 
-or, from a local checkout, `Pkg.develop(path="/path/to/CircuitDynamics.jl")`.
+From a local checkout, `Pkg.develop(path="/path/to/CircuitDynamics.jl")` is enough:
+the `[sources]` entry of its `Project.toml` locates `lib/RFNetworks`.
 Precompilation takes about two minutes; afterwards `using CircuitDynamics`
 takes about 1.5 s, and the precompiled analyses return their first results in
 well under a second.

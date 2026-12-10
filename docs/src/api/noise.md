@@ -8,7 +8,7 @@ Noise models, covariance propagation and spectral integration.
 See [Noise analysis](../noise.md).
 
 ```@autodocs
-Modules = [CircuitDynamics]
+Modules = [CircuitDynamics, RFNetworks]
 Order = [:macro, :type, :function, :constant]
 Private = false
 Filter = object -> api_reference_group(object) == :noise

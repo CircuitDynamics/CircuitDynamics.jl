@@ -34,7 +34,7 @@ backend itself does not require SciMLBase.
 ## Define once, select the backend
 
 ```julia
-using CircuitDynamics
+using CircuitDynamics, SuperconductingDevices
 using JosephsonCircuits
 
 registry = load_model_catalog()
@@ -68,8 +68,9 @@ Automatic lowering supports single-tone `NonlinearHBProblem`s containing:
 
 - Primitive R, L and C elements and independent current-source spectra.
 - Mutual inductance K elements with a positive-definite inductance matrix.
-- Built-in `JosephsonJunction` RCSJ models, including catalog instances and
-  user-registered instances built with that constructor. All junctions in a
+- `JosephsonJunction` RCSJ models of [SuperconductingDevices.jl](superconducting.md),
+  including catalog instances and user-registered instances built with that
+  constructor. All junctions in a
   problem must share the same `phi_bar`.
 - Compatible user-defined constitutive equations: linear R/C admittances,
   phase-current laws with linear shunt resistance/capacitance, and implicit
@@ -212,7 +213,7 @@ i(\Phi) = \frac{\Phi}{L}
     + O(\Phi^7).
 ```
 
-The existing `KineticInductor` is an example, with
+The `KineticInductor` of SuperconductingDevices.jl is an example, with
 `L = Lgeo + Lkin` and `beta = Lkin/(3*Istar^2)`. Its fifth-degree
 approximation automatically gives JC's normalized coefficients
 `[1, 0, -a/3, 0, a^2/3]`, where

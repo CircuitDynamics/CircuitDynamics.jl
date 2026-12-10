@@ -1,8 +1,9 @@
 # Included by runtests.jl; each process starts with a fresh package import order.
 using Test
 
-for imports in ("using CircuitDynamics; using JosephsonCircuits",
-        "using JosephsonCircuits; using CircuitDynamics")
+for imports in ("using CircuitDynamics; using JosephsonCircuits; using SuperconductingDevices",
+        "using JosephsonCircuits; using CircuitDynamics; using SuperconductingDevices",
+        "using SuperconductingDevices; using JosephsonCircuits; using CircuitDynamics")
     code = imports * """
         ; using Test
         const CD = CircuitDynamics

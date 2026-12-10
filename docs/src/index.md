@@ -76,9 +76,11 @@ compiled circuit, so a device is defined once and used in all of them.
   [RF networks](rf-networks.md) and [model reduction](reduction.md).
 - **Defining models**: [overview](models.md), [architecture](architecture.md),
   [SPICE decks](spice.md), [Julia netlists](netlists.md),
-  [devices](devices.md), the [model catalog](catalog.md),
-  [superconducting nanowires](nanowires.md) and
+  [devices](devices.md), the [model catalog](catalog.md) and
   [optional integrations](integrations.md).
+- **SuperconductingDevices.jl**: [overview](superconducting.md) (Josephson
+  junction, kinetic inductor; installation and migration) and
+  [superconducting nanowires](nanowires.md).
 - **Performance**: [measurements](performance.md),
   [comparison with LTspice](benchmarks.md) and
   [speeding up simulations](optimization.md).

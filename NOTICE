@@ -9,7 +9,8 @@ Superconducting nanowire reference reviewed:
 https://github.com/qnngroup/snspd-spice
 Reference revision: 3e8209fc50edc43d4244cbfaec15fd0e8d6c4b28
 
-The moving-boundary resistance-rate and switching helpers follow the equations
+The moving-boundary resistance-rate and switching helpers (SuperconductingDevices,
+lib/SuperconductingDevices) follow the equations
 in the MIT-licensed reference snspd.lib. Its permission notice is retained
 unchanged in licenses/snspd-spice-MIT.txt. The reduced fixed-volume thermal
 SNSPD and gate/channel models are separate approximations, not a complete

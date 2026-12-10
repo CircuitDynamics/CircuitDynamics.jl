@@ -218,9 +218,9 @@ function _spice_model_instance(registry, device::SpiceDevice)
             ports=Dict("branch" => (device.terminals[1], device.terminals[2])))
     end
     device.name[1] == 'x' && throw(ArgumentError("X instance $(device.name): '$(device.id)' is neither a " *
-        "subcircuit nor a registered model id (pass registry= to run_netlist/spice_compile)"))
+        "subcircuit nor a registered model id (pass registry= to run_netlist/spice_compile)" * _package_hint(device.id)))
     throw(ArgumentError("SPICE device $(device.name) (model $(device.model)) requires model id '$(device.id)', " *
-        "which is not registered in the model registry (SPICE devices)"))
+        "which is not registered in the model registry (SPICE devices)" * _package_hint(device.id)))
 end
 
 """

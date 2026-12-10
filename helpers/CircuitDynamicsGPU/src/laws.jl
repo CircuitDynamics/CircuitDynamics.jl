@@ -28,13 +28,13 @@ function adapt_law(model::CircuitDynamics.BranchConstitutive, ::Type{T}; name="m
             checked_cast(T, law.current.voltage_scale, "$name current voltage scale"; positive=true),
             checked_cast(T, law.charge.voltage_scale, "$name charge voltage scale"; positive=true),
             zero(T), zero(T), one(T))
-    elseif kernel isa CircuitDynamics._KineticInductorKernel
-        lg = checked_cast(T, kernel.geometric, "$name geometric inductance")
-        lk = checked_cast(T, kernel.kinetic, "$name kinetic inductance")
+    elseif (flux = CircuitDynamics.lc_section_descriptor(model)) !== nothing
+        lg = checked_cast(T, flux.geometric_inductance, "$name geometric inductance")
+        lk = checked_cast(T, flux.kinetic_inductance, "$name kinetic inductance")
         isfinite(lg + lk) && lg + lk > zero(T) ||
             throw(GPUCompileError(:precision, "$name total inductance is not representable"))
         return BranchLaw(Int32(2), z, z, one(T), one(T), lg, lk,
-            checked_cast(T, kernel.current_scale, "$name current scale"; positive=true))
+            checked_cast(T, flux.current_scale, "$name current scale"; positive=true))
     end
     throw(GPUCompileError(:model,
         "$name: $(typeof(kernel)) has no element-law adapter; opaque callbacks are not silently evaluated on the CPU"))

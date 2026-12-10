@@ -579,7 +579,7 @@ end
 function hbr_junctions(text; pins=[("a", "0")], critical_current=1e-6, resistance=50.0,
         capacitance=1e-12)
     registry = HBR.ModelRegistry()
-    model = HBR.JosephsonJunction(; critical_current, resistance, capacitance, phi_bar=HBR_PHI)
+    model = JosephsonJunction(; critical_current, resistance, capacitance, phi_bar=HBR_PHI)
     HBR.register_model!(registry, HBR.ModelDefinition("test.hbr_jj", 1, _ -> model;
         description="RCSJ", ports=[HBR.ModelPort("branch", "p", "n")],
         capabilities=[:dc, :ac, :td, :hb], energy=:passive, validity="librating zero-well phase"))

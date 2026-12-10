@@ -96,12 +96,14 @@ See [Noise analysis](noise.md).
 
 [Noise API](api/noise.md).
 
-## Superconducting nanowires
+## SuperconductingDevices.jl
 
-Nanowire models, hotspot dynamics and device-level simulations.
-See [Superconducting nanowires](nanowires.md).
+Josephson junctions, kinetic inductors, nanowire models, hotspot dynamics and
+device-level simulations, provided by the SuperconductingDevices.jl package
+(`using SuperconductingDevices`). See [SuperconductingDevices.jl](superconducting.md)
+and [Superconducting nanowires](nanowires.md).
 
-[Superconducting nanowires API](api/nanowires.md).
+[SuperconductingDevices API](api/nanowires.md).
 
 ## Optional integrations
 

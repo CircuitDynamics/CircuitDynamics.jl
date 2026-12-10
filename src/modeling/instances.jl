@@ -44,7 +44,7 @@ function instantiate_model(registry::ModelRegistry, id, name; version=1, paramet
     reduce = _reduction_override(reduce,reduction)
     v = _hb_integer(version, "model version"; minimum=1)
     definition = get(registry.definitions, (String(id), v), nothing)
-    definition === nothing && throw(ArgumentError("unknown model ID/version $(id)/$version"))
+    definition === nothing && throw(ArgumentError("unknown model ID/version $(id)/$version" * _package_hint(id)))
     reduce === true && !definition.reducible &&
         throw(ArgumentError("definition $(definition.id) forbids reduction; instance cannot override eligibility"))
     # Flattened SPICE device names may contain hierarchy separators (`x_x1:d1`);

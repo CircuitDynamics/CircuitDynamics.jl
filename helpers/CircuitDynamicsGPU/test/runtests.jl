@@ -1,5 +1,6 @@
 using Test
 using CircuitDynamics
+using SuperconductingDevices
 using CircuitDynamicsGPU
 using LinearAlgebra
 

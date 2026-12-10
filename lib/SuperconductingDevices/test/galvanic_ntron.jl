@@ -1,5 +1,5 @@
 module GalvanicNTronTests
-using CircuitDynamics, Test, LinearAlgebra
+using CircuitDynamics, SuperconductingDevices, Test, LinearAlgebra
 
 @testset "Galvanic n-tron branch laws, KCL, power and exact linear dynamics" begin
     gate = Nanowire(; inductance=5e-9, heat_capacity=1e-17,
@@ -59,7 +59,7 @@ using CircuitDynamics, Test, LinearAlgebra
 end
 
 @testset "Galvanic gate pulse with thermal coupling disabled" begin
-    include(joinpath(@__DIR__, "..", "..", "examples", "galvanic_ntron.jl"))
+    include(joinpath(@__DIR__, "..", "..", "..", "examples", "galvanic_ntron.jl"))
     result = galvanic_ntron_demo()
     trace, device = result.trace, result.device
     @test device.thermal_coupling == 0

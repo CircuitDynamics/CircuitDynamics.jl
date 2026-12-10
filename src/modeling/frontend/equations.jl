@@ -70,13 +70,47 @@ _zero_constitutive_callback(y) = 0.0
 
 # Domain hooks of branch models: analyses call these for every
 # branch instead of testing for particular models; the defaults accept
-# everything. Restricted domains (the librating Josephson phase) implement them
-# next to the model (`models/nonlinear/josephson.jl`).
+# everything. Restricted domains (`validity=:librating_phase`, e.g. the RCSJ
+# junction of SuperconductingDevices) implement them below.
 _branch_stationary_check(m, b, x) = _branch_domain_check(Val(m.validity), :stationary, m, b, x)
 _branch_hb_problem_check(m, c, b, values) = _branch_domain_check(Val(m.validity), :hb_problem, m, c, b, values)
 _branch_hb_solution_check(m, b, state, samples) = _branch_domain_check(Val(m.validity), :hb_solution, m, b, state, samples)
 _branch_multitone_check(m) = _branch_domain_check(Val(m.validity), :multitone, m)
 _branch_domain_check(::Val{:smooth}, kind, args...) = nothing
+
+# Librating-phase domain of a `[v, i, phase]` branch with a sinusoidal
+# current-phase relation (the `:librating_phase` layout check above):
+# stationary DC/AC and periodic HB select the stable zero-well branch, whose
+# critical current is the zero-phase `di/dphase`.
+function _branch_domain_check(::Val{:librating_phase}, kind::Symbol, m, args...)
+    if kind == :stationary
+        b, x = args
+        y = b.map*x
+        critical = constitutive_values(m,zeros(3)).df[1,3]
+        abs(y[1]) <= 1e-12 && abs(y[3]) < π/2 && abs(y[2]) < critical*(1-128eps()) ||
+            throw(ArgumentError("junction $(b.instance.name) requires zero voltage and stable zero-well phase |delta|<pi/2; specify a subcritical bias/guess"))
+    elseif kind == :hb_problem
+        c, b, values = args
+        for e in c.netlist.elements
+            e.kind == :V || continue
+            a = _incidence(c.nodes,e.positive,e.negative,length(c.unknown_names))
+            (a == b.map[1,:] || a == -b.map[1,:]) && !iszero(real(values[e.name][1])) &&
+                throw(ArgumentError("imposed mean junction voltage requires phase winding; librating HB cannot represent it"))
+        end
+    elseif kind == :hb_solution
+        b, state, samples = args
+        y = b.map*samples
+        critical = constitutive_values(m,zeros(3)).df[1,3]
+        abs(real(dot(b.map[1,:],state[:,1]))) <= 1e-12 && maximum(abs,y[3,:]) < π &&
+            abs(real(dot(b.map[2,:],state[:,1]))) < critical*(1-128eps()) ||
+            throw(ArgumentError("HB junction trajectory leaves the zero phase well or has mean voltage; winding/running states unsupported"))
+        abs(real(dot(b.map[3,:],state[:,1]))) < π/2 ||
+            throw(ArgumentError("HB junction mean phase is on an unstable/out-of-well branch"))
+    elseif kind == :multitone
+        throw(ArgumentError("phase (Josephson) blocks are unsupported in multi-tone HB"))
+    end
+    return nothing
+end
 
 _copy_constitutive(m::BranchConstitutive) = BranchConstitutive(m.coordinates,m.rows,
     m.storage_rows,m.storage_indices,m.kernel; energy_kernel=m.energy_kernel,

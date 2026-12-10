@@ -492,8 +492,9 @@ From a checkout of the repository, with the root project instantiated:
 ```sh
 JULIA=/path/to/julia   # Julia 1.11.1 was used
 
-# Resolve the isolated environments (once): JosephsonCircuits.jl 0.5.4, and
-# CircuitDynamics.jl (this checkout) with the pinned upstream revision.
+# Resolve the isolated environments (once): CircuitDynamics.jl with
+# SuperconductingDevices.jl (this checkout), JosephsonCircuits.jl 0.5.4, and
+# CircuitDynamics.jl with the pinned upstream revision.
 "$JULIA" --startup-file=no --project=. benchmark/josephson_circuits/setup.jl
 
 # List the 21 cases, or validate a 3-case subset without timing.
@@ -508,7 +509,8 @@ OPENBLAS_NUM_THREADS=1 "$JULIA" --startup-file=no --threads=1 --project=. \
     --output benchmark/results/josephson_circuits/performance-"$(git rev-parse --short HEAD)"
 
 # Native HB stage times and profile shares.
-OPENBLAS_NUM_THREADS=1 "$JULIA" --startup-file=no --threads=1 --project=. \
+OPENBLAS_NUM_THREADS=1 "$JULIA" --startup-file=no --threads=1 \
+    --project=benchmark/josephson_circuits/circuitdynamics_env \
     benchmark/josephson_circuits/profile_circuitdynamics_hb.jl \
     single_jj_hb_h15 jj_ladder_n4_h15 jj_ladder_n16_h7 jj_ladder_n16_h15 jj_ladder_n64_h7 jj_ladder_n64_h15
 
@@ -525,9 +527,9 @@ done
 ```
 
 `--expected-revision` names the commit whose solver sources (`src`, `ext`,
-`models`, `helpers`, `Project.toml`) the checkout must match; the run refuses
+`models`, `helpers`, `lib/SuperconductingDevices`, `Project.toml`) the checkout must match; the run refuses
 to start, or stops, if they differ or change, and records their git tree ids
-and the hashes of the harness files and of both environments' project and
+and the hashes of the harness files and of the environments' project and
 manifest files. Cases above 32 cells require `--allow-large`, and `--cases`
 selects a subset. The run exits nonzero when a case cannot be compared, as
 for the three H = 3 cases above. An existing output directory is never
@@ -545,10 +547,13 @@ requests, raw outputs, audits, references and worker logs.
 The harness has its own tests:
 
 ```sh
-for t in protocol worker runner adapters; do
+for t in protocol worker runner; do
     "$JULIA" --startup-file=no --project=. benchmark/josephson_circuits/test_$t.jl
 done
-# Adapter checks for JosephsonCircuits.jl and for the backend, in their own environments.
+# Adapter checks for CircuitDynamics.jl, JosephsonCircuits.jl and the backend,
+# each in its own environment.
+"$JULIA" --startup-file=no --threads=1 --project=benchmark/josephson_circuits/circuitdynamics_env \
+    benchmark/josephson_circuits/test_adapters.jl
 JOSEPHSON_BENCHMARK_BACKEND=josephson "$JULIA" --startup-file=no --threads=1 \
     --project=benchmark/josephson_circuits/josephson_env \
     benchmark/josephson_circuits/test_adapters.jl

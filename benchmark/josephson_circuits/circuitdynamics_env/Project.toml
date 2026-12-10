@@ -1,0 +1,10 @@
+[deps]
+CircuitDynamics = "f4d8e93b-706e-4e50-a216-845ac83d7f13"
+SuperconductingDevices = "7e5cb1f8-f69f-4f8b-af23-a71da043e7de"
+
+[sources]
+CircuitDynamics = {path = "../../.."}
+SuperconductingDevices = {path = "../../../lib/SuperconductingDevices"}
+
+[compat]
+julia = "1.11"

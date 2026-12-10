@@ -40,42 +40,6 @@ ports = [
 ]
 
 [[models]]
-id = "nonlinear.josephson_rcsj"
-version = 1
-description = "RCSJ with physical radian phase and reduced flux quantum"
-definition = "rcsj"
-capabilities = ["dc", "ac", "td", "hb"]
-validity = "Stationary stable zero-well subcritical bias; HB librating zero-well only. TD may traverse wells. No pumped gain/noise claim."
-energy = "passive"
-noise = "unsupported"
-parameters = [
-  {name="critical_current", unit="ampere", default=1e-6, lower=0, strict_lower=true},
-  {name="resistance", unit="ohm", default=1000.0, lower=0, strict_lower=true},
-  {name="capacitance", unit="farad", default=1e-12, lower=0}
-]
-ports = [
-  {name="branch", positive="p", negative="n"}
-]
-
-[[models]]
-id = "nonlinear.kinetic_inductor"
-version = 1
-description = "Positive differential kinetic flux law with distinct geometric and kinetic inductance"
-definition = "kinetic_inductor"
-capabilities = ["dc", "ac", "td", "hb"]
-validity = "Smooth cubic flux approximation, finite coordinates; not a distributed KTWPA or a heating model."
-energy = "lossless"
-noise = "unsupported"
-parameters = [
-  {name="geometric_inductance", unit="henry", default=1e-9, lower=0},
-  {name="kinetic_inductance", unit="henry", default=1e-9, lower=0},
-  {name="current_scale", unit="ampere", default=0.001, lower=0, strict_lower=true}
-]
-ports = [
-  {name="branch", positive="p", negative="n"}
-]
-
-[[models]]
 id = "electrical.resistor"
 version = 1
 description = "Ideal positive lumped resistor"

@@ -1,4 +1,5 @@
 using CircuitDynamics
+using SuperconductingDevices
 using CircuitDynamicsGPU
 
 function kinetic_line(cells)

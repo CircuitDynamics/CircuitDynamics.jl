@@ -2,6 +2,39 @@ export LCSection, ReducedLCSection, compile_lc_section, assemble_section_chain
 
 abstract type _AbstractLCSection end
 
+# Cubic kinetic flux law of a section inductor (`lc_section_descriptor`):
+# Φ(i) = (Lg+Lk)·i + Lk·i³/(3·I*²); linear L cards are `Lk = 0`.
+struct _KineticFluxLaw
+    geometric::Float64
+    kinetic::Float64
+    current_scale::Float64
+end
+
+# Current, differential inverse inductance and energy at branch flux `flux`.
+function _kinetic_from_flux(k::_KineticFluxLaw,flux)
+    total = k.geometric+k.kinetic
+    fraction = k.kinetic/total
+    current = if iszero(fraction)
+        flux/total
+    else
+        root = sqrt(fraction)
+        2k.current_scale/root*sinh(asinh(1.5root*flux/(total*k.current_scale))/3)
+    end
+    slope = inv(total+k.kinetic*(current/k.current_scale)^2)
+    energy = total*current^2/2+k.kinetic*current^2*(current/k.current_scale)^2/4
+    all(isfinite,(current,slope,energy)) && slope>0 ||
+        throw(DomainError(flux,"kinetic flux inversion overflowed"))
+    return (; current,slope,energy)
+end
+
+# Section flux law of a lossless constitutive inductor model, or `nothing`.
+function _section_flux_law(model)
+    model isa BranchConstitutive && model.energy==:lossless || return nothing
+    d = lc_section_descriptor(model)
+    d === nothing && return nothing
+    return _KineticFluxLaw(d.geometric_inductance,d.kinetic_inductance,d.current_scale)
+end
+
 """Explicit passive nodal-flux section. Ports are electrical nodes, not RF loads.
 Only positive-definite capacitive storage and linear/kinetic inductors are
 supported; nodal flux selects the zero trapped-loop-flux sector."""
@@ -13,7 +46,7 @@ struct LCSection <: _AbstractLCSection
     G::SparseMatrixCSC{Float64,Int}
     stiffness::SparseMatrixCSC{Float64,Int}
     incidence::SparseMatrixCSC{Float64,Int}
-    kernels::Vector{_KineticInductorKernel}
+    kernels::Vector{_KineticFluxLaw}
     branch_names::Vector{String}
     weights::Vector{Float64}
     reducible::Bool
@@ -39,7 +72,7 @@ struct ReducedLCSection <: _AbstractLCSection
     G::SparseMatrixCSC{Float64,Int}
     stiffness::SparseMatrixCSC{Float64,Int}
     incidence::SparseMatrixCSC{Float64,Int}
-    kernels::Vector{_KineticInductorKernel}
+    kernels::Vector{_KineticFluxLaw}
     branch_names::Vector{String}
     weights::Vector{Float64}
     ports::Vector{Int}
@@ -53,7 +86,7 @@ struct LCSectionChain
     G::SparseMatrixCSC{Float64,Int}
     stiffness::SparseMatrixCSC{Float64,Int}
     incidence::SparseMatrixCSC{Float64,Int}
-    kernels::Vector{_KineticInductorKernel}
+    kernels::Vector{_KineticFluxLaw}
     weights::Vector{Float64}
     output_names::Vector{String}
     full_coordinates::Int
@@ -102,8 +135,10 @@ end
                        reducible=true)
 
 Extract C, loss G, inductor incidence and energy directly from a source-free
-R/L/C netlist. An explicit name-to-KineticInductor mapping replaces L cards;
-their zero-current inductance must match. Arbitrary device inference is not
+R/L/C netlist. An explicit name-to-model mapping replaces L cards with lossless
+kinetic inductors (`KineticInductor` of SuperconductingDevices, or any model
+implementing [`CircuitDynamics.lc_section_descriptor`](@ref)); their
+zero-current inductance must match. Arbitrary device inference is not
 performed. Primitive/section reduction prohibitions are preserved.
 """
 function compile_lc_section(input::Netlist; ports,kinetic_inductors=Dict(),
@@ -126,7 +161,7 @@ function compile_lc_section(input::Netlist; ports,kinetic_inductors=Dict(),
     n = length(nodes)
     C,G,K = spzeros(n,n),spzeros(n,n),spzeros(n,n)
     incidence = SparseVector{Float64,Int}[]
-    kernels = _KineticInductorKernel[]
+    kernels = _KineticFluxLaw[]
     names = String[]
     for e in input.elements
         a = _section_incidence(nodes,e.positive,e.negative)
@@ -137,14 +172,14 @@ function compile_lc_section(input::Netlist; ports,kinetic_inductors=Dict(),
         else
             model = get(replacements,e.name,nothing)
             kernel = if model === nothing
-                _KineticInductorKernel(e.value,0.0,1.0)
+                _KineticFluxLaw(e.value,0.0,1.0)
             else
-                model isa BranchConstitutive && model.kernel isa _KineticInductorKernel &&
-                    model.energy==:lossless ||
-                    throw(ArgumentError("$(e.name) replacement must be a KineticInductor"))
-                isapprox(model.kernel.geometric+model.kernel.kinetic,e.value;rtol=1e-12,atol=0) ||
+                law = _section_flux_law(model)
+                law === nothing &&
+                    throw(ArgumentError("$(e.name) replacement must be a KineticInductor (a lossless model implementing lc_section_descriptor)"))
+                isapprox(law.geometric+law.kinetic,e.value;rtol=1e-12,atol=0) ||
                     throw(ArgumentError("$(e.name) L card disagrees with zero-current kinetic inductance"))
-                model.kernel
+                law
             end
             if iszero(kernel.kinetic)
                 K += inv(kernel.geometric)*(a*a')
@@ -168,8 +203,8 @@ compile_lc_section(input;kwargs...) =
     throw(ArgumentError("compile_lc_section accepts a source-free netlist, hierarchy or kinetic ModelAssembly"))
 
 """Extract kinetic ModelAssembly instances without running dense MNA compilation.
-Only KineticInductor constitutive models are accepted. Definition/instance
-reduction eligibility remains authoritative."""
+Only kinetic inductor models (`lc_section_descriptor`, e.g. `KineticInductor`)
+are accepted. Definition/instance reduction eligibility remains authoritative."""
 function compile_lc_section(assembly::ModelAssembly;ports,name="section",reducible::Bool=true)
     assembly.base===nothing || isempty(assembly.base.ports) ||
         throw(ArgumentError("section extraction does not discard or interpret loaded RF port cards"))
@@ -178,12 +213,11 @@ function compile_lc_section(assembly::ModelAssembly;ports,name="section",reducib
     permitted = reducible
     for instance in assembly.instances
         model = instance.implementation
-        model isa BranchConstitutive && model.kernel isa _KineticInductorKernel &&
-            model.energy==:lossless ||
+        k = _section_flux_law(model)
+        k === nothing &&
             throw(ArgumentError("section model extraction supports KineticInductor only"))
         port = only(instance.ports)
         label = "l_"*instance.name
-        k = model.kernel
         push!(elements,NetlistElement(label,:L,port.positive,port.negative;
             value=k.geometric+k.kinetic,
             reducible=instance.definition.reducible && instance.reduce!==false))
@@ -232,7 +266,7 @@ function assemble_section_chain(sections;reduction=true)
     end
     C,G,K = spzeros(dimension,dimension),spzeros(dimension,dimension),spzeros(dimension,dimension)
     ai,aj,av = Int[],Int[],Float64[]
-    kernels,weights = _KineticInductorKernel[],Float64[]
+    kernels,weights = _KineticFluxLaw[],Float64[]
     offset = 0
     for (s,map) in zip(chosen,maps)
         C += _section_scatter(s.C,map,dimension)

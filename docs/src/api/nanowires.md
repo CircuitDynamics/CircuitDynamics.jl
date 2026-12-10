@@ -1,15 +1,21 @@
-# Superconducting nanowires
+# SuperconductingDevices API
 
 ```@meta
-Description = "Julia API for superconducting nanowires, SNSPDs, nTrons, hotspot dynamics, moving-boundary models, current pulses and energy pulses."
+Description = "Julia API of SuperconductingDevices.jl: Josephson junctions, kinetic inductors, superconducting nanowires, SNSPDs, nTrons, hotspot dynamics, moving-boundary models, current pulses and energy pulses."
 ```
 
-Nanowire models, hotspot dynamics and device-level simulations.
-See [Superconducting nanowires](../nanowires.md).
+Models of [SuperconductingDevices.jl](../superconducting.md), available after
+`using SuperconductingDevices`: the RCSJ Josephson junction, the kinetic
+inductor, lumped electrothermal nanowires, netlist hotspots and the
+moving-boundary equations. See [Superconducting nanowires](../nanowires.md)
+and the [model catalog](../catalog.md).
+
+```@docs
+SuperconductingDevices
+```
 
 ```@autodocs
-Modules = [CircuitDynamics]
+Modules = [SuperconductingDevices]
 Order = [:macro, :type, :function, :constant]
 Private = false
-Filter = object -> api_reference_group(object) == :nanowires
 ```

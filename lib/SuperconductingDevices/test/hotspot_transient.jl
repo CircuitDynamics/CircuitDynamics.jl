@@ -1,6 +1,6 @@
 module HotspotTransientTests
-using CircuitDynamics, Test
-include(joinpath(@__DIR__, "..", "..", "examples", "snspd_netlist.jl"))
+using CircuitDynamics, SuperconductingDevices, Test
+include(joinpath(@__DIR__, "..", "..", "..", "examples", "snspd_netlist.jl"))
 
 @testset "Netlist hotspot uses shared source equations and explicit hybrid events" begin
     m = HotspotModel(; kinetic_inductance=200e-9)

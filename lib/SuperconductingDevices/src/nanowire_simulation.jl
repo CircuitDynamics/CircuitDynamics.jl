@@ -31,14 +31,14 @@ function _nw_simulate(d, times, photons, gate_pulses; initial=nothing,
     t = Float64.(collect(times))
     length(t) >= 2 && all(isfinite, t) && first(t) >= 0 && all(>(0), diff(t)) ||
         throw(ArgumentError("times must contain at least two finite, increasing, nonnegative samples"))
-    rtol = _check_real(rtol, "rtol"; minimum=0, strict=true, bool=true)
+    rtol = check_real(rtol, "rtol"; minimum=0, strict=true, bool=true)
     rtol < 1 || throw(ArgumentError("rtol must be below one"))
-    ai = _check_real(atol_current, "atol_current"; minimum=0, strict=true, bool=true)
-    at = _check_real(atol_temperature, "atol_temperature"; minimum=0, strict=true, bool=true)
-    lo = _check_real(minstep, "minstep"; minimum=0, bool=true)
+    ai = check_real(atol_current, "atol_current"; minimum=0, strict=true, bool=true)
+    at = check_real(atol_temperature, "atol_temperature"; minimum=0, strict=true, bool=true)
+    lo = check_real(minstep, "minstep"; minimum=0, bool=true)
     maxsteps isa Integer && maxsteps > 0 ||
         throw(ArgumentError("maxsteps must be a positive integer"))
-    cap = maxstep === nothing ? (last(t)-first(t))/50 : _check_real(maxstep, "maxstep"; minimum=0, strict=true, bool=true)
+    cap = maxstep === nothing ? (last(t)-first(t))/50 : check_real(maxstep, "maxstep"; minimum=0, strict=true, bool=true)
     lo <= cap || throw(ArgumentError("minstep must not exceed maxstep"))
     for pulses in photons
         all(p -> p isa EnergyPulse, pulses) || throw(ArgumentError("photons must contain EnergyPulse objects"))
