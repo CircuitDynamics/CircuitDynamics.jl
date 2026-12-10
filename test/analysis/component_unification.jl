@@ -212,8 +212,8 @@ end
             end
             @test_throws ArgumentError ctor(; undeclared_parameter=1.0)
         end
-        for (id, ctor, specs) in (("nonlinear.josephson_rcsj", JosephsonJunction, CD._RCSJ_PARAMETERS),
-                (("nonlinear.kinetic_inductor", KineticInductor, CD._KINETIC_INDUCTOR_PARAMETERS)),
+        for (id, ctor, specs) in (("nonlinear.josephson_rcsj", JosephsonJunction, SuperconductingDevices._RCSJ_PARAMETERS),
+                (("nonlinear.kinetic_inductor", KineticInductor, SuperconductingDevices._KINETIC_INDUCTOR_PARAMETERS)),
                 ("nonlinear.capacitor", NonlinearCapacitor, CD._NONLINEAR_CAPACITOR_PARAMETERS),
                 ("electrical.lossy_capacitor", LossyCapacitor, CD._LOSSY_CAPACITOR_PARAMETERS))
             definition = reg.definitions[(id, 1)]
@@ -353,9 +353,9 @@ end
         # One switching/retrapping definition for the reference helpers and the device.
         m = MovingBoundaryNanowire()
         s = moving_boundary_scales(m)
-        @test CircuitDynamics._mb_switch_guard(nextfloat(s.Isw), 0.0, s.Isw, 10) > 0
+        @test SuperconductingDevices._mb_switch_guard(nextfloat(s.Isw), 0.0, s.Isw, 10) > 0
         @test moving_boundary_transition(m, MovingBoundaryState(), nextfloat(s.Isw)).event == :switch
-        @test CircuitDynamics._mb_retrap_guard(prevfloat(s.Ihs), s.Ihs) > 0
+        @test SuperconductingDevices._mb_retrap_guard(prevfloat(s.Ihs), s.Ihs) > 0
     end
 end
 

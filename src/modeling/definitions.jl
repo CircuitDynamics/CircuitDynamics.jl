@@ -129,9 +129,10 @@ model_ids(registry::ModelRegistry) = sort!(collect(keys(registry.definitions)))
 # builds the registry from these declarations and `write_model_catalog`
 # generates the checked-in `models/catalog.toml` and
 # `models/semiconductor/catalog.toml` from them (a test keeps them in sync).
+# Model packages add their own catalogs at load time (`register_catalog_model!`).
 
 struct _CatalogDeclaration
-    catalog::Symbol                      # :main or :semiconductor
+    catalog::Symbol                      # :main, :semiconductor or a package catalog
     definition::String                   # trusted factory key (TOML `definition`)
     factory::Function
     fields::Vector{Pair{String,Any}}     # TOML entry fields in written order
@@ -141,6 +142,21 @@ const _CATALOG_DECLARATIONS = _CatalogDeclaration[]
 const _BUILTIN_FACTORIES = Dict{String,Function}()
 const _BUILTIN_NONLINEAR_FACTORIES = Dict{String,Function}()
 const _BUILTIN_DEVICE_FACTORIES = Dict{String,Function}()
+
+# Catalog models and trusted definitions provided by the packages in this
+# repository (lib/): an unknown model ID or definition from this table names
+# the package that provides it.
+const _PACKAGE_MODELS = Dict(
+    "nonlinear.josephson_rcsj" => "SuperconductingDevices",
+    "nonlinear.kinetic_inductor" => "SuperconductingDevices",
+    "rcsj" => "SuperconductingDevices",
+    "kinetic_inductor" => "SuperconductingDevices")
+
+function _package_hint(key)
+    package = get(_PACKAGE_MODELS, lowercase(string(key)), nothing)
+    package === nothing && return ""
+    return "; it is provided by $package.jl (run `using $package`)"
+end
 
 _catalog_value(x::NamedTuple) = Dict{String,Any}(string(k) => _catalog_value(v) for (k, v) in pairs(x))
 _catalog_value(x::AbstractVector) = Any[_catalog_value(v) for v in x]
@@ -155,12 +171,29 @@ written order; parameter/port/terminal tables as named tuples).
 """
 function _declare_catalog!(factory::Function, catalog::Symbol, definition::AbstractString; fields...)
     catalog in (:main, :semiconductor) || throw(ArgumentError("unknown built-in catalog $catalog"))
+    return _add_catalog_declaration!(factory, catalog, definition, fields; replace=false)
+end
+
+# Shared by the built-in declarations and `register_catalog_model!`: with
+# `replace=true` a definition already declared in the same catalog is replaced
+# in place (package `__init__` may run again, e.g. under Revise).
+function _add_catalog_declaration!(factory::Function, catalog::Symbol, definition::AbstractString,
+                                   fields; replace::Bool)
     key = String(definition)
-    haskey(_BUILTIN_FACTORIES, key) && throw(ArgumentError("duplicate built-in definition $key"))
     entry = Pair{String,Any}[string(k) => _catalog_value(v) for (k, v) in pairs(fields)]
+    length(entry) >= 3 && first.(entry[1:3]) == ["id", "version", "description"] ||
+        throw(ArgumentError("catalog declaration $key must start with id, version and description"))
     insert!(entry, 4, "definition" => key)
     d = _CatalogDeclaration(catalog, key, factory, entry)
-    push!(_CATALOG_DECLARATIONS, d)
+    previous = findfirst(x -> x.definition == key, _CATALOG_DECLARATIONS)
+    if previous === nothing
+        push!(_CATALOG_DECLARATIONS, d)
+    elseif replace && _CATALOG_DECLARATIONS[previous].catalog == catalog
+        _CATALOG_DECLARATIONS[previous] = d
+        delete!(_BUILTIN_NONLINEAR_FACTORIES, key)
+    else
+        throw(ArgumentError("duplicate built-in definition $key"))
+    end
     _BUILTIN_FACTORIES[key] = factory
     id = String(Dict(entry)["id"])
     startswith(id, "nonlinear.") && (_BUILTIN_NONLINEAR_FACTORIES[key] = factory)

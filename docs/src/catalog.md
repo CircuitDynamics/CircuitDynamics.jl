@@ -23,7 +23,7 @@ amplifier = instantiate_model(registry, "rf.amplifier.lowpass", "xamp";
 
 Bare numbers are interpreted in the declared SI units; [`SIValue`](@ref)
 additionally checks an explicit unit tag. [`load_nonlinear_catalog`](@ref)
-returns a view with the four nonlinear primitives. The SPICE device models
+returns a view with the nonlinear primitives (`nonlinear.*`). The SPICE device models
 (`spice.*`) are described in [Devices](devices.md#SPICE-compact-models).
 
 ## Linear and RF models
@@ -106,6 +106,18 @@ Q(v) = C v + \frac{\alpha}{3} v^3, \qquad C_\text{diff}(v) = C + \alpha v^2, \qq
 The [constitutive-model tutorial](examples/constitutive-model.md) builds this
 law from a current–charge description.
 
+## Package catalogs
+
+Model packages add catalogs with [`register_catalog_model!`](@ref), usually in
+their `__init__`; the registered models then belong to
+[`load_model_catalog`](@ref)`()`, the default SPICE registry and
+`BUILTIN_MODEL_FACTORIES`, and [`write_model_catalog`](@ref)`(path, catalog)`
+writes the package catalog as TOML. The Josephson junction and the kinetic
+inductor below are provided this way by
+[SuperconductingDevices.jl](superconducting.md) (catalog `:superconducting`):
+they are available after `using SuperconductingDevices`, and without it a
+reference to their IDs fails with a message naming the package.
+
 **`nonlinear.josephson_rcsj`**: `critical_current` (A), `resistance` (Ω),
 `capacitance` (F). The junction phase ``\delta`` is an unknown of the circuit:
 
@@ -130,6 +142,8 @@ L_\text{diff}(i) = L_g + L_k\left(1 + \frac{i^2}{I_*^2}\right), \qquad \lambda(i
 The model is lossless and lumped (no heating, propagation or pump depletion).
 
 ```julia
+using CircuitDynamics, SuperconductingDevices
+
 registry = load_nonlinear_catalog()
 junction = instantiate_model(registry, "nonlinear.josephson_rcsj", "xjj";
     parameters=Dict("critical_current" => SIValue(1e-6, :ampere),
@@ -171,4 +185,5 @@ models. A separate TOML catalog can be loaded with
 `load_model_catalog(path; definitions=factories)`; the loader calls only the
 supplied factory functions and never executes expressions from metadata. The
 [constitutive-model tutorial](examples/constitutive-model.md) walks through a
-complete definition.
+complete definition. A package that ships models registers them with
+[`register_catalog_model!`](@ref) (see [Writing a model package](superconducting.md#Writing-a-model-package)).

@@ -95,13 +95,13 @@ struct HotspotAttachment
         initial_normal isa Bool || throw(ArgumentError("initial_normal must be Boolean"))
         initial_normal || resistance == 0 ||
             throw(ArgumentError("a superconducting initial hotspot must have zero resistance"))
-        trigger = trigger_source === nothing ? nothing : _netlist_name(trigger_source, "trigger source")
+        trigger = trigger_source === nothing ? nothing : _token_name(trigger_source, "trigger source")
         new(model, trigger, resistance, initial_normal)
     end
 end
 
 """An actual localized hybrid transition, with continuous branch current."""
-struct HotspotEvent
+struct HotspotEvent <: AbstractTransientEvent
     time::Float64
     branch::String
     kind::Symbol
@@ -110,3 +110,4 @@ struct HotspotEvent
     resistance_before::Float64
     resistance_after::Float64
 end
+

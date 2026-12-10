@@ -25,7 +25,7 @@ end
 function _cd_junction_circuit(c)
     CD, p = _BACKEND_MODULE[], c.parameters
     registry = CD.ModelRegistry()
-    model = CD.JosephsonJunction(critical_current=p["critical_current_a"],
+    model = _DEVICES_MODULE[].JosephsonJunction(critical_current=p["critical_current_a"],
         resistance=p["junction_resistance_ohm"], capacitance=p["junction_capacitance_f"],
         phi_bar=p["phi_bar_wb"])
     CD.register_model!(registry, CD.ModelDefinition("benchmark.matched_jj", 1, _->model;

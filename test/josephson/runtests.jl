@@ -9,13 +9,15 @@ else
     using CircuitDynamics
     using JosephsonCircuits
 end
+using SuperconductingDevices
 const CD = CircuitDynamics
 const JC = JosephsonCircuits
+const SD = SuperconductingDevices
 
-function junction_circuit(text; pins=[("a","0")],phi_bar=CD.REDUCED_FLUX_QUANTUM,
+function junction_circuit(text; pins=[("a","0")],phi_bar=SD.REDUCED_FLUX_QUANTUM,
         critical_current=1e-6,resistance=1000.0,capacitance=1e-12)
     registry = CD.ModelRegistry()
-    model = CD.JosephsonJunction(;critical_current,resistance,capacitance,phi_bar)
+    model = SD.JosephsonJunction(;critical_current,resistance,capacitance,phi_bar)
     CD.register_model!(registry,CD.ModelDefinition("test.outside_catalog",1,_->model;
         description="Built-in RCSJ instantiated outside the catalog",
         ports=[CD.ModelPort("branch","p","n")],capabilities=[:dc,:ac,:td,:hb],
@@ -52,7 +54,7 @@ function compare_backends(c,spectra;f0=1e9,h=3,samples=nothing,kwargs...)
         phase = CD.model_state(jc,"$name.phase")
         voltage = CD.node_voltage(jc,pins.positive,pins.negative)
         current = CD.branch_current(jc,name)
-        descriptor = CD._hb_model_descriptor(b.instance.implementation)
+        descriptor = CD.hb_backend_descriptor(b.instance.implementation)
         for k in 0:h
             ns = p.samples
             sine = sum(sin(real(phase[1])+sum(2real(phase[m+1]*cis(2π*m*s/ns))
@@ -84,7 +86,7 @@ end
         @test CD.solve_hb(p;backend=:josephson,operating_point=op).state ≈ r.state atol=1e-8
     end
     @testset "Custom flux unit, polarity and odd sample parity" begin
-        c = junction_circuit("Iinput a 0 DC -1e-7";phi_bar=1.03*CD.REDUCED_FLUX_QUANTUM)
+        c = junction_circuit("Iinput a 0 DC -1e-7";phi_bar=1.03*SD.REDUCED_FLUX_QUANTUM)
         compare_backends(c,Dict("iinput"=>ComplexF64[-1e-7,-1e-8im,0,0]);samples=25,
             backend_options=(method=JC.Newton(),))
         p = CD.NonlinearHBProblem(c,1e9,0;source_spectra=Dict("iinput"=>[-1e-7]))
@@ -92,7 +94,7 @@ end
         @test real(CD.model_state(r,"xjj1.phase")[1]) ≈ asin(0.1) atol=1e-8
         @test CD.node_voltage(r,"a")[1] == 0
         biased = junction_circuit("Iinput 0 a DC 1e-7\nR1 a 0 50\nC1 a b 1e-12";
-            pins=[("b","0")],phi_bar=1.03*CD.REDUCED_FLUX_QUANTUM)
+            pins=[("b","0")],phi_bar=1.03*SD.REDUCED_FLUX_QUANTUM)
         _,biased_result,_ = compare_backends(biased,
             Dict("iinput"=>ComplexF64[1e-7,1e-8im,0,0]))
         @test real(CD.node_voltage(biased_result,"a")[1]) ≈ 5e-6 atol=1e-14

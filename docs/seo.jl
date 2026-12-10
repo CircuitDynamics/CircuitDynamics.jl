@@ -21,10 +21,11 @@ function page_url(canonical, relative; prettyurls=true)
     return rstrip(canonical, '/') * "/" * page_path(relative; prettyurls)
 end
 
-# Packages documented in this manual whose API CircuitDynamics re-exports. Their
-# symbol anchors (for example `RFNetworks.Network`) also answer to the
-# `CircuitDynamics.` anchors the same symbols had before the package split.
-const REEXPORTED_API_MODULES = ("RFNetworks",)
+# Packages in this repository documented in this manual whose API was split out of
+# CircuitDynamics. Their symbol anchors (for example `RFNetworks.Network` or
+# `SuperconductingDevices.Nanowire`) also answer to the `CircuitDynamics.` anchors
+# the same symbols had before the split, so existing links keep working.
+const SPLIT_API_MODULES = ("RFNetworks", "SuperconductingDevices")
 const MOVED_ANCHORS = r"<!-- BEGIN MOVED API ANCHORS -->.*?<!-- END MOVED API ANCHORS -->\n?"s
 
 function write_api_redirects(build; prettyurls=true)
@@ -32,7 +33,7 @@ function write_api_redirects(build; prettyurls=true)
     isfile(overview) || error("API overview is missing: $overview")
     targets = Dict{String,String}()    # CircuitDynamics anchor => topic page
     fragments = Dict{String,String}()  # CircuitDynamics anchor => anchor on that page
-    prefixes = join(("CircuitDynamics", REEXPORTED_API_MODULES...), "|")
+    prefixes = join(("CircuitDynamics", SPLIT_API_MODULES...), "|")
     anchor = Regex("\\bid=\"((?:$prefixes)\\.[^\"]+)\"")
     for (directory, _, files) in walkdir(joinpath(build, "api")), file in files
         endswith(file, ".html") || continue
@@ -44,7 +45,7 @@ function write_api_redirects(build; prettyurls=true)
         for id in eachmatch(anchor, html)
             actual = id[1]
             name = last(split(actual, '.'; limit=2))
-            name in REEXPORTED_API_MODULES && continue  # module docstring, not a moved symbol
+            name in SPLIT_API_MODULES && continue  # module docstring, not a moved symbol
             legacy = "CircuitDynamics." * name
             haskey(targets, legacy) && targets[legacy] != relative &&
                 error("API symbol anchor appears on different topic pages: $legacy")

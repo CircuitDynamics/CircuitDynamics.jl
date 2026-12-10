@@ -1,0 +1,14 @@
+SuperconductingDevices.jl is part of the CircuitDynamics.jl repository
+(https://github.com/itstorque/CircuitDynamics.jl) and is distributed under the
+BSD 3-Clause License in LICENSE.
+
+Superconducting nanowire reference reviewed:
+https://github.com/qnngroup/snspd-spice
+Reference revision: 3e8209fc50edc43d4244cbfaec15fd0e8d6c4b28
+
+The moving-boundary resistance-rate and switching helpers (src/moving_boundary.jl,
+src/hotspot.jl) follow the equations in the MIT-licensed reference snspd.lib.
+Its permission notice is retained unchanged in licenses/snspd-spice-MIT.txt.
+The reduced fixed-volume thermal SNSPD and gate/channel models are separate
+approximations, not a complete SPICE-library translation or a
+fabrication-calibrated detector model.

@@ -8,14 +8,17 @@ include("models.jl")
 include("worker.jl")
 
 const ROOT = normpath(joinpath(@__DIR__, "..", ".."))
+# CircuitDynamics and SuperconductingDevices (this checkout).
+const CD_ENV = joinpath(@__DIR__, "circuitdynamics_env")
 const JC_ENV = joinpath(@__DIR__, "josephson_env")
-# CircuitDynamics (this checkout) plus the upstream JosephsonCircuits revision
-# required by `solve_hb(...; backend=:josephson)`.
+# CircuitDynamics and SuperconductingDevices (this checkout) plus the upstream
+# JosephsonCircuits revision required by `solve_hb(...; backend=:josephson)`.
 const JC_BACKEND_ENV = joinpath(@__DIR__, "josephson_backend_env")
-const ENGINE_PROJECTS = Dict("circuitdynamics" => ROOT, "josephson" => JC_ENV,
+const ENGINE_PROJECTS = Dict("circuitdynamics" => CD_ENV, "josephson" => JC_ENV,
     "circuitdynamics_josephson" => JC_BACKEND_ENV)
-# Everything that can change what `using CircuitDynamics` loads or computes.
-const SOLVER_PATHS = ["src", "ext", "models", "helpers", "Project.toml"]
+# Everything that can change what `using CircuitDynamics` (and
+# `using SuperconductingDevices`) loads or computes.
+const SOLVER_PATHS = ["src", "ext", "models", "helpers", "lib/SuperconductingDevices", "Project.toml"]
 
 Base.@kwdef struct Options
     mode::String = "list"
@@ -95,7 +98,8 @@ solver_tree_ids(revision) =
 
 function harness_hashes()
     files = filter(path -> endswith(path, ".jl"), readdir(@__DIR__; join=true))
-    push!(files, joinpath(JC_ENV, "Project.toml"), joinpath(JC_BACKEND_ENV, "Project.toml"))
+    push!(files, joinpath(CD_ENV, "Project.toml"), joinpath(JC_ENV, "Project.toml"),
+        joinpath(JC_BACKEND_ENV, "Project.toml"))
     return Dict(relpath(path, ROOT) => bytes2hex(sha256(read(path))) for path in files)
 end
 
@@ -337,7 +341,7 @@ function main(args=ARGS)
         manifest["josephson_backend_manifest_sha256"] = bytes2hex(sha256(read(backend_manifest)))
         manifest["josephson_backend_revision"] = JosephsonBenchmarkModels.JC_BACKEND_REVISION
     end
-    cd_manifest = joinpath(ROOT, "Manifest.toml")
+    cd_manifest = joinpath(CD_ENV, "Manifest.toml")
     isfile(cd_manifest) &&
         (manifest["circuitdynamics_manifest_sha256"] = bytes2hex(sha256(read(cd_manifest))))
     rows, candidates = Dict{String,Any}[], Dict{String,Any}[]

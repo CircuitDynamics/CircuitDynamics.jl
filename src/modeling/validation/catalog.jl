@@ -67,7 +67,7 @@ _terminal_realization(m) = m isa TerminalDevice
 # trained lossless kinetic sections.
 _realization_reducible(m) = false
 _realization_reducible(::MetaComponent) = true
-_realization_reducible(m::BranchConstitutive) = m.kernel isa _KineticInductorKernel && m.energy == :lossless
+_realization_reducible(m::BranchConstitutive) = _section_flux_law(m) !== nothing
 
 # Definition-time checks of the default realization (per kind).
 _check_definition_realization(m, d, defaults, registry) =

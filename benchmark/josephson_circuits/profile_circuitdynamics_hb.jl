@@ -1,7 +1,8 @@
 # Diagnostic breakdown of a warm CircuitDynamics HB solve on the benchmark fixtures:
 # stage times, CPU-profile shares and allocation shares by solver phase.
 #
-#   julia --project=. benchmark/josephson_circuits/profile_circuitdynamics_hb.jl \
+#   julia --project=benchmark/josephson_circuits/circuitdynamics_env \
+#       benchmark/josephson_circuits/profile_circuitdynamics_hb.jl \
 #       jj_ladder_n16_h15 jj_ladder_n64_h15
 #
 # The stage timer calls the same internal functions, in the same order, as

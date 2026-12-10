@@ -24,6 +24,7 @@ Symbolics = "0c5d862f-8b57-4792-8d23-62f2024744c7"
 
 [sources]
 RFNetworks = {path = "lib/RFNetworks"}
+SuperconductingDevices = {path = "lib/SuperconductingDevices"}
 
 [extensions]
 CircuitDynamicsJosephsonCircuitsExt = "JosephsonCircuits"
@@ -46,7 +47,9 @@ julia = "1.11"
 
 [extras]
 Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
+SuperconductingDevices = "7e5cb1f8-f69f-4f8b-af23-a71da043e7de"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["Random", "Test"]
+test = ["Random", "SuperconductingDevices", "Test"]
+

@@ -4,7 +4,9 @@
 Description = "Simulate superconducting nanowire single-photon detectors (SNSPD) and nanocryotrons (nTron) in Julia with reduced-order electrothermal models, moving-boundary hotspots in netlists, and frozen-state RF networks."
 ```
 
-CircuitDynamics.jl provides three related nanowire models:
+[SuperconductingDevices.jl](superconducting.md), the superconducting-device
+package of the CircuitDynamics.jl repository, provides three related nanowire
+models (load it with `using SuperconductingDevices`):
 
 | Model | Entry points | Physics |
 |---|---|---|
@@ -27,7 +29,7 @@ All three run on the shared adaptive transient engine as event devices (see
 ## Lumped SNSPD
 
 ```julia
-using CircuitDynamics
+using CircuitDynamics, SuperconductingDevices
 
 wire = Nanowire(inductance=80e-9, heat_capacity=2e-18, thermal_conductance=2e-9,
     bath_temperature=2, critical_temperature=8, critical_current=25e-6,

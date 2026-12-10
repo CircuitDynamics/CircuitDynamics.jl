@@ -4,6 +4,7 @@ Documenter = "e30172f5-a6a5-5a46-863b-614d45cd2de4"
 ForwardDiff = "f6369f11-7733-5829-9624-2563aa707210"
 NetlistSchematics = "d6f85a5e-93e3-4be5-9d14-69ccdfb5f9b7"
 RFNetworks = "b3d82f40-c800-46ad-9b3c-937a281ed1a3"
+SuperconductingDevices = "7e5cb1f8-f69f-4f8b-af23-a71da043e7de"
 TikzPictures = "37f6aa50-8035-52d0-81c2-5a1d08754b2d"
 
 [compat]

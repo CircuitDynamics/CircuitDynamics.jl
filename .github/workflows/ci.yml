@@ -49,6 +49,24 @@ jobs:
         with:
           project: lib/RFNetworks
 
+  superconducting:
+    # The package resolves CircuitDynamics from this checkout through [sources].
+    name: SuperconductingDevices (Julia ${{ matrix.julia-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        julia-version: ['1.11', '1.12']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: ${{ matrix.julia-version }}
+      - uses: julia-actions/cache@v2
+      - name: Test lib/SuperconductingDevices
+        run: julia --project=lib/SuperconductingDevices --startup-file=no -e 'using Pkg; Pkg.test()'
+
   threads:
     # Threaded paths (sweep, AC chunks, TD kernels/samples, HB samples) must be
     # bitwise identical to serial; run their tests with four Julia threads.
@@ -112,6 +130,7 @@ jobs:
           JULIA_PKG_PRECOMPILE_AUTO: '0'
         run: |
           julia --project=. --startup-file=no -e 'using Pkg; Pkg.instantiate()'
+          julia --project=lib/SuperconductingDevices --startup-file=no -e 'using Pkg; Pkg.instantiate()'
           julia --project=benchmark/josephson_circuits/josephson_env --startup-file=no -e 'using Pkg; Pkg.instantiate()'
           julia --compiled-modules=existing --compile=min -O0 --project=benchmark/josephson_circuits/josephson_env --startup-file=no test/josephson/reject_legacy.jl
 
@@ -138,10 +157,17 @@ jobs:
       - name: Earlier examples
         run: |
           for example in network noise harmonic_balance hb_noise rlc_resonator netlist_resonator \
-                         parallel_rlc coupled_resonators snspd ntron galvanic_ntron snspd_netlist \
-                         network_reduction; do
+                         parallel_rlc coupled_resonators network_reduction; do
             echo "::group::$example"
             julia --project=. --startup-file=no examples/$example.jl
+            echo "::endgroup::"
+          done
+      - name: Superconducting examples (SuperconductingDevices)
+        run: |
+          julia --project=lib/SuperconductingDevices --startup-file=no -e 'using Pkg; Pkg.instantiate()'
+          for example in snspd ntron galvanic_ntron snspd_netlist; do
+            echo "::group::$example"
+            julia --project=lib/SuperconductingDevices --startup-file=no examples/$example.jl
             echo "::endgroup::"
           done
       - name: Cold-start latency

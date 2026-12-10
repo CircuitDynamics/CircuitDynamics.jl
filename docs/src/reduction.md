@@ -354,6 +354,8 @@ branch energies; [`assemble_section_chain`](@ref) joins full or reduced
 sections; [`validate_section_reduction`](@ref) compares held-out outputs:
 
 ```julia
+using SuperconductingDevices  # KineticInductor
+
 section = compile_lc_section(netlist; ports=["n0", "n48"],
     kinetic_inductors=Dict("l1" => KineticInductor(geometric_inductance=0.2e-9,
         kinetic_inductance=0.8e-9, current_scale=1e-3)), name="cellblock", reducible=true)

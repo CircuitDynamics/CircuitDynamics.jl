@@ -1,6 +1,7 @@
 module NonlinearIntegrationCircuits
 
 using CircuitDynamics
+using SuperconductingDevices
 
 """Existing constitutive-model instances and their physical bias/source networks."""
 function nonlinear_fixtures()
