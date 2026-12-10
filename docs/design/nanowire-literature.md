@@ -3,7 +3,7 @@
 > **Design record.** This document records a design investigation for
 > contributors (source review of 5 December 2026). It describes the code and the options considered at
 > that time; where it differs from the
-> [user manual](https://www.itstorque.com/CircuitDynamics.jl/stable/), the
+> [user manual](https://circuitdynamics.github.io/CircuitDynamics.jl/), the
 > manual describes the current behaviour. See [the index](README.md) for the
 > other design records.
 
@@ -50,9 +50,9 @@ Neither should be advertised as a verbatim implementation of all upstream
 variants.
 
 **Implementation follow-up:** the shared source-equation helpers are now used
-by the [netlist hotspot adapter](https://www.itstorque.com/CircuitDynamics.jl/stable/nanowires/#Hotspots-in-netlists), including original
+by the [netlist hotspot adapter](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/nanowires/#Hotspots-in-netlists), including original
 qualitative Figure 1-1 operating-regime traces. The independently formulated
-[`GalvanicNTron`](https://www.itstorque.com/CircuitDynamics.jl/stable/nanowires/#nTron-models) adds conserved
+[`GalvanicNTron`](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/nanowires/#nTron-models) adds conserved
 gate/drain/source current summation and shared-path inductive energy/Joule heat,
 alongside the preserved thermal-gate surrogate. These additions do not change
 the reference distinctions or claim distributed/experimental validation.

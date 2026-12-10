@@ -10,7 +10,11 @@ this repository under `lib/RFNetworks` and re-exported by CircuitDynamics.jl:
 `using CircuitDynamics` provides every function below, and `using RFNetworks`
 provides the same network functions without loading the circuit simulator.
 Embedding networks in circuits ([`LinearBlock`](@ref), [`netlist_network`](@ref),
-`state_space(model; block=true)`) requires CircuitDynamics.jl.
+`state_space(model; block=true)`) requires CircuitDynamics.jl. RFNetworks has a
+home page, [CircuitDynamics/RFNetworks.jl](https://github.com/CircuitDynamics/RFNetworks.jl),
+and a short documentation site,
+[circuitdynamics.github.io/RFNetworks.jl](https://circuitdynamics.github.io/RFNetworks.jl/);
+its code stays in `lib/RFNetworks` and its full API is documented in this manual.
 
 The RF layer follows the conventions of [scikit-rf](https://github.com/scikit-rf/scikit-rf)
 for network parameters, media and Touchstone files, with one deliberate

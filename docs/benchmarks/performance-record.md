@@ -1,7 +1,7 @@
 # Performance measurements: record
 
 This file records the measurements behind the
-[Performance](https://www.itstorque.com/CircuitDynamics.jl/stable/performance/)
+[Performance](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/performance/)
 page of the manual, with their method and the commands that reproduce them.
 The accuracy-matched LTspice comparison has its own record,
 [`ltspice-parity.md`](ltspice-parity.md).

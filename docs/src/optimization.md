@@ -674,7 +674,7 @@ behavioral (`B`) source expressions are interpreted and need no compilation,
 but a `B` source of `time` specializes the transient engine on its source law
 (about 1 s on first use). For command-line use, build a sysimage with PackageCompiler and run
 `app/circuitdynamics-sim.jl` with it, as described in the repository's
-[`app/README.md`](https://github.com/itstorque/CircuitDynamics.jl/blob/main/app/README.md). To shorten
+[`app/README.md`](https://github.com/CircuitDynamics/CircuitDynamics.jl/blob/main/app/README.md). To shorten
 precompilation during development, PrecompileTools' preference
 `precompile_workload = false` in `LocalPreferences.toml` disables the
 workloads (and brings back the compile latency).

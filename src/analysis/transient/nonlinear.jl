@@ -1751,7 +1751,7 @@ variable-coefficient `:bdf2` (Gear-2), L-stable `:trbdf2` (γ = 2-√2) and
 with divided-difference error estimates at orders k-1, k, k+1, DASSL-style
 order selection, order-matched predictor/dense output, order 1 after
 restarts, and a stability cap for lightly damped oscillatory modes (BDF3–5 are
-only A(α)-stable; see [Transient analysis](https://www.itstorque.com/CircuitDynamics.jl/stable/transient/#Variable-order-BDF)). Trapezoidal can ring on
+only A(α)-stable; see [Transient analysis](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/transient/#Variable-order-BDF)). Trapezoidal can ring on
 stiff/algebraic modes; BDF2/TR-BDF2 damp them; `:gear` pays off at tight
 tolerances on non-oscillatory or well-damped circuits.
 
@@ -1850,7 +1850,7 @@ and simplifies exactly; local error control covers every retained state.
 `:reduced` also replaces unobserved linear subnetworks by PRIMA blocks
 validated to `tolerance` (relative, default 1e-3, or `ReductionOptions`) over
 `bandwidth` Hz (required). Initial/guess dictionaries and vectors are mapped by
-unknown names. See [Output selection](https://www.itstorque.com/CircuitDynamics.jl/stable/reduction/#Output-selection).
+unknown names. See [Output selection](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/reduction/#Output-selection).
 
 Outputs are demand-driven: the run stores states and source values;
 `derivative`, `currents[name]`, `stored_energy` and `energy_balance` are
@@ -1939,7 +1939,7 @@ Event devices (e.g. `HystereticSwitch`, hotspots) and ideal `T` lines: events
 are located on the dense output, stepped to exactly and restarted from (listed
 in `events`, see `event_times`); lines use the method of characteristics with
 steps at most the shortest delay and delay breakpoints. See
-[Transient analysis](https://www.itstorque.com/CircuitDynamics.jl/stable/transient/#Events-and-event-devices).
+[Transient analysis](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/transient/#Events-and-event-devices).
 
 Energy: `stored_energy` is the stored energy at the reported samples:
 capacitors, inductors and couplings, constitutive branch models, N-terminal

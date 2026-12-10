@@ -693,7 +693,7 @@ With nonempty `nanowires` (host inductor name → `HotspotModel` or
 `HotspotAttachment`; requires `using SuperconductingDevices`, see
 [`CircuitDynamics.solve_inductor_attachments`](@ref)), each host inductor gets
 an in-series hotspot event device integrated by the adaptive nonlinear TD
-engine with located switching/retrapping/bound events (see [Superconducting nanowires](https://www.itstorque.com/CircuitDynamics.jl/stable/nanowires/#Hotspots-in-netlists)). Its `rtol`
+engine with located switching/retrapping/bound events (see [Superconducting nanowires](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/nanowires/#Hotspots-in-netlists)). Its `rtol`
 (local-error `reltol`, `trtol = 1`) and `atol` control storage-coordinate
 error, `resistance_atol` controls resistance error, `minstep` bounds adaptive
 steps, and `maxiters` bounds Newton iterations. `maxstep` and `maxsteps` apply

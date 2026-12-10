@@ -25,7 +25,7 @@ decks are covered by a second workload of representative decks
 `run_netlist` of the LTspice benchmark decks in a fresh process. The measured
 figures are in [`docs/benchmarks/ltspice-parity.md`](../docs/benchmarks/ltspice-parity.md)
 (cold-start table) and summarized on the
-[Performance](https://www.itstorque.com/CircuitDynamics.jl/stable/performance/)
+[Performance](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/performance/)
 page of the manual. For LTspice-like start-up of a command-line tool, compile the package and the
 CLI into a custom system image with
 [PackageCompiler.jl](https://github.com/JuliaLang/PackageCompiler.jl):

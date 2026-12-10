@@ -296,7 +296,7 @@ with installation instructions, using the benchmark's isolated legacy
 environment.
 
 The
-[comparison record](https://github.com/itstorque/CircuitDynamics.jl/blob/main/docs/benchmarks/josephson-circuits-comparison.md)
+[comparison record](https://github.com/CircuitDynamics/CircuitDynamics.jl/blob/main/docs/benchmarks/josephson-circuits-comparison.md)
 times this backend, with the pinned revision, against the native solver and
 against the registered JC 0.5.4 called directly, on the same Josephson
 fixtures and in separate processes. There the backend reproduces the native

@@ -3,7 +3,7 @@
 > **Design record.** This document records a design investigation for
 > contributors (December 2026; it predates the adaptive nonlinear transient engine). It describes the code and the options considered at
 > that time; where it differs from the
-> [user manual](https://www.itstorque.com/CircuitDynamics.jl/stable/), the
+> [user manual](https://circuitdynamics.github.io/CircuitDynamics.jl/), the
 > manual describes the current behaviour. See [the index](README.md) for the
 > other design records.
 
@@ -14,19 +14,19 @@ Build one component-law layer and generate DC, frequency-domain, harmonic-balanc
 descriptor DAE is the appropriate extension. The investigation itself did not
 implement a transient solver; the follow-up adapters below now do.
 
-**Follow-up implementation:** [netlist support](https://www.itstorque.com/CircuitDynamics.jl/stable/netlists/) now provides
+**Follow-up implementation:** [netlist support](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/netlists/) now provides
 linear R/L/C and independent-source MNA stamps, shared `K,E` descriptors,
 DC/AC/harmonic solves, RF port extraction and retained-node HB reduction.
-The [linear transient adapter](https://www.itstorque.com/CircuitDynamics.jl/stable/netlists/#Linear-transient-analysis) now uses
+The [linear transient adapter](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/netlists/#Linear-transient-analysis) now uses
 the same descriptor for trapezoidal/backward Euler integration, index-1 topology
 checks, explicit storage initialization, source breakpoints and energy balance.
 The resonator example persistently tests settled TD/AC/HB convergence.
 The capability inventory below records the original investigation, before that
-implementation. A [moving-boundary adapter](https://www.itstorque.com/CircuitDynamics.jl/stable/nanowires/#Hotspots-in-netlists) additionally
+implementation. A [moving-boundary adapter](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/nanowires/#Hotspots-in-netlists) additionally
 integrates internal hotspot resistance with adaptive implicit steps and
 localized events; standalone thermal SNSPD and galvanic n-tron models are
-described in [nanowires](https://www.itstorque.com/CircuitDynamics.jl/stable/nanowires/).
-The later [nonlinear foundation](https://www.itstorque.com/CircuitDynamics.jl/stable/catalog/#Nonlinear-primitives) now supplies smooth
+described in [nanowires](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/nanowires/).
+The later [nonlinear foundation](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/catalog/#Nonlinear-primitives) now supplies smooth
 charge/flux-law MNA for a declared index-1 subset. General higher-index
 reduction and shared hybrid-event authoring remain future work; historical
 statements below about missing transient integration describe the original
@@ -37,7 +37,7 @@ Investigation date: 2026-12-05. Scope was limited to
 [nodal HB implementation](../../src/analysis/harmonic_balance/nodal.jl),
 [noise](../../src/analysis/noise.jl),
 [network embedding](../../models/rf/network_embedding.jl),
-[extension documentation](https://www.itstorque.com/CircuitDynamics.jl/stable/harmonic-balance/), [HB documentation](https://www.itstorque.com/CircuitDynamics.jl/stable/harmonic-balance/)
+[extension documentation](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/harmonic-balance/), [HB documentation](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/harmonic-balance/)
 and [package metadata](../../Project.toml).
 No media, connection, benchmark, or other implementation files were inspected.
 The runtime experiment below used Julia 1.11.1, standard libraries, and selected
@@ -63,8 +63,8 @@ removed rather than presented as current evidence.
 | [Network embedding](../../models/rf/network_embedding.jl) adds the `Network`-to-HB constructor using interpolation and S/Y conversion. | A useful frequency-domain bridge. | No causal model fit or time stepping; coverage must include DC and all harmonics. Ideal shorts can make conversion singular. |
 | [Package metadata](../../Project.toml) declared only `LinearAlgebra` and `Printf` runtime dependencies, Julia compatibility `1.10`, at this investigation checkpoint. | A small standard-library foundation. | External ODE/DAE, delay, stochastic, FFT and fitting backends were not part of that runtime environment. |
 
-The legacy [HB scope](https://www.itstorque.com/CircuitDynamics.jl/stable/harmonic-balance/) excludes transient integration
-by that solver. The [embedding contract](https://www.itstorque.com/CircuitDynamics.jl/stable/harmonic-balance/) explicitly excludes
+The legacy [HB scope](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/harmonic-balance/) excludes transient integration
+by that solver. The [embedding contract](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/harmonic-balance/) explicitly excludes
 guessed DC behavior, extrapolation, and causal fitting. This is a model/solver
 extension, not an overlooked switch in the present HB solver.
 
@@ -400,7 +400,7 @@ it is not a universal automatic solver for every distributed network.
 * **Current periodic HB linearization:** [`hb_covariance`](../../src/analysis/harmonic_balance/commensurate_small_signal.jl)
   and [`linearized_covariance`](../../src/analysis/noise.jl) propagate a supplied
   covariance with inverse Jacobians. The
-  [extension contract](https://www.itstorque.com/CircuitDynamics.jl/stable/harmonic-balance/) requires correct real-coordinate
+  [extension contract](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/harmonic-balance/) requires correct real-coordinate
   current forcing, quadrature factors, units, and wave/current transfer.
   It does not generate cyclostationary device noise or arbitrary-offset
   sidebands. Periodically modulated noise requires two-time correlations or

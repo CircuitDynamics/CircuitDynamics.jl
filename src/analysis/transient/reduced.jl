@@ -565,7 +565,7 @@ sampled source/probe (and retained-device interface) transfer meets
 `options` on `[0, options.bandwidth]`, else `ReductionToleranceError`.
 Nonlinear constitutive devices, their terminals and states are retained
 exactly; instances/elements marked non-reducible keep their coordinates.
-Integrate with `solve_transient` (see [Reduced transient models](https://www.itstorque.com/CircuitDynamics.jl/stable/reduction/#Reduced-transient-models)).
+Integrate with `solve_transient` (see [Reduced transient models](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/reduction/#Reduced-transient-models)).
 """
 compile_reduced_td(input; kwargs...) = compile_td(input; mode=ReducedTD(),kwargs...)
 

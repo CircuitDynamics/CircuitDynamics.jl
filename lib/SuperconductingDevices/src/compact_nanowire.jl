@@ -16,7 +16,7 @@ fractions of Tc and Ic(T); `critical_current` is the zero-temperature current
 scale for the built-in curve. Optional laws have signatures `(wire,T) -> A`,
 `(wire,I,T) -> Ω`, and `(wire,T) -> W`, respectively. This is a reduced-order
 electrothermal model, not a distributed SPICE implementation or a calibrated
-detector. See the Superconducting nanowires page of the manual (https://www.itstorque.com/CircuitDynamics.jl/stable/nanowires/) for equations and limitations.
+detector. See the Superconducting nanowires page of the manual (https://circuitdynamics.github.io/CircuitDynamics.jl/dev/nanowires/) for equations and limitations.
 """
 struct Nanowire{F,R,H}
     inductance::Float64

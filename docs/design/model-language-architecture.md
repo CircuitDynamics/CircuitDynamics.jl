@@ -3,7 +3,7 @@
 > **Design record.** This document records a design investigation for
 > contributors (December 2026). It describes the code and the options considered at
 > that time; where it differs from the
-> [user manual](https://www.itstorque.com/CircuitDynamics.jl/stable/), the
+> [user manual](https://circuitdynamics.github.io/CircuitDynamics.jl/), the
 > manual describes the current behaviour. See [the index](README.md) for the
 > other design records.
 
@@ -60,7 +60,7 @@ authoring foundation; numerical SciML integration does not itself require it.
 **Subsequent approved scope:** a V1 shared `models/` catalog with linear
 TD/AC/harmonic solving, RLC/meta-component reuse, a causal amplifier, and
 ideal/causal circulator realizations. The implemented API and review plots
-are documented in the [V1 model guide](https://www.itstorque.com/CircuitDynamics.jl/stable/catalog/); final regression
+are documented in the [V1 model guide](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/catalog/); final regression
 validation passed on Julia 1.11.1: 2033 core assertions, including 430 new
 model assertions, plus 240 optional-backend assertions.
 Its initial authoring substrate is trusted Julia linear definitions plus
@@ -71,7 +71,7 @@ claim that all later phases are complete.
 
 **Next approved scope:** shared nonlinear TD/DC/stationary-AC/periodic-HB
 foundations with diode, Josephson-junction and nonlinear kinetic-inductance
-primitives. The [implemented nonlinear guide](https://www.itstorque.com/CircuitDynamics.jl/stable/catalog/#Nonlinear-primitives) and
+primitives. The [implemented nonlinear guide](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/catalog/#Nonlinear-primitives) and
 review gallery (`examples/plots/nonlinear_model_review.html`) cover the
 delivered scope. On Julia 1.11.1, 2219 core assertions passed, including 186
 new nonlinear assertions, plus 240 optional-backend assertions.
@@ -103,8 +103,8 @@ unsupported analyses rather than silently inventing missing physics.
 
 The remaining sections propose the broader reorganization. Their illustrative
 APIs are not implemented unless explicitly identified in the
-[V1 guide](https://www.itstorque.com/CircuitDynamics.jl/stable/catalog/), [nonlinear guide](https://www.itstorque.com/CircuitDynamics.jl/stable/catalog/#Nonlinear-primitives) or
-[optional-backend guide](https://www.itstorque.com/CircuitDynamics.jl/stable/integrations/).
+[V1 guide](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/catalog/), [nonlinear guide](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/catalog/#Nonlinear-primitives) or
+[optional-backend guide](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/integrations/).
 The delivered slices do not complete the later parametric-amplifier and
 general symbolic-authoring phases.
 
@@ -1284,7 +1284,7 @@ pipeline is necessary for every already-numerical `K/E` circuit.
 #### Delivered optional linear slice
 
 The approved bounded backend is now implemented; see
-[usage and limits](https://www.itstorque.com/CircuitDynamics.jl/stable/integrations/) and the
+[usage and limits](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/integrations/) and the
 [runnable RLC example](../../examples/experiments/optional_linear_backends.jl).
 It provides independent Symbolics and SciMLBase extensions, selected symbolic
 source-to-voltage/current expressions, reduced ODE/equivalent DAE problems,

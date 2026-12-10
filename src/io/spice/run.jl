@@ -878,7 +878,7 @@ then keep only the selected currents.
 
 `optimize` (`:none` default, `:exact`, `:reduced`) optimizes each compiled
 circuit for the saved vectors and the vectors referenced by `.meas`
-([`optimize_for_selection`](@ref), [Output selection](https://www.itstorque.com/CircuitDynamics.jl/stable/reduction/#Output-selection)): `:exact`
+([`optimize_for_selection`](@ref), [Output selection](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/reduction/#Output-selection)): `:exact`
 removes what cannot influence them and simplifies exactly; `:reduced` also
 replaces unobserved linear subnetworks by PRIMA blocks validated to
 `tolerance` (relative, default 1e-3, or a `ReductionOptions`) over `bandwidth`
