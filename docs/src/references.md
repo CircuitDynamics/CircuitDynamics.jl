@@ -13,14 +13,14 @@ attribution and license notices are in the repository's `NOTICE` and
 ## How to cite
 
 If you use CircuitDynamics.jl in research, please cite the software using the
-metadata in [CITATION.cff](https://github.com/itstorque/CircuitDynamics.jl/blob/main/CITATION.cff)
+metadata in [CITATION.cff](https://github.com/CircuitDynamics/CircuitDynamics.jl/blob/main/CITATION.cff)
 and include the commit hash used, since the project is under active development.
 
 > Torque El Dandachi. *CircuitDynamics.jl: A native Julia circuit and RF
 > simulator* [Computer software].
-> <https://github.com/itstorque/CircuitDynamics.jl>.
+> <https://github.com/CircuitDynamics/CircuitDynamics.jl>.
 
-The [GitHub repository](https://github.com/itstorque/CircuitDynamics.jl) provides
+The [GitHub repository](https://github.com/CircuitDynamics/CircuitDynamics.jl) provides
 APA and BibTeX exports through **Cite this repository**. There is no companion
 paper yet; this citation refers to the software itself.
 

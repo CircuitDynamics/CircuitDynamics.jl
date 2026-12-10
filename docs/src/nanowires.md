@@ -24,7 +24,7 @@ All three run on the shared adaptive transient engine as event devices (see
     photon-energy thresholds. Parameters in the examples are illustrative,
     not fitted material constants. The models and their sources are reviewed
     in the repository's design record
-    [`docs/design/nanowire-literature.md`](https://github.com/itstorque/CircuitDynamics.jl/blob/main/docs/design/nanowire-literature.md).
+    [`docs/design/nanowire-literature.md`](https://github.com/CircuitDynamics/CircuitDynamics.jl/blob/main/docs/design/nanowire-literature.md).
 
 ## Lumped SNSPD
 

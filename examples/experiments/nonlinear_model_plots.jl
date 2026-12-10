@@ -189,7 +189,7 @@ function nonlinear_model_plots(; directory=normpath(joinpath(@__DIR__, "..", "pl
             <img src="nonlinear_$(tag).svg" alt="$(titles[tag]): settled voltage, physical current or phase, biased AC and nonlinear harmonic spectrum">
             <p><a href="nonlinear_$(tag).svg">Standalone vector plot</a></p></section>""")
         end
-        println(io, """<p><a href="https://www.itstorque.com/CircuitDynamics.jl/stable/catalog/#Nonlinear-primitives">Nonlinear model guide</a> &middot;
+        println(io, """<p><a href="https://circuitdynamics.github.io/CircuitDynamics.jl/dev/catalog/#Nonlinear-primitives">Nonlinear model guide</a> &middot;
         <a href="../../models/catalog.toml">Catalog metadata</a> &middot;
         <a href="../experiments/nonlinear_integration.jl">Reproducible simulation example</a></p></main></body></html>""")
     end

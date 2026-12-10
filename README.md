@@ -4,10 +4,10 @@
 
 # CircuitDynamics.jl
 
-[![Julia tests](https://github.com/itstorque/CircuitDynamics.jl/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/itstorque/CircuitDynamics.jl/actions/workflows/ci.yml)
-[![Docs](https://github.com/itstorque/CircuitDynamics.jl/actions/workflows/docs.yml/badge.svg?branch=main)](https://github.com/itstorque/CircuitDynamics.jl/actions/workflows/docs.yml)
-[![Documentation: stable](https://img.shields.io/badge/docs-stable-blue.svg)](https://www.itstorque.com/CircuitDynamics.jl/stable/)
-[![Documentation: dev](https://img.shields.io/badge/docs-dev-blue.svg)](https://www.itstorque.com/CircuitDynamics.jl/dev/)
+[![Julia tests](https://github.com/CircuitDynamics/CircuitDynamics.jl/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/CircuitDynamics/CircuitDynamics.jl/actions/workflows/ci.yml)
+[![Docs](https://github.com/CircuitDynamics/CircuitDynamics.jl/actions/workflows/docs.yml/badge.svg?branch=main)](https://github.com/CircuitDynamics/CircuitDynamics.jl/actions/workflows/docs.yml)
+[![Documentation](https://img.shields.io/badge/docs-blue.svg)](https://circuitdynamics.github.io/CircuitDynamics.jl/)
+[![Documentation: dev](https://img.shields.io/badge/docs-dev-blue.svg)](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/)
 
 CircuitDynamics.jl is a circuit and RF simulator written in Julia. SPICE
 decks, Julia netlists, a versioned model catalog and user-written devices are
@@ -26,8 +26,9 @@ models, N-terminal `@device` models, S-parameter blocks, model-order reduction
 and an RF network layer (S/Z/Y/T parameters, Touchstone files, vector fitting)
 build on the same core.
 
-Read the [stable documentation](https://www.itstorque.com/CircuitDynamics.jl/stable/)
-or the [development documentation](https://www.itstorque.com/CircuitDynamics.jl/dev/).
+Read the [documentation](https://circuitdynamics.github.io/CircuitDynamics.jl/)
+(the [development version](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/)
+follows `main`; a stable version is published with the first release).
 
 > **Status.** Version 0.1.0, not yet registered in Julia's General registry.
 > The package is under active development: interfaces may change and coverage
@@ -38,7 +39,7 @@ or the [development documentation](https://www.itstorque.com/CircuitDynamics.jl/
 Julia 1.11 or newer is required (CI tests 1.11 and 1.12).
 
 ```sh
-git clone https://github.com/itstorque/CircuitDynamics.jl
+git clone https://github.com/CircuitDynamics/CircuitDynamics.jl
 cd CircuitDynamics.jl
 julia --project=. -e 'using Pkg; Pkg.instantiate()'
 ```
@@ -50,7 +51,7 @@ another project with `Pkg.develop(path="/path/to/CircuitDynamics.jl")` picks it 
 the same way. Neither package is registered yet, and Pkg does not read a
 dependency's `[sources]` when a package is added by URL, so install RFNetworks
 from its subdirectory first:
-`using Pkg; Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl", subdir="lib/RFNetworks"); Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl")`.
+`using Pkg; Pkg.add(url="https://github.com/CircuitDynamics/CircuitDynamics.jl", subdir="lib/RFNetworks"); Pkg.add(url="https://github.com/CircuitDynamics/CircuitDynamics.jl")`.
 
 Precompilation takes about two minutes; afterwards `using CircuitDynamics` takes about 1.5 s
 and the precompiled analyses return their first results in well under a
@@ -68,6 +69,16 @@ supported upstream revision and automatic lowering of compatible HB problems.
 | [RFNetworks](lib/RFNetworks/README.md) | [`lib/RFNetworks`](lib/RFNetworks) | `Network` data, S/Z/Y/T conversions, connections, ideal media, Touchstone files, noise networks and vector fitting; standard libraries only |
 | [SuperconductingDevices](lib/SuperconductingDevices/README.md) | [`lib/SuperconductingDevices`](lib/SuperconductingDevices) | RCSJ Josephson junction, kinetic inductor, nanowire, SNSPD and nTron models, netlist hotspots; depends on CircuitDynamics |
 
+RFNetworks and SuperconductingDevices also have home pages and short
+documentation sites in the [CircuitDynamics](https://github.com/CircuitDynamics)
+GitHub organization:
+[RFNetworks.jl](https://github.com/CircuitDynamics/RFNetworks.jl)
+([docs](https://circuitdynamics.github.io/RFNetworks.jl/)) and
+[SuperconductingDevices.jl](https://github.com/CircuitDynamics/SuperconductingDevices.jl)
+([docs](https://circuitdynamics.github.io/SuperconductingDevices.jl/)). Their code
+stays in `lib/` of this repository, and their full API is documented in the
+CircuitDynamics.jl manual.
+
 `using CircuitDynamics` re-exports the complete RFNetworks API, so code written
 for either package works unchanged with `using CircuitDynamics`. RFNetworks can
 also be used on its own (`using RFNetworks`) without loading the circuit
@@ -80,9 +91,9 @@ dependency's `[sources]` for packages added by URL:
 
 ```sh
 julia -e 'using Pkg
-    Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl", subdir="lib/RFNetworks")
-    Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl")
-    Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl", subdir="lib/SuperconductingDevices")'
+    Pkg.add(url="https://github.com/CircuitDynamics/CircuitDynamics.jl", subdir="lib/RFNetworks")
+    Pkg.add(url="https://github.com/CircuitDynamics/CircuitDynamics.jl")
+    Pkg.add(url="https://github.com/CircuitDynamics/CircuitDynamics.jl", subdir="lib/SuperconductingDevices")'
 ```
 
 > **Migration.** `using SuperconductingDevices` is now required for
@@ -94,13 +105,13 @@ julia -e 'using Pkg
 > `nonlinear.kinetic_inductor` (SPICE decks that use them fail with a message
 > naming the package when it is not loaded). Model IDs, parameters and results
 > are unchanged; see the
-> [migration notes](https://www.itstorque.com/CircuitDynamics.jl/stable/superconducting/#Migration-from-earlier-versions).
+> [migration notes](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/superconducting/#Migration-from-earlier-versions).
 
 The separately loaded [companion packages](#companion-packages) are listed below.
 
 ## Quick start: a SPICE deck
 
-[`run_netlist`](https://www.itstorque.com/CircuitDynamics.jl/stable/spice/)
+[`run_netlist`](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/spice/)
 takes a path or the deck text, executes every analysis directive and returns
 named results (vectors `V(node)`, `I(element)`, any expression of them, and
 `.meas` values):
@@ -191,22 +202,22 @@ model = vector_fit(network; poles=8)            # causal, passive rational model
 
 | Area | Capabilities | Guide |
 |---|---|---|
-| Circuit input | SPICE decks; strict Julia netlists and `NetlistElement`s; hierarchical meta-components; versioned model catalog | [SPICE decks](https://www.itstorque.com/CircuitDynamics.jl/stable/spice/), [Julia netlists](https://www.itstorque.com/CircuitDynamics.jl/stable/netlists/), [model catalog](https://www.itstorque.com/CircuitDynamics.jl/stable/catalog/) |
-| Devices | SPICE diode (series resistance, depletion and diffusion charge, breakdown), Gummel–Poon BJT, level-1 MOSFET (charge-conserving gate charge, body effect), JFET, switches with hysteresis, behavioral sources; `@device` models with internal states and automatic Jacobians; catalog diode and nonlinear capacitor; Josephson junction, kinetic inductor and superconducting nanowires in SuperconductingDevices.jl | [Devices](https://www.itstorque.com/CircuitDynamics.jl/stable/devices/), [SuperconductingDevices.jl](https://www.itstorque.com/CircuitDynamics.jl/stable/superconducting/) |
-| DC | Newton with update-norm convergence, junction limiting and residual line search; gmin and source stepping; pseudo-transient continuation; `.dc` sweeps | [Analyses](https://www.itstorque.com/CircuitDynamics.jl/stable/analyses/) |
-| AC | linear and biased nonlinear sparse sweeps, threaded over frequency; O(N) solves for ladders; S-parameter and rational N-port blocks | [Analyses](https://www.itstorque.com/CircuitDynamics.jl/stable/analyses/) |
-| Transient | adaptive local-error control with trapezoidal, BE, BDF2, TR-BDF2 and variable-order BDF; breakpoints; event location; ideal transmission lines; Jacobian reuse; output selection; exact fixed-step linear engine | [Transient analysis](https://www.itstorque.com/CircuitDynamics.jl/stable/transient/) |
-| Harmonic balance | general MNA formulation with FFT residuals, GMRES or sparse direct solves and continuation; multi-tone; nodal formulation; threaded | [Harmonic balance](https://www.itstorque.com/CircuitDynamics.jl/stable/harmonic-balance/) |
-| Noise | thermal, Callen–Welton, shot and flicker noise; covariance propagation through connections; noise figure; HB covariance mixing | [Noise analysis](https://www.itstorque.com/CircuitDynamics.jl/stable/noise/) |
-| Reduction | output-driven pruning; exact topology simplification; PRIMA/SPRIM with passivity checks; port reduction; reduced TD; POD with energy-conserving sampling for nonlinear cells | [Model reduction](https://www.itstorque.com/CircuitDynamics.jl/stable/reduction/) |
-| RF networks | N-port S/Z/Y/T with complex references; cascade, connect, terminate; media; Touchstone 1.x; passive vector fitting | [RF networks](https://www.itstorque.com/CircuitDynamics.jl/stable/rf-networks/) |
-| Parallelism | threaded sweeps, AC frequency chunks, transient device kernels and output samples, HB samples; results identical to serial runs | [Speeding up simulations](https://www.itstorque.com/CircuitDynamics.jl/stable/optimization/) |
-| Integrations | Symbolics transfer functions; SciML ODE and DAE problems | [Optional integrations](https://www.itstorque.com/CircuitDynamics.jl/stable/integrations/) |
+| Circuit input | SPICE decks; strict Julia netlists and `NetlistElement`s; hierarchical meta-components; versioned model catalog | [SPICE decks](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/spice/), [Julia netlists](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/netlists/), [model catalog](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/catalog/) |
+| Devices | SPICE diode (series resistance, depletion and diffusion charge, breakdown), Gummel–Poon BJT, level-1 MOSFET (charge-conserving gate charge, body effect), JFET, switches with hysteresis, behavioral sources; `@device` models with internal states and automatic Jacobians; catalog diode and nonlinear capacitor; Josephson junction, kinetic inductor and superconducting nanowires in SuperconductingDevices.jl | [Devices](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/devices/), [SuperconductingDevices.jl](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/superconducting/) |
+| DC | Newton with update-norm convergence, junction limiting and residual line search; gmin and source stepping; pseudo-transient continuation; `.dc` sweeps | [Analyses](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/analyses/) |
+| AC | linear and biased nonlinear sparse sweeps, threaded over frequency; O(N) solves for ladders; S-parameter and rational N-port blocks | [Analyses](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/analyses/) |
+| Transient | adaptive local-error control with trapezoidal, BE, BDF2, TR-BDF2 and variable-order BDF; breakpoints; event location; ideal transmission lines; Jacobian reuse; output selection; exact fixed-step linear engine | [Transient analysis](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/transient/) |
+| Harmonic balance | general MNA formulation with FFT residuals, GMRES or sparse direct solves and continuation; multi-tone; nodal formulation; threaded | [Harmonic balance](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/harmonic-balance/) |
+| Noise | thermal, Callen–Welton, shot and flicker noise; covariance propagation through connections; noise figure; HB covariance mixing | [Noise analysis](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/noise/) |
+| Reduction | output-driven pruning; exact topology simplification; PRIMA/SPRIM with passivity checks; port reduction; reduced TD; POD with energy-conserving sampling for nonlinear cells | [Model reduction](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/reduction/) |
+| RF networks | N-port S/Z/Y/T with complex references; cascade, connect, terminate; media; Touchstone 1.x; passive vector fitting | [RF networks](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/rf-networks/) |
+| Parallelism | threaded sweeps, AC frequency chunks, transient device kernels and output samples, HB samples; results identical to serial runs | [Speeding up simulations](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/optimization/) |
+| Integrations | Symbolics transfer functions; SciML ODE and DAE problems | [Optional integrations](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/integrations/) |
 
 ## Performance
 
 Measured on an Apple M1 Max with Julia 1.11.1, single-threaded, warm unless
-stated; the [Performance](https://www.itstorque.com/CircuitDynamics.jl/stable/performance/)
+stated; the [Performance](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/performance/)
 page states the full methodology.
 
 - **Against LTspice, at matched accuracy:** faster on linear interconnect
@@ -215,7 +226,7 @@ page states the full methodology.
   (1.1–2.4×); on small device circuits that LTspice completes in a few
   milliseconds, at parity or faster on six of eight decks (1.0–2.1×) and slower
   on two (0.34× and 0.76×). See the
-  [comparison with LTspice](https://www.itstorque.com/CircuitDynamics.jl/stable/benchmarks/).
+  [comparison with LTspice](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/benchmarks/).
 - **AC sweep of a 1000-section LC ladder** (351 points): 48 ms, against 66 ms
   for scikit-rf and 143 ms logged by LTspice.
 - **Scaling:** sparse linear analyses scale close to linearly up to 10⁵
@@ -245,7 +256,7 @@ regularized and no partial result is returned as a success.
 
 ## Examples
 
-The [tutorials](https://www.itstorque.com/CircuitDynamics.jl/stable/examples/)
+The [tutorials](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/examples/)
 of the manual are executed when the documentation is built. Standalone
 scripts are in [`examples/`](examples) and run with
 `julia --project=. examples/<name>.jl`; the test suite runs each of them at
@@ -288,14 +299,18 @@ depend on any of them. Two live in [`helpers/`](helpers):
 
 - [CircuitDynamicsGPU](helpers/CircuitDynamicsGPU/README.md): Metal, CUDA or
   CPU execution of selected linear and kinetic-inductor circuits from the
-  original charge and flux laws, without user-written GPU kernels.
+  original charge and flux laws, without user-written GPU kernels. Home page:
+  [CircuitDynamics/CircuitDynamicsGPU.jl](https://github.com/CircuitDynamics/CircuitDynamicsGPU.jl)
+  ([docs](https://circuitdynamics.github.io/CircuitDynamicsGPU.jl/)).
 - [NetlistSchematics](helpers/NetlistSchematics/README.md): a dependency-free
-  generator of SVG schematics from netlists. It does not simulate.
+  generator of SVG schematics from netlists. It does not simulate. Home page:
+  [CircuitDynamics/NetlistSchematics.jl](https://github.com/CircuitDynamics/NetlistSchematics.jl)
+  ([docs](https://circuitdynamics.github.io/NetlistSchematics.jl/)).
 
 The third has its own repository:
 
-- [PortEmbedCertificates](https://github.com/itstorque/PortEmbedCertificates.jl)
-  ([documentation](https://www.itstorque.com/PortEmbedCertificates.jl/stable/)):
+- [PortEmbedCertificates](https://github.com/CircuitDynamics/PortEmbedCertificates.jl)
+  ([documentation](https://circuitdynamics.github.io/PortEmbedCertificates.jl/)):
   certified time-domain error bounds for simulations that embed measured
   S-parameters. A good fit alone does not bound how far the simulated
   waveform can be from the hardware; from deterministic VNA error bounds and
@@ -305,9 +320,9 @@ The third has its own repository:
   CircuitDynamics adapter loads as a package extension when both packages
   are present. The packages are unregistered; on Julia 1.11 or newer,
   install them with
-  `Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl", subdir="lib/RFNetworks")`,
-  `Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl")` and
-  `Pkg.add(url="https://github.com/itstorque/PortEmbedCertificates.jl")`.
+  `Pkg.add(url="https://github.com/CircuitDynamics/CircuitDynamics.jl", subdir="lib/RFNetworks")`,
+  `Pkg.add(url="https://github.com/CircuitDynamics/CircuitDynamics.jl")` and
+  `Pkg.add(url="https://github.com/CircuitDynamics/PortEmbedCertificates.jl")`.
 
 All three are at version 0.1 and under active development. A command-line entry
 point and a system-image recipe are in [`app/`](app/README.md).
@@ -358,7 +373,7 @@ since the package is under active development:
 
 > Torque El Dandachi. *CircuitDynamics.jl: A native Julia circuit and RF
 > simulator* [Computer software].
-> <https://github.com/itstorque/CircuitDynamics.jl>.
+> <https://github.com/CircuitDynamics/CircuitDynamics.jl>.
 
 The repository's **Cite this repository** link provides APA and BibTeX
 exports. There is no companion paper; the citation refers to the software.
@@ -367,7 +382,7 @@ exports. There is no companion paper; the citation refers to the software.
 
 CircuitDynamics.jl is an independent implementation that builds on prior work.
 Bracketed numbers refer to the list below; the
-[references page](https://www.itstorque.com/CircuitDynamics.jl/stable/references/)
+[references page](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/references/)
 of the manual states what was used from each source.
 
 - **scikit-rf** [1] inspired the RF network layer: its network conventions

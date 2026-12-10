@@ -122,4 +122,4 @@ factorization. Failures raise typed errors ([`CircuitSolveError`](@ref),
 [Speeding up simulations](optimization.md#From-input-to-solver:-the-pipeline-and-its-IR)
 follows the same pipeline in terms of the data each stage produces. The design
 records behind this architecture are kept in the repository under
-[`docs/design/`](https://github.com/itstorque/CircuitDynamics.jl/tree/main/docs/design).
+[`docs/design/`](https://github.com/CircuitDynamics/CircuitDynamics.jl/tree/main/docs/design).

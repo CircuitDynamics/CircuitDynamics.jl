@@ -8,10 +8,12 @@ Circuit authors do not write GPU kernels or repeat model equations.
 The main CircuitDynamics package and its dependencies are unchanged. KernelAbstractions
 belongs to this helper; Metal and CUDA are optional package extensions.
 
+Source: `helpers/CircuitDynamicsGPU` in [CircuitDynamics.jl](https://github.com/CircuitDynamics/CircuitDynamics.jl); home page: [CircuitDynamics/CircuitDynamicsGPU.jl](https://github.com/CircuitDynamics/CircuitDynamicsGPU.jl); docs: [circuitdynamics.github.io/CircuitDynamicsGPU.jl](https://circuitdynamics.github.io/CircuitDynamicsGPU.jl/).
+
 For circuit authoring and the CPU solvers, see the
-[CircuitDynamics.jl circuit simulation documentation](https://www.itstorque.com/CircuitDynamics.jl/stable/)
-and the [GPU companion guide](https://www.itstorque.com/CircuitDynamics.jl/stable/companions/#CircuitDynamicsGPU.jl).
-The [development documentation](https://www.itstorque.com/CircuitDynamics.jl/dev/)
+[CircuitDynamics.jl circuit simulation documentation](https://circuitdynamics.github.io/CircuitDynamics.jl/)
+and the [GPU companion guide](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/companions/#CircuitDynamicsGPU.jl).
+The [development documentation](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/)
 tracks unreleased changes.
 
 ## Installation and use

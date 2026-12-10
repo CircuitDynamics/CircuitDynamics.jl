@@ -10,7 +10,7 @@ tightened until its error is no larger than LTspice's error at LTspice's default
 settings, and the run times are compared at that point. The complete record,
 including every generated table, the supporting measurements and the
 reproduction commands, is in the repository file
-[`docs/benchmarks/ltspice-parity.md`](https://github.com/itstorque/CircuitDynamics.jl/blob/main/docs/benchmarks/ltspice-parity.md).
+[`docs/benchmarks/ltspice-parity.md`](https://github.com/CircuitDynamics/CircuitDynamics.jl/blob/main/docs/benchmarks/ltspice-parity.md).
 
 ## Summary
 

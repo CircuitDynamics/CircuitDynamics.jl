@@ -3,7 +3,7 @@
 This is the reproducible record of the matched-accuracy comparison between
 CircuitDynamics.jl and LTspice. The user-facing summary, with guidance on when
 to expect CircuitDynamics.jl to be faster or slower, is the
-[Comparison with LTspice](https://www.itstorque.com/CircuitDynamics.jl/stable/benchmarks/)
+[Comparison with LTspice](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/benchmarks/)
 page of the manual. This file holds the complete method, the generated result
 tables and the supporting measurements behind that page.
 

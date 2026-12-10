@@ -7,6 +7,6 @@ authors:
     given-names: "Torque"
     orcid: "https://orcid.org/0000-0002-6490-8670"
     email: "torquedandachi@gmail.com"
-repository-code: "https://github.com/itstorque/CircuitDynamics.jl"
-url: "https://www.itstorque.com/CircuitDynamics.jl/dev/"
+repository-code: "https://github.com/CircuitDynamics/CircuitDynamics.jl"
+url: "https://circuitdynamics.github.io/CircuitDynamics.jl/"
 license: BSD-3-Clause

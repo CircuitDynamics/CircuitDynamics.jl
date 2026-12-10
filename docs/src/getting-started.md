@@ -14,8 +14,8 @@ when a package is added by URL, so add RFNetworks first:
 
 ```julia
 using Pkg
-Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl", subdir="lib/RFNetworks")
-Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl")
+Pkg.add(url="https://github.com/CircuitDynamics/CircuitDynamics.jl", subdir="lib/RFNetworks")
+Pkg.add(url="https://github.com/CircuitDynamics/CircuitDynamics.jl")
 ```
 
 From a local checkout, `Pkg.develop(path="/path/to/CircuitDynamics.jl")` is enough:

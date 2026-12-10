@@ -156,7 +156,7 @@ and body:
 (checked: construction fails unless the body is affine in the terminal
 voltages and states) or `linear=false` (never fold) may be given the same way;
 by default affine devices are folded into the constant circuit matrices
-automatically (see `TerminalDevice`). See [Devices](https://www.itstorque.com/CircuitDynamics.jl/stable/devices/).
+automatically (see `TerminalDevice`). See [Devices](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/devices/).
 """
 macro device(call, args...)
     length(args) >= 1 || error("@device: missing body")

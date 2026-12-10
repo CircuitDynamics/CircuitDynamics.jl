@@ -1,5 +1,5 @@
 SuperconductingDevices.jl is part of the CircuitDynamics.jl repository
-(https://github.com/itstorque/CircuitDynamics.jl) and is distributed under the
+(https://github.com/CircuitDynamics/CircuitDynamics.jl) and is distributed under the
 BSD 3-Clause License in LICENSE.
 
 Superconducting nanowire reference reviewed:

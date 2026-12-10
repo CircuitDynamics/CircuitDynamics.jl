@@ -46,7 +46,7 @@ through the compiled descriptor and complex AC state. No LC formula or
 example-only differentiation rule supplies this gradient.
 
 The executable
-[`examples/experiments/lc_forward_ad.jl`](https://github.com/itstorque/CircuitDynamics.jl/blob/main/examples/experiments/lc_forward_ad.jl)
+[`examples/experiments/lc_forward_ad.jl`](https://github.com/CircuitDynamics/CircuitDynamics.jl/blob/main/examples/experiments/lc_forward_ad.jl)
 applies Newton steps ``\theta \leftarrow \theta-X_\mathrm{in}/
 (\partial X_\mathrm{in}/\partial\theta)`` with backtracking, stopping when
 ``|X_\mathrm{in}| \leq 10^{-10}\,\Omega``. Its history records the capacitance,

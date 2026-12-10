@@ -25,7 +25,7 @@ Unless stated otherwise, all figures were measured as follows.
 
 The complete records, with every table and the commands to reproduce them,
 are in the repository under
-[`docs/benchmarks/`](https://github.com/itstorque/CircuitDynamics.jl/tree/main/docs/benchmarks).
+[`docs/benchmarks/`](https://github.com/CircuitDynamics/CircuitDynamics.jl/tree/main/docs/benchmarks).
 
 ## Comparison with LTspice
 
@@ -141,7 +141,7 @@ as the native solver but is currently 3.7–8.6× slower than calling
 JosephsonCircuits.jl 0.5.4 directly, and slower than the native solver on most
 of these circuits. On linear AC ladders the two packages are within 2.5× of
 each other in either direction up to 8 cells. The
-[comparison record](https://github.com/itstorque/CircuitDynamics.jl/blob/main/docs/benchmarks/josephson-circuits-comparison.md)
+[comparison record](https://github.com/CircuitDynamics/CircuitDynamics.jl/blob/main/docs/benchmarks/josephson-circuits-comparison.md)
 gives the method, the full three-way results and a breakdown of where the
 harmonic-balance time goes.
 
@@ -165,7 +165,7 @@ For command-line use, a custom system image removes the loading time:
 package dependency; the script installs it in a separate environment), after
 which a small deck's first result arrives 0.25–0.35 s after the process
 starts. Rebuild the image after updating the package. See the repository's
-[`app/README.md`](https://github.com/itstorque/CircuitDynamics.jl/blob/main/app/README.md)
+[`app/README.md`](https://github.com/CircuitDynamics/CircuitDynamics.jl/blob/main/app/README.md)
 for the options.
 
 ## Reproducing measurements

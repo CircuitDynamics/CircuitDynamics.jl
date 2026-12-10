@@ -143,7 +143,7 @@ temperatures as rises above the bath), `maxstep`
 energy is deposited exactly (the thermal storage includes the deposited
 energy), also for pulses shorter than a step. The work integrals are
 device states, integrated with the same formula. Failures raise
-`NanowireIntegrationError`. See [Superconducting nanowires](https://www.itstorque.com/CircuitDynamics.jl/stable/nanowires/).
+`NanowireIntegrationError`. See [Superconducting nanowires](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/nanowires/).
 """
 function simulate_snspd(d::SNSPD, times; photons=EnergyPulse[], kwargs...)
     return _nw_simulate(d, times, (collect(photons),), CurrentPulse[]; kwargs...)

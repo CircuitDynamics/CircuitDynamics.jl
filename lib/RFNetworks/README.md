@@ -1,10 +1,12 @@
 # RFNetworks.jl
 
 RFNetworks is the sampled RF network layer of
-[CircuitDynamics.jl](https://github.com/itstorque/CircuitDynamics.jl). It is
+[CircuitDynamics.jl](https://github.com/CircuitDynamics/CircuitDynamics.jl). It is
 developed in the same repository (`lib/RFNetworks`) and depends only on Julia's
 standard libraries, so it can be used on its own for S-parameter work without
 loading the circuit simulator.
+
+Source: `lib/RFNetworks` in [CircuitDynamics.jl](https://github.com/CircuitDynamics/CircuitDynamics.jl); home page: [CircuitDynamics/RFNetworks.jl](https://github.com/CircuitDynamics/RFNetworks.jl); docs: [circuitdynamics.github.io/RFNetworks.jl](https://circuitdynamics.github.io/RFNetworks.jl/).
 
 It provides:
 
@@ -32,7 +34,7 @@ from the repository subdirectory:
 
 ```julia
 using Pkg
-Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl", subdir="lib/RFNetworks")
+Pkg.add(url="https://github.com/CircuitDynamics/CircuitDynamics.jl", subdir="lib/RFNetworks")
 ```
 
 From a local checkout, use `Pkg.develop(path="/path/to/CircuitDynamics.jl/lib/RFNetworks")`.
@@ -61,7 +63,9 @@ rational models (`state_space(model; block=true)`), and port reduction
 compiled circuits.
 
 Documentation is part of the
-[CircuitDynamics.jl manual](https://www.itstorque.com/CircuitDynamics.jl/stable/rf-networks/).
+[CircuitDynamics.jl manual](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/rf-networks/);
+the [RFNetworks.jl site](https://circuitdynamics.github.io/RFNetworks.jl/) is a
+short overview that links to it.
 
 ## Tests
 

@@ -1,7 +1,7 @@
 # SuperconductingDevices.jl
 
 Superconducting device models for
-[CircuitDynamics.jl](https://github.com/itstorque/CircuitDynamics.jl):
+[CircuitDynamics.jl](https://github.com/CircuitDynamics/CircuitDynamics.jl):
 
 - `JosephsonJunction`: RCSJ junction with a physical radian phase coordinate
   (`REDUCED_FLUX_QUANTUM`), for DC, AC, transient and librating harmonic balance,
@@ -20,6 +20,8 @@ and is written only against the public CircuitDynamics model API
 (`BranchConstitutive`, `TerminalDevice`, the event-device interface and package
 catalogs). It doubles as the reference example of an external model library.
 
+Source: `lib/SuperconductingDevices` in [CircuitDynamics.jl](https://github.com/CircuitDynamics/CircuitDynamics.jl); home page: [CircuitDynamics/SuperconductingDevices.jl](https://github.com/CircuitDynamics/SuperconductingDevices.jl); docs: [circuitdynamics.github.io/SuperconductingDevices.jl](https://circuitdynamics.github.io/SuperconductingDevices.jl/).
+
 ## Installation
 
 Julia 1.11 or newer is required. The packages are not yet registered, and Pkg
@@ -28,9 +30,9 @@ add them in dependency order (RFNetworks, CircuitDynamics, then this package):
 
 ```julia
 using Pkg
-Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl", subdir="lib/RFNetworks")
-Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl")
-Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl", subdir="lib/SuperconductingDevices")
+Pkg.add(url="https://github.com/CircuitDynamics/CircuitDynamics.jl", subdir="lib/RFNetworks")
+Pkg.add(url="https://github.com/CircuitDynamics/CircuitDynamics.jl")
+Pkg.add(url="https://github.com/CircuitDynamics/CircuitDynamics.jl", subdir="lib/SuperconductingDevices")
 ```
 
 In a checkout, `julia --project=lib/SuperconductingDevices` uses the package
@@ -80,8 +82,10 @@ checked-in [`models/catalog.toml`](models/catalog.toml) is generated with
 ## Documentation
 
 The models are documented in the
-[CircuitDynamics.jl manual](https://www.itstorque.com/CircuitDynamics.jl/stable/),
-section "SuperconductingDevices.jl".
+[CircuitDynamics.jl manual](https://circuitdynamics.github.io/CircuitDynamics.jl/),
+section "SuperconductingDevices.jl"; the
+[SuperconductingDevices.jl site](https://circuitdynamics.github.io/SuperconductingDevices.jl/)
+is a short overview that links to it.
 
 ## License
 

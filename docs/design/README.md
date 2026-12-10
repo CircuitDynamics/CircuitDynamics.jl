@@ -4,7 +4,7 @@ These documents record design investigations behind CircuitDynamics.jl. They
 are written for contributors and are kept as dated records: each describes the
 code and the options considered when it was written, and parts of it may since
 have been implemented differently or superseded. The
-[user manual](https://www.itstorque.com/CircuitDynamics.jl/stable/) describes
+[user manual](https://circuitdynamics.github.io/CircuitDynamics.jl/) describes
 the current behaviour.
 
 | Record | Date | Subject |

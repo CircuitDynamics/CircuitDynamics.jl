@@ -25,9 +25,9 @@ only if you need its models):
 
 ```julia
 using Pkg
-Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl", subdir="lib/RFNetworks")
-Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl")
-Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl", subdir="lib/SuperconductingDevices")
+Pkg.add(url="https://github.com/CircuitDynamics/CircuitDynamics.jl", subdir="lib/RFNetworks")
+Pkg.add(url="https://github.com/CircuitDynamics/CircuitDynamics.jl")
+Pkg.add(url="https://github.com/CircuitDynamics/CircuitDynamics.jl", subdir="lib/SuperconductingDevices")
 ```
 
 In a clone of the repository, and when a checkout is developed with
@@ -37,12 +37,22 @@ RFNetworks.jl and SuperconductingDevices.jl have their own test suites:
 `julia --project=lib/RFNetworks -e 'using Pkg; Pkg.test()'` and
 `julia --project=lib/SuperconductingDevices -e 'using Pkg; Pkg.test()'`.
 
+Both packages also have a home page and a short documentation site in the
+[CircuitDynamics](https://github.com/CircuitDynamics) GitHub organization. Their
+code stays in this repository, and their full API is documented in this manual:
+
+| Package | Source | Home page | Documentation site |
+|---|---|---|---|
+| RFNetworks.jl | `lib/RFNetworks` in CircuitDynamics.jl | [CircuitDynamics/RFNetworks.jl](https://github.com/CircuitDynamics/RFNetworks.jl) | [circuitdynamics.github.io/RFNetworks.jl](https://circuitdynamics.github.io/RFNetworks.jl/) |
+| SuperconductingDevices.jl | `lib/SuperconductingDevices` in CircuitDynamics.jl | [CircuitDynamics/SuperconductingDevices.jl](https://github.com/CircuitDynamics/SuperconductingDevices.jl) | [circuitdynamics.github.io/SuperconductingDevices.jl](https://circuitdynamics.github.io/SuperconductingDevices.jl/) |
+
 ## Separately loaded packages
 
-Three separately loaded packages extend CircuitDynamics.jl. NetlistSchematics.jl
-and CircuitDynamicsGPU.jl are in the repository's `helpers/` folder;
-PortEmbedCertificates.jl has its own repository. CircuitDynamics.jl does not
-depend on any of them.
+Three separately loaded packages extend CircuitDynamics.jl. The code of
+NetlistSchematics.jl and CircuitDynamicsGPU.jl is in this repository's `helpers/`
+folder, and each has a home page and short documentation site in the
+CircuitDynamics organization; PortEmbedCertificates.jl has its own repository.
+CircuitDynamics.jl does not depend on any of them.
 
 !!! warning "Under active development"
     All three packages are version 0.1, unregistered and under active development.
@@ -82,7 +92,10 @@ HTML(render_svg(schematic))
 
 Other entry points are `circuit_graph`, `write_svg`, `netlist_to_svg` and
 `read_netlist`; see the package
-[README](https://github.com/itstorque/CircuitDynamics.jl/blob/main/helpers/NetlistSchematics/README.md).
+[README](https://github.com/CircuitDynamics/CircuitDynamics.jl/blob/main/helpers/NetlistSchematics/README.md).
+Source: `helpers/NetlistSchematics` in CircuitDynamics.jl; home page:
+[CircuitDynamics/NetlistSchematics.jl](https://github.com/CircuitDynamics/NetlistSchematics.jl);
+documentation site: [circuitdynamics.github.io/NetlistSchematics.jl](https://circuitdynamics.github.io/NetlistSchematics.jl/).
 
 ### CircuitDynamicsGPU.jl
 
@@ -119,12 +132,14 @@ circuits are linear R/L/C circuits with sources, catalog kinetic inductors
 performance claim relative to the CPU engine; compare small signals against a
 Float64 CPU run. This block is not executed during the documentation build
 because it requires GPU hardware. See the package
-[README](https://github.com/itstorque/CircuitDynamics.jl/blob/main/helpers/CircuitDynamicsGPU/README.md)
-for details.
+[README](https://github.com/CircuitDynamics/CircuitDynamics.jl/blob/main/helpers/CircuitDynamicsGPU/README.md)
+for details. Source: `helpers/CircuitDynamicsGPU` in CircuitDynamics.jl; home page:
+[CircuitDynamics/CircuitDynamicsGPU.jl](https://github.com/CircuitDynamics/CircuitDynamicsGPU.jl);
+documentation site: [circuitdynamics.github.io/CircuitDynamicsGPU.jl](https://circuitdynamics.github.io/CircuitDynamicsGPU.jl/).
 
 ### PortEmbedCertificates.jl
 
-[PortEmbedCertificates.jl](https://github.com/itstorque/PortEmbedCertificates.jl)
+[PortEmbedCertificates.jl](https://github.com/CircuitDynamics/PortEmbedCertificates.jl)
 computes **certified time-domain error bounds for circuit simulations that embed
 measured S-parameters**. A good S-parameter fit alone does not tell you how far
 the simulated waveform can be from the real hardware: a finite, noisy VNA sweep
@@ -151,11 +166,11 @@ The packages are unregistered:
 
 ```julia
 using Pkg
-Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl", subdir="lib/RFNetworks")
-Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl")
-Pkg.add(url="https://github.com/itstorque/PortEmbedCertificates.jl")
+Pkg.add(url="https://github.com/CircuitDynamics/CircuitDynamics.jl", subdir="lib/RFNetworks")
+Pkg.add(url="https://github.com/CircuitDynamics/CircuitDynamics.jl")
+Pkg.add(url="https://github.com/CircuitDynamics/PortEmbedCertificates.jl")
 ```
 
-See the package [documentation](https://www.itstorque.com/PortEmbedCertificates.jl/stable/)
-and [README](https://github.com/itstorque/PortEmbedCertificates.jl) for the
+See the package [documentation](https://circuitdynamics.github.io/PortEmbedCertificates.jl/)
+and [README](https://github.com/CircuitDynamics/PortEmbedCertificates.jl) for the
 methodology, the physical-assumption checklist and worked examples.

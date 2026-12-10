@@ -8,7 +8,10 @@ SuperconductingDevices.jl provides the superconducting device models of
 CircuitDynamics.jl as a separate package in the same repository
 (`lib/SuperconductingDevices`). It depends on CircuitDynamics.jl and uses only
 its public model API, so it is also the reference example of an external model
-library.
+library. Source: `lib/SuperconductingDevices` in CircuitDynamics.jl; home page:
+[CircuitDynamics/SuperconductingDevices.jl](https://github.com/CircuitDynamics/SuperconductingDevices.jl);
+documentation site: [circuitdynamics.github.io/SuperconductingDevices.jl](https://circuitdynamics.github.io/SuperconductingDevices.jl/).
+The full API is documented in this manual.
 
 | Model | Entry points |
 |---|---|
@@ -33,9 +36,9 @@ CircuitDynamics.jl first, then SuperconductingDevices.jl from the
 
 ```julia
 using Pkg
-Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl", subdir="lib/RFNetworks")
-Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl")
-Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl", subdir="lib/SuperconductingDevices")
+Pkg.add(url="https://github.com/CircuitDynamics/CircuitDynamics.jl", subdir="lib/RFNetworks")
+Pkg.add(url="https://github.com/CircuitDynamics/CircuitDynamics.jl")
+Pkg.add(url="https://github.com/CircuitDynamics/CircuitDynamics.jl", subdir="lib/SuperconductingDevices")
 ```
 
 Adding SuperconductingDevices.jl alone by URL fails to resolve the

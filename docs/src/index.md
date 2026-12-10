@@ -12,9 +12,9 @@ noise analysis. An RF layer handles S/Z/Y/T network parameters, Touchstone
 files and vector fitting, and model-order reduction (PRIMA/SPRIM and
 output-driven pruning) shrinks large circuits.
 
-[![Julia tests](https://github.com/itstorque/CircuitDynamics.jl/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/itstorque/CircuitDynamics.jl/actions/workflows/ci.yml)
-[![Docs](https://github.com/itstorque/CircuitDynamics.jl/actions/workflows/docs.yml/badge.svg?branch=main)](https://github.com/itstorque/CircuitDynamics.jl/actions/workflows/docs.yml)
-[![Documentation: dev](https://img.shields.io/badge/docs-dev-blue.svg)](https://www.itstorque.com/CircuitDynamics.jl/dev/)
+[![Julia tests](https://github.com/CircuitDynamics/CircuitDynamics.jl/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/CircuitDynamics/CircuitDynamics.jl/actions/workflows/ci.yml)
+[![Docs](https://github.com/CircuitDynamics/CircuitDynamics.jl/actions/workflows/docs.yml/badge.svg?branch=main)](https://github.com/CircuitDynamics/CircuitDynamics.jl/actions/workflows/docs.yml)
+[![Documentation: dev](https://img.shields.io/badge/docs-dev-blue.svg)](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/)
 
 ## A first simulation
 
@@ -42,7 +42,10 @@ SPICE decks and the Julia interface.
     General registry. Its interfaces, file formats and numerical coverage may
     change between releases. The companion packages
     [`CircuitDynamicsGPU`, `NetlistSchematics` and `PortEmbedCertificates`](companions.md)
-    are at the same stage.
+    are at the same stage. All packages, with their home pages and
+    documentation sites, are listed under [Companion packages](companions.md)
+    and in the [CircuitDynamics](https://github.com/CircuitDynamics) GitHub
+    organization.
 
 ## One circuit model, many analyses
 
