@@ -1,7 +1,9 @@
 # Run in an environment containing the registered (pre-typed-API) JC 0.5.4:
 # julia --project=benchmark/josephson_circuits/josephson_env test/josephson/reject_legacy.jl
 pushfirst!(LOAD_PATH,normpath(joinpath(@__DIR__,"../..")))
+pushfirst!(LOAD_PATH,normpath(joinpath(@__DIR__,"../../lib/SuperconductingDevices")))
 using CircuitDynamics
+using SuperconductingDevices
 using JosephsonCircuits
 using Test
 

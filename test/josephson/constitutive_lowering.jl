@@ -34,7 +34,7 @@ function flux_equation(;linear=2e-9,quadratic=0.0,cubic=0.0,quintic=0.0)
         [CD._nl_flux()],[2],kernel;energy=:lossless)
 end
 
-function phase_equation(;phi=CD.REDUCED_FLUX_QUANTUM,linear=2e-6,
+function phase_equation(;phi=SD.REDUCED_FLUX_QUANTUM,linear=2e-6,
         quadratic=0.0,cubic=0.0,conductance=0.001,capacitance=1e-12)
     kernel = y -> begin
         v,i,phase = y
@@ -70,7 +70,7 @@ end
 @testset "Generic constitutive JC lowering and approximation policy" begin
     @testset "Exact polynomial CPR is not a built-in model whitelist" begin
         model = phase_equation(;quadratic=0.3e-6,cubic=0.2e-6,
-            phi=1.03CD.REDUCED_FLUX_QUANTUM)
+            phi=1.03SD.REDUCED_FLUX_QUANTUM)
         c = equation_circuit(model,"Iinput 0 a DC 1e-7")
         spectrum = ComplexF64[1e-7,1e-8-0.4e-8im,0,0]
         p,result,native = check_equation_backends(c;spectrum,
@@ -85,9 +85,9 @@ end
         base = phase_equation()
         kernel = y -> begin
             v,i,phase = y
-            CD.SVector(1e-12*v,CD.REDUCED_FLUX_QUANTUM*phase),
+            CD.SVector(1e-12*v,SD.REDUCED_FLUX_QUANTUM*phase),
                 CD.SVector(2e-6*expm1(phase)+0.001v-i,-v),
-                CD.SMatrix{2,3}(1e-12,0.0,0.0,0.0,0.0,CD.REDUCED_FLUX_QUANTUM),
+                CD.SMatrix{2,3}(1e-12,0.0,0.0,0.0,0.0,SD.REDUCED_FLUX_QUANTUM),
                 CD.SMatrix{2,3}(0.001,-1.0,-1.0,0.0,2e-6*exp(phase),0.0)
         end
         model = CD.BranchConstitutive(base.coordinates,base.rows,base.storage_rows,
@@ -101,7 +101,7 @@ end
             operating_point=:auto,backend_options=(approximate=false,))
     end
     @testset "Generic flux inversion includes, but is not specific to, kinetic inductance" begin
-        kinetic = CD.KineticInductor(;geometric_inductance=1e-9,
+        kinetic = SD.KineticInductor(;geometric_inductance=1e-9,
             kinetic_inductance=1e-9,current_scale=1e-3)
         generic = flux_equation(;cubic=1e-9/(3e-6))
         for model in (kinetic,generic),pins in (("a","0"),("0","a"))

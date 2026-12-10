@@ -7,19 +7,26 @@ using TOML
         "electrical.resistor", "electrical.inductor", "electrical.capacitor", "electrical.lossy_capacitor",
         "electrical.series_rlc", "rf.attenuator", "rf.amplifier.lowpass",
         "rf.circulator", "rf.circulator.lowpass", "nonlinear.diode",
-        "nonlinear.capacitor", "nonlinear.josephson_rcsj", "nonlinear.kinetic_inductor")])
+        "nonlinear.capacitor")])
     nonlinear = filter(key -> startswith(first(key), "nonlinear."), expected)
+    # SuperconductingDevices (loaded by the test suite) registers its package
+    # catalog, lib/SuperconductingDevices/models/catalog.toml.
+    package_catalog = joinpath(root, "lib", "SuperconductingDevices", "models", "catalog.toml")
+    package = [("nonlinear.josephson_rcsj", 1), ("nonlinear.kinetic_inductor", 1)]
+    registered = sort!(vcat(expected, package))
+    registered_nonlinear = sort!(vcat(nonlinear, package))
     # The default catalog also loads the SPICE N-terminal devices
     # of models/semiconductor/catalog.toml; explicit paths load only that file.
     devices = sort!([(id, 1) for id in ("spice.diode", "spice.npn", "spice.pnp", "spice.nmos",
         "spice.pmos", "spice.njf", "spice.pjf", "spice.vswitch")])
-    @test model_ids(load_model_catalog()) == sort!(vcat(expected, devices))
-    @test model_ids(load_nonlinear_catalog()) == nonlinear
+    @test model_ids(load_model_catalog()) == sort!(vcat(registered, devices))
+    @test model_ids(load_nonlinear_catalog()) == registered_nonlinear
     @test model_ids(load_model_catalog(catalog)) == expected
     @test model_ids(load_nonlinear_catalog(catalog)) == nonlinear
+    @test model_ids(load_model_catalog(package_catalog)) == package
     cd(joinpath(root, "models", "data")) do
-        @test model_ids(load_model_catalog()) == sort!(vcat(expected, devices))
-        @test model_ids(load_nonlinear_catalog()) == nonlinear
+        @test model_ids(load_model_catalog()) == sort!(vcat(registered, devices))
+        @test model_ids(load_nonlinear_catalog()) == registered_nonlinear
     end
 
     data = TOML.parsefile(catalog)
@@ -47,7 +54,7 @@ using TOML
     finally
         rm(custom_path)
     end
-    @test length(data["models"]) == 13
+    @test length(data["models"]) == 11
     # The checked-in TOML catalogs are generated from the models' declarations,
     # and loading either gives the same definitions.
     semiconductor = joinpath(root, "models", "semiconductor", "catalog.toml")
@@ -57,6 +64,7 @@ using TOML
     declared = load_model_catalog()
     from_files = load_model_catalog(catalog)
     merge!(from_files.definitions, load_model_catalog(semiconductor).definitions)
+    merge!(from_files.definitions, load_model_catalog(package_catalog).definitions)
     @test model_ids(declared) == model_ids(from_files)
     for key in model_ids(declared), field in fieldnames(ModelDefinition)
         @test getfield(declared.definitions[key], field) == getfield(from_files.definitions[key], field)
@@ -88,12 +96,12 @@ using TOML
         "models/rf/circulator.jl" => "function _catalog_circulator",
         "models/nonlinear/diode.jl" => "function DiodeModel",
         "models/nonlinear/charge.jl" => "function NonlinearCapacitor",
-        "models/nonlinear/kinetic_inductor.jl" => "function KineticInductor",
-        "models/nonlinear/josephson.jl" => "function JosephsonJunction",
-        "models/superconducting/compact_nanowire.jl" => "struct Nanowire",
-        "models/superconducting/moving_boundary.jl" => "struct MovingBoundaryNanowire",
+        "lib/SuperconductingDevices/src/kinetic_inductor.jl" => "function KineticInductor",
+        "lib/SuperconductingDevices/src/josephson.jl" => "function JosephsonJunction",
+        "lib/SuperconductingDevices/src/compact_nanowire.jl" => "struct Nanowire",
+        "lib/SuperconductingDevices/src/moving_boundary.jl" => "struct MovingBoundaryNanowire",
         "src/modeling/compilation/hierarchy.jl" => "function flatten_netlist",
-        "src/analysis/transient/nanowire.jl" => "function _nw_simulate",
+        "lib/SuperconductingDevices/src/nanowire_simulation.jl" => "function _nw_simulate",
         "src/analysis/harmonic_balance/commensurate_small_signal.jl" => "function hb_small_signal",
         "src/modeling/ir/optional_linear.jl" => "struct SciMLCircuit",
         "src/io/catalog.jl" => "const BUILTIN_MODEL_FACTORIES")

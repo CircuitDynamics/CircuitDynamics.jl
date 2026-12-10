@@ -1,6 +1,6 @@
 module NonlinearSectionTests
 
-using Test, LinearAlgebra, CircuitDynamics
+using Test, LinearAlgebra, CircuitDynamics, SuperconductingDevices
 
 function fixture(n;nonlinear=true,reducible=true)
     elements = [NetlistElement("c0",:C,"n0","0";value=0.5e-12)]
@@ -19,16 +19,16 @@ end
     model = KineticInductor(geometric_inductance=1e-9,kinetic_inductance=2e-9,current_scale=1e-3)
     for i in (-0.004,-1e-6,0.0,1e-6,0.004)
         original = constitutive_values(model,[0.0,i])
-        inverse = CircuitDynamics._kinetic_from_flux(model.kernel,only(original.q))
+        inverse = CircuitDynamics._kinetic_from_flux(CircuitDynamics._section_flux_law(model),only(original.q))
         @test inverse.current ≈ i atol=1e-18 rtol=1e-12
         @test inverse.slope ≈ inv(original.dq[1,2])
         @test inverse.energy ≈ constitutive_energy(model,[0.0,i])
     end
     phi = 4e-12
     h = 1e-17
-    inverse = CircuitDynamics._kinetic_from_flux(model.kernel,phi)
-    ep = CircuitDynamics._kinetic_from_flux(model.kernel,phi+h).energy
-    em = CircuitDynamics._kinetic_from_flux(model.kernel,phi-h).energy
+    inverse = CircuitDynamics._kinetic_from_flux(CircuitDynamics._section_flux_law(model),phi)
+    ep = CircuitDynamics._kinetic_from_flux(CircuitDynamics._section_flux_law(model),phi+h).energy
+    em = CircuitDynamics._kinetic_from_flux(CircuitDynamics._section_flux_law(model),phi-h).energy
     @test (ep-em)/(2h) ≈ inverse.current rtol=1e-8
 end
 
