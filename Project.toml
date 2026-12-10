@@ -42,7 +42,7 @@ RFNetworks = "0.1"
 SciMLBase = "2.155"
 StaticArrays = "1"
 Symbolics = "7.39"
-julia = "1.10"
+julia = "1.11"
 
 [extras]
 Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"

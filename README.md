@@ -35,23 +35,23 @@ or the [development documentation](https://www.itstorque.com/CircuitDynamics.jl/
 
 ## Installation
 
-Julia 1.10 or newer is required (CI tests 1.10, 1.11 and 1.12).
+Julia 1.11 or newer is required (CI tests 1.11 and 1.12).
 
 ```sh
 git clone https://github.com/itstorque/CircuitDynamics.jl
 cd CircuitDynamics.jl
-julia --project=. -e 'using Pkg; Pkg.develop(path="lib/RFNetworks"); Pkg.instantiate()'
+julia --project=. -e 'using Pkg; Pkg.instantiate()'
 ```
 
 The RF network layer is the sub-package [`lib/RFNetworks`](lib/RFNetworks/README.md)
-(see [Packages in this repository](#packages-in-this-repository)). Julia 1.11
-and newer locate it through the `[sources]` entry of `Project.toml`; Julia 1.10
-does not read `[sources]` and needs the explicit `Pkg.develop` above, which is
-harmless on newer versions. Neither package is registered yet. To install both
-from GitHub, add RFNetworks first:
+(see [Packages in this repository](#packages-in-this-repository)); the `[sources]`
+entry of `Project.toml` locates it in a clone, and developing a checkout from
+another project with `Pkg.develop(path="/path/to/CircuitDynamics.jl")` picks it up
+the same way. Neither package is registered yet, and Pkg does not read a
+dependency's `[sources]` when a package is added by URL, so install RFNetworks
+from its subdirectory first:
 `using Pkg; Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl", subdir="lib/RFNetworks"); Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl")`.
-To use a local checkout from another project, develop both:
-`Pkg.develop([PackageSpec(path="/path/to/CircuitDynamics.jl/lib/RFNetworks"), PackageSpec(path="/path/to/CircuitDynamics.jl")])`.
+
 Precompilation takes about two minutes; afterwards `using CircuitDynamics` takes about 1.5 s
 and the precompiled analyses return their first results in well under a
 second. Runtime dependencies are RFNetworks, FFTW, ForwardDiff, KLU, Krylov,

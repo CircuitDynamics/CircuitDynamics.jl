@@ -27,7 +27,7 @@ It provides:
 
 ## Installation
 
-Julia 1.10 or newer is required. The package is not yet registered; install it
+Julia 1.11 or newer is required. The package is not yet registered; install it
 from the repository subdirectory:
 
 ```julia

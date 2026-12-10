@@ -17,7 +17,8 @@ CircuitDynamics.jl depends on RFNetworks.jl and re-exports its complete public
 API, so `using CircuitDynamics` provides every name documented under
 [RF networks and vector fitting](rf-networks.md) and [Noise analysis](noise.md).
 RFNetworks.jl can also be used on its own with `using RFNetworks`. Neither
-package is registered yet; install RFNetworks.jl from its subdirectory before
+package is registered yet. Pkg does not read a dependency's `[sources]` when a
+package is added by URL, so install RFNetworks.jl from its subdirectory before
 CircuitDynamics.jl:
 
 ```julia
@@ -26,10 +27,9 @@ Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl", subdir="lib/RFNet
 Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl")
 ```
 
-In a clone of the repository, Julia 1.11 and newer find `lib/RFNetworks`
-through the `[sources]` section of `Project.toml`. Julia 1.10 does not support
-`[sources]`, so develop the sub-package explicitly before instantiating:
-`julia --project=. -e 'using Pkg; Pkg.develop(path="lib/RFNetworks"); Pkg.instantiate()'`.
+In a clone of the repository, and when a checkout is developed with
+`Pkg.develop(path=...)`, the `[sources]` section of `Project.toml` locates
+`lib/RFNetworks`; no separate step is needed.
 RFNetworks.jl has its own test suite:
 `julia --project=lib/RFNetworks -e 'using Pkg; Pkg.test()'`.
 
