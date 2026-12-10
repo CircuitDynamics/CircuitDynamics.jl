@@ -1,7 +1,9 @@
-# Superconducting models as event devices on the unified adaptive TD engine
-#: the hybrid hotspot (moving normal domain) attached to a
-# netlist inductor, behind `solve_transient(::LinearCircuit; nanowires=...)`.
-# See the Superconducting nanowires page of the manual.
+# Superconducting models as event devices on the adaptive TD engine: the
+# hybrid hotspot (moving normal domain) attached to a netlist inductor, behind
+# `solve_transient(::LinearCircuit; nanowires=...)` (the
+# `CircuitDynamics.solve_inductor_attachments` extension point), and the
+# lumped electrothermal nanowire device. See the Superconducting nanowires
+# page of the manual.
 
 # Mode of one hotspot: superconducting or normal; in the normal mode the
 # resistance may be pinned at a bound (`pin = 1` at Rnormal, `-1` at 0).
@@ -36,7 +38,7 @@ function _hotspot_device(attachment::HotspotAttachment, kappa, trigger)
         parameters, energy=:passive)
 end
 
-_hs_trigger(p, t) = p.trigger === nothing ? 0.0 : _nl_law_value(p.trigger, t)
+_hs_trigger(p, t) = p.trigger === nothing ? 0.0 : _law_value(p.trigger, t)
 
 # Guards: 1 switching (superconducting) / retrapping (normal); 2 upper bound
 # (free) or release from it (pinned); 3 lower bound or release from it.
@@ -91,27 +93,27 @@ function _hotspot_setup(circuit, times; waveforms, method, maxstep, breakpoints,
         initial_atol, initial_rtol, nanowires, rtol, atol, resistance_atol, minstep, maxiters)
     samples = collect(times)
     samples isa AbstractVector || throw(ArgumentError("times must be one-dimensional"))
-    time = [_check_real(t, "output time"; minimum=0) for t in samples]
+    time = [check_real(t, "output time"; minimum=0) for t in samples]
     length(time) >= 2 && all(>(0), diff(time)) ||
         throw(ArgumentError("times must contain at least two strictly increasing samples"))
     method in (:trapezoidal, :backward_euler) ||
         throw(ArgumentError("method must be :trapezoidal or :backward_euler"))
-    rtol = _check_real(rtol, "rtol"; minimum=0, strict=true)
+    rtol = check_real(rtol, "rtol"; minimum=0, strict=true)
     rtol < 1 || throw(ArgumentError("rtol must be below one"))
-    atol = _check_real(atol, "atol"; minimum=0, strict=true)
-    resistance_atol = _check_real(resistance_atol, "resistance_atol"; minimum=0, strict=true)
-    initial_atol = _check_real(initial_atol, "initial_atol"; minimum=0)
-    initial_rtol = _check_real(initial_rtol, "initial_rtol"; minimum=0)
-    floor_step = _check_real(minstep, "minstep"; minimum=0, strict=true)
+    atol = check_real(atol, "atol"; minimum=0, strict=true)
+    resistance_atol = check_real(resistance_atol, "resistance_atol"; minimum=0, strict=true)
+    initial_atol = check_real(initial_atol, "initial_atol"; minimum=0)
+    initial_rtol = check_real(initial_rtol, "initial_rtol"; minimum=0)
+    floor_step = check_real(minstep, "minstep"; minimum=0, strict=true)
     limit = maxstep === nothing ? (last(time)-first(time))/1000 :
-            _check_real(maxstep, "maxstep"; minimum=0, strict=true)
+            check_real(maxstep, "maxstep"; minimum=0, strict=true)
     floor_step <= limit || throw(ArgumentError("minstep must not exceed maxstep"))
-    count_limit = _hb_integer(maxsteps, "maxsteps"; minimum=1)
-    iteration_limit = _hb_integer(maxiters, "maxiters"; minimum=1)
+    count_limit = check_integer(maxsteps, "maxsteps"; minimum=1)
+    iteration_limit = check_integer(maxiters, "maxiters"; minimum=1)
     hosts = filter(e -> e.kind == :L, circuit.netlist.elements)
-    attachments = _transient_overrides(nanowires, [e.name for e in hosts], "nanowire")
+    attachments = _name_overrides(nanowires, [e.name for e in hosts], "nanowire")
     source_elements = filter(e -> e.kind in (:I, :V), circuit.netlist.elements)
-    overrides = _transient_overrides(waveforms, [e.name for e in source_elements], "waveform")
+    overrides = _name_overrides(waveforms, [e.name for e in source_elements], "waveform")
     laws = [(name=e.name, stamp=circuit.source_stamps[e.name],
              law=get(overrides, e.name, e.waveform === nothing ? e.dc : e.waveform))
              for e in source_elements]
@@ -139,7 +141,7 @@ function _hotspot_setup(circuit, times; waveforms, method, maxstep, breakpoints,
     end
     points = collect(breakpoints)
     points isa AbstractVector || throw(ArgumentError("breakpoints must be one-dimensional"))
-    breaks = [_check_real(t, "breakpoint"; minimum=first(time)) for t in points]
+    breaks = [check_real(t, "breakpoint"; minimum=first(time)) for t in points]
     all(<=(last(time)), breaks) || throw(ArgumentError("breakpoints must lie within the output interval"))
     for law in laws
         append!(breaks, source_breakpoints(law.law, first(time), last(time)))
@@ -161,7 +163,7 @@ resistance state carries `resistance_atol`. Results are adapted to the legacy
 legacy engine). Reported resistances are projected onto `[0, Rnormal]` (bound
 events are located to the event tolerance).
 """
-function CircuitDynamics.solve_inductor_attachments(::Union{HotspotModel,HotspotAttachment},
+function solve_inductor_attachments(::Union{HotspotModel,HotspotAttachment},
         circuit::LinearCircuit, times; waveforms, initial, method, maxstep,
         breakpoints, maxsteps, initial_atol, initial_rtol, nanowires, rtol, atol,
         resistance_atol, minstep, maxiters)
@@ -199,9 +201,9 @@ function CircuitDynamics.solve_inductor_attachments(::Union{HotspotModel,Hotspot
         for (srow_name, d) in (("$(names[d.name]).s", d) for d in devices))
     if initial !== nothing
         storage = [e.name for e in circuit.netlist.elements if e.kind in (:L, :C)]
-        given = _transient_overrides(initial, storage, "initial storage")
+        given = _name_overrides(initial, storage, "initial storage")
         for name in storage
-            init[name] = _check_real(get(given, name, 0.0), "initial $name")
+            init[name] = check_real(get(given, name, 0.0), "initial $name")
         end
     end
     # The resistances act as fixed resistors at the initial point: the domain
@@ -238,8 +240,8 @@ function _hotspot_result(circuit, c, r, setup, names, srow, unknown, kappa)
     T = r.time
     N = length(T)
     X = r.state[rows, :]
-    branches = _transient_branches(circuit)
-    terms = _branch_terms(branches)
+    branches = CircuitDynamics._transient_branches(circuit)
+    terms = CircuitDynamics._branch_terms(branches)
     # Device terminal voltage and current (compiled state) per hotspot.
     hs = [(name=d.name, s=srow[d.name], i=unknown["i:$(d.name)"],
            a=unknown["v:$(d.name)#hs"], b=get(unknown, "v:$(d.negative_node)", 0))
@@ -253,7 +255,7 @@ function _hotspot_result(circuit, c, r, setup, names, srow, unknown, kappa)
     for k in 2:N
         xm = (view(X, :, k-1) .+ view(X, :, k)) ./ 2
         vm = (values(k-1) .+ values(k)) ./ 2
-        p = _transient_power(terms, xm, vm)
+        p = CircuitDynamics._transient_power(terms, xm, vm)
         for h in hs
             p -= (vdev(k-1, h)+vdev(k, h))/2*(r.state[h.i, k-1]+r.state[h.i, k])/2
         end
@@ -261,11 +263,11 @@ function _hotspot_result(circuit, c, r, setup, names, srow, unknown, kappa)
     end
     keep = [findfirst(τ -> _td_close(τ, t), T) for t in time]
     any(isnothing, keep) && throw(CircuitSolveError("internal: hotspot output sample missing"))
-    stored = [_transient_energy(terms, view(X, :, k)) for k in keep]
+    stored = [CircuitDynamics._transient_energy(terms, view(X, :, k)) for k in keep]
     balance = stored .- stored[1] .- work[keep] .+ work[keep[1]]
     state = X[:, keep]
     currents = Dict{String,Vector{Float64}}(b.element.name => r.currents[b.element.name][keep]
-        for b in branches if _reports_current(b.element))
+        for b in branches if CircuitDynamics._reports_current(b.element))
     sources = Dict{String,Vector{Float64}}(l.name => r.sources[l.name][keep] for l in laws)
     resistance = Dict{String,Vector{Float64}}()
     normal = Dict{String,Vector{Bool}}()
@@ -330,10 +332,10 @@ end
 
 struct _NanowireKernel end
 
-@inline _nw_check_temperature(T) = _dvalue(T) > 0 ? one(T) : one(T)*NaN
+@inline _nw_check_temperature(T) = primal_value(T) > 0 ? one(T) : one(T)*NaN
 @inline function _nw_bath(w, T)
     B = _nw_loss(w, T)
-    x = _dvalue((T - w.bath_temperature)*B)
+    x = primal_value((T - w.bath_temperature)*B)
     isnan(x) || x >= 0 ||
         throw(ArgumentError("heat-loss law must transfer heat toward the bath"))
     return B

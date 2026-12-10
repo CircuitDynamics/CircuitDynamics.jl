@@ -1,4 +1,5 @@
 using CircuitDynamics
+using SuperconductingDevices
 using Printf
 
 if !isdefined(@__MODULE__, :NanowireCircuits)

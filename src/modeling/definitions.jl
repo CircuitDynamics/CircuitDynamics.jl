@@ -143,6 +143,21 @@ const _BUILTIN_FACTORIES = Dict{String,Function}()
 const _BUILTIN_NONLINEAR_FACTORIES = Dict{String,Function}()
 const _BUILTIN_DEVICE_FACTORIES = Dict{String,Function}()
 
+# Catalog models and trusted definitions provided by the packages in this
+# repository (lib/): an unknown model ID or definition from this table names
+# the package that provides it.
+const _PACKAGE_MODELS = Dict(
+    "nonlinear.josephson_rcsj" => "SuperconductingDevices",
+    "nonlinear.kinetic_inductor" => "SuperconductingDevices",
+    "rcsj" => "SuperconductingDevices",
+    "kinetic_inductor" => "SuperconductingDevices")
+
+function _package_hint(key)
+    package = get(_PACKAGE_MODELS, lowercase(string(key)), nothing)
+    package === nothing && return ""
+    return "; it is provided by $package.jl (run `using $package`)"
+end
+
 _catalog_value(x::NamedTuple) = Dict{String,Any}(string(k) => _catalog_value(v) for (k, v) in pairs(x))
 _catalog_value(x::AbstractVector) = Any[_catalog_value(v) for v in x]
 _catalog_value(x) = x

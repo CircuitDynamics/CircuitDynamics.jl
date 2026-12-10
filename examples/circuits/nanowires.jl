@@ -1,6 +1,7 @@
 module NanowireCircuits
 
 using CircuitDynamics
+using SuperconductingDevices
 
 """Illustrative compact-model detector; parameters are not a measured-device fit."""
 function snspd_circuit()

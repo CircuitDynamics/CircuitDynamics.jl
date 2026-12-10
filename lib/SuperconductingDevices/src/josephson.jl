@@ -20,24 +20,28 @@ function (k::_JosephsonKernel)(y)
 end
 
 """
+    JosephsonJunction(; critical_current=1e-6, resistance=1000, capacitance=1e-12,
+                      phi_bar=REDUCED_FLUX_QUANTUM)
+
 RCSJ: i=Ic*sin(delta)+v/R+C*vdot; v=phi_bar*deltadot.
 Phase is an actual radian unknown, not a voltage proxy. Stationary DC/AC and
 periodic HB select the stable zero-well branch |delta|<pi/2; HB is librating only.
 TD can traverse phase wells. This is not a pumped gain/noise model.
 """
 function JosephsonJunction(; phi_bar=REDUCED_FLUX_QUANTUM, kw...)
-    (; critical_current, resistance, capacitance) = _declared_values(_RCSJ_PARAMETERS, kw)
+    (; critical_current, resistance, capacitance) = declared_values(_RCSJ_PARAMETERS, kw)
     ic, r, c = critical_current, resistance, capacitance
-    phi = _check_real(phi_bar,"reduced flux quantum";minimum=0,strict=true)
+    phi = check_real(phi_bar,"reduced flux quantum";minimum=0,strict=true)
     phase = ConstitutiveQuantity("phase",:phase,:radian)
     kernel = _JosephsonKernel(ic,r,c,phi)
-    return BranchConstitutive([_nl_v(),_nl_i(),phase],[_nl_i(),_nl_v()],
-        [_nl_q(),_nl_flux()],c>0 ? [1,3] : [3],kernel;
+    return BranchConstitutive([_VOLTAGE,_CURRENT,phase],[_CURRENT,_VOLTAGE],
+        [_CHARGE,_FLUX],c>0 ? [1,3] : [3],kernel;
         energy_kernel=y->c*y[1]^2/2+phi*ic*(1-cos(y[3])),
         loss_kernel=y->y[1]^2/r,energy=:passive,validity=:librating_phase)
 end
+
 # Backend-neutral description for external HB backends (`hb_backend_descriptor`).
-function CircuitDynamics.hb_backend_descriptor(m::BranchConstitutive{<:_JosephsonKernel})
+function hb_backend_descriptor(m::BranchConstitutive{<:_JosephsonKernel})
     k = m.kernel
     return (; kind=:rcsj, critical_current=k.critical_current,
         resistance=k.resistance, capacitance=k.capacitance, phi_bar=k.phi_bar)
@@ -53,14 +57,14 @@ const _RCSJ_PARAMETERS = (
     resistance=(unit="ohm", default=1000.0, lower=0, strict_lower=true),
     capacitance=(unit="farad", default=1.0e-12, lower=0))
 
-# Catalog declaration (generates the TOML catalog entry; see `write_model_catalog`).
-_declare_catalog!(_catalog_rcsj, :main, "rcsj";
+# Catalog declaration (registered in `__init__`; see `write_model_catalog`).
+_declare_catalog!(_catalog_rcsj, "rcsj";
     id="nonlinear.josephson_rcsj", version=1,
     description="RCSJ with physical radian phase and reduced flux quantum",
     capabilities=["dc", "ac", "td", "hb"],
     validity="Stationary stable zero-well subcritical bias; HB librating zero-well only. TD may traverse wells. No pumped gain/noise claim.",
     energy="passive", noise="unsupported",
-    parameters=_parameter_table(_RCSJ_PARAMETERS),
+    parameters=parameter_table(_RCSJ_PARAMETERS),
 
     ports=[
         (name="branch", positive="p", negative="n")])

@@ -1,6 +1,7 @@
 module NonlinearSectionLineCircuit
 
 using CircuitDynamics
+using SuperconductingDevices
 using Printf
 
 """A source-free symmetric-pi LC section with one kinetic series branch per cell."""

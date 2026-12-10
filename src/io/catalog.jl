@@ -173,7 +173,7 @@ function _catalog_register!(registry, entry::AbstractDict, definitions)
     get(entry,"reducible",false) isa Bool ||
         throw(ArgumentError("model reducible metadata must be boolean"))
     factory = get(definitions, entry["definition"], nothing)
-    factory isa Function || throw(ArgumentError("unknown trusted model definition"))
+    factory isa Function || throw(ArgumentError("unknown trusted model definition" * _package_hint(entry["definition"])))
     parameters = ModelParameter[]
     for p in entry["parameters"]
         p isa AbstractDict || throw(ArgumentError("parameter tables require name, unit and default"))

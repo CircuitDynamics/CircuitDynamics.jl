@@ -1,0 +1,23 @@
+name = "SuperconductingDevices"
+uuid = "7e5cb1f8-f69f-4f8b-af23-a71da043e7de"
+authors = ["Torque El Dandachi"]
+version = "0.1.0"
+
+[deps]
+CircuitDynamics = "f4d8e93b-706e-4e50-a216-845ac83d7f13"
+StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
+
+[sources]
+CircuitDynamics = {path = "../.."}
+
+[compat]
+CircuitDynamics = "0.1"
+StaticArrays = "1"
+julia = "1.10"
+
+[extras]
+LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[targets]
+test = ["LinearAlgebra", "Test"]
