@@ -5,7 +5,7 @@ using SuperconductingDevices
 
 include(joinpath(@__DIR__, "api_groups.jl"))
 include(joinpath(@__DIR__, "seo.jl"))
-using .DocumentationSEO: STABLE_URL, SITE_DESCRIPTION, HTML_SIZE_LIMIT,
+using .DocumentationSEO: CANONICAL_URL, SITE_DESCRIPTION, HTML_SIZE_LIMIT,
     write_api_redirects, write_crawler_files, write_icon_links
 
 const PRETTY_URLS = get(ENV, "CI", "false") == "true"
@@ -24,7 +24,7 @@ makedocs(;
     authors="CircuitDynamics.jl contributors",
     format=Documenter.HTML(;
         prettyurls=PRETTY_URLS,
-        canonical=STABLE_URL,
+        canonical=CANONICAL_URL,
         description=SITE_DESCRIPTION,
         edit_link=nothing,
         repolink=nothing,
@@ -37,7 +37,7 @@ makedocs(;
         size_threshold_warn=200 * 1024,
         search_size_threshold_warn=768 * 1024,
     ),
-    repo=Documenter.Remotes.GitHub("itstorque", "CircuitDynamics.jl"),
+    repo=Documenter.Remotes.GitHub("CircuitDynamics", "CircuitDynamics.jl"),
     pages=[
         "Home" => "index.md",
         "Getting started" => "getting-started.md",
@@ -109,7 +109,7 @@ write_icon_links(joinpath(@__DIR__, "build"))
 
 if get(ENV, "DOCS_DEPLOY", "true") == "true"
     deploydocs(;
-        repo="github.com/itstorque/CircuitDynamics.jl",
+        repo="github.com/CircuitDynamics/CircuitDynamics.jl",
         devbranch="main",
         devurl="dev",
         versions=["stable" => "v^", "v#.#", "dev" => "dev"],

@@ -1,6 +1,10 @@
 module DocumentationSEO
 
-const STABLE_URL = "https://www.itstorque.com/CircuitDynamics.jl/stable/"
+# Canonical documentation location: canonical links, og:url, the sitemap and the
+# generated robots.txt all derive from this one URL. It points to `dev/` because
+# `stable/` exists only after the first tagged release; switch it to
+# "https://circuitdynamics.github.io/CircuitDynamics.jl/stable/" then (see docs/README.md).
+const CANONICAL_URL = "https://circuitdynamics.github.io/CircuitDynamics.jl/dev/"
 const SITE_DESCRIPTION = "CircuitDynamics.jl: Julia circuit and RF simulation with SPICE netlists, nonlinear device models, DC, AC, transient analysis, and harmonic balance."
 const HTML_SIZE_LIMIT = 300 * 1024
 
@@ -92,7 +96,7 @@ function write_api_redirects(build; prettyurls=true)
     return targets
 end
 
-function write_crawler_files(build; canonical=STABLE_URL, prettyurls=true)
+function write_crawler_files(build; canonical=CANONICAL_URL, prettyurls=true)
     isfile(joinpath(build, "index.html")) || error("Documentation homepage is missing: $build")
     urls = String[]
     for (directory, _, files) in walkdir(build), file in files

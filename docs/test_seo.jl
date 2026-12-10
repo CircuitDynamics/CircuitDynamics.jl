@@ -2,17 +2,23 @@ using Test
 using Documenter
 
 include(joinpath(@__DIR__, "seo.jl"))
-using .DocumentationSEO: STABLE_URL, SITE_DESCRIPTION, HTML_SIZE_LIMIT,
+using .DocumentationSEO: CANONICAL_URL, SITE_DESCRIPTION, HTML_SIZE_LIMIT,
     escape_xml, page_url, write_api_redirects, write_crawler_files, write_icon_links
 
+const DOCS_ROOT = "https://circuitdynamics.github.io/CircuitDynamics.jl/"
+# Version alias that must never appear in the generated crawler files.
+const OTHER_VERSION = endswith(CANONICAL_URL, "/dev/") ? "/stable/" : "/dev/"
+
 @testset "Documentation crawler output" begin
-    @test page_url(STABLE_URL, "index.html") == STABLE_URL
-    @test page_url(STABLE_URL, "examples/rc/index.html") == STABLE_URL * "examples/rc/"
-    @test page_url(STABLE_URL, "examples/rc.html") == STABLE_URL * "examples/rc.html"
-    @test page_url(STABLE_URL, "examples\\rc\\index.html") == STABLE_URL * "examples/rc/"
-    @test page_url(STABLE_URL, "index.html"; prettyurls=false) == STABLE_URL * "index.html"
-    @test page_url(STABLE_URL, "examples/index.html"; prettyurls=false) ==
-        STABLE_URL * "examples/index.html"
+    # The canonical base is one version alias of the GitHub Pages project site.
+    @test CANONICAL_URL in (DOCS_ROOT * "dev/", DOCS_ROOT * "stable/")
+    @test page_url(CANONICAL_URL, "index.html") == CANONICAL_URL
+    @test page_url(CANONICAL_URL, "examples/rc/index.html") == CANONICAL_URL * "examples/rc/"
+    @test page_url(CANONICAL_URL, "examples/rc.html") == CANONICAL_URL * "examples/rc.html"
+    @test page_url(CANONICAL_URL, "examples\\rc\\index.html") == CANONICAL_URL * "examples/rc/"
+    @test page_url(CANONICAL_URL, "index.html"; prettyurls=false) == CANONICAL_URL * "index.html"
+    @test page_url(CANONICAL_URL, "examples/index.html"; prettyurls=false) ==
+        CANONICAL_URL * "examples/index.html"
     @test escape_xml("&<>\"'") == "&amp;&lt;&gt;&quot;&apos;"
     @test HTML_SIZE_LIMIT == 300 * 1024
 
@@ -47,7 +53,7 @@ using .DocumentationSEO: STABLE_URL, SITE_DESCRIPTION, HTML_SIZE_LIMIT,
                     """)
                 makedocs(;
                     root, sitename="CircuitDynamics.jl", remotes=nothing,
-                    format=Documenter.HTML(; prettyurls, canonical=STABLE_URL,
+                    format=Documenter.HTML(; prettyurls, canonical=CANONICAL_URL,
                         description=SITE_DESCRIPTION, disable_git=true,
                         repolink=nothing, inventory_version="0.1.0",
                         size_threshold=HTML_SIZE_LIMIT),
@@ -72,11 +78,12 @@ using .DocumentationSEO: STABLE_URL, SITE_DESCRIPTION, HTML_SIZE_LIMIT,
                 @test read(topic, String) == topic_html
                 @test filesize(overview) <= HTML_SIZE_LIMIT
                 urls = write_crawler_files(build; prettyurls)
-                expected = sort([STABLE_URL * (prettyurls ? "" : "index.html"), STABLE_URL *
+                expected = sort([CANONICAL_URL * (prettyurls ? "" : "index.html"), CANONICAL_URL *
                     (prettyurls ? "examples/rc/" : "examples/rc.html"),
-                    STABLE_URL * (prettyurls ? "api/" : "api.html"),
-                    STABLE_URL * (prettyurls ? "api/spice/" : "api/spice.html")])
+                    CANONICAL_URL * (prettyurls ? "api/" : "api.html"),
+                    CANONICAL_URL * (prettyurls ? "api/spice/" : "api/spice.html")])
                 @test urls == expected
+                @test all(url -> startswith(url, CANONICAL_URL), urls)
                 sitemap = read(joinpath(build, "sitemap.xml"), String)
                 @test startswith(sitemap, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
                 @test occursin("xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\"", sitemap)
@@ -85,15 +92,17 @@ using .DocumentationSEO: STABLE_URL, SITE_DESCRIPTION, HTML_SIZE_LIMIT,
                     @test occursin("<loc>$url</loc>", sitemap)
                 end
                 @test !occursin("search", sitemap)
-                @test !occursin("/dev/", sitemap)
-                @test read(joinpath(build, "robots.txt"), String) ==
-                    "User-agent: *\nAllow: /\n\nSitemap: $(STABLE_URL)sitemap.xml\n"
+                @test !occursin(OTHER_VERSION, sitemap)
+                @test count("<loc>$(DOCS_ROOT)", sitemap) == length(expected)
+                robots = read(joinpath(build, "robots.txt"), String)
+                @test robots == "User-agent: *\nAllow: /\n\nSitemap: $(CANONICAL_URL)sitemap.xml\n"
+                @test !occursin(OTHER_VERSION, robots)
                 homepage = joinpath(build, "index.html")
                 html = read(homepage, String)
                 @test occursin("Simulate RC circuits with Julia and SPICE netlists.", html)
                 @test occursin("property=\"og:description\"", html)
-                @test occursin("property=\"og:url\" content=\"$(page_url(STABLE_URL, "index.html"; prettyurls))\"", html)
-                write(homepage, replace(html, STABLE_URL => STABLE_URL * "wrong/"))
+                @test occursin("property=\"og:url\" content=\"$(page_url(CANONICAL_URL, "index.html"; prettyurls))\"", html)
+                write(homepage, replace(html, CANONICAL_URL => CANONICAL_URL * "wrong/"))
                 @test_throws r"Canonical URL does not match" write_crawler_files(build; prettyurls)
                 write(homepage, replace(html, "name=\"description\"" => "name=\"missing\""))
                 @test_throws r"Missing static" write_crawler_files(build; prettyurls)

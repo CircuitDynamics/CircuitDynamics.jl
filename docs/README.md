@@ -1,9 +1,10 @@
 # Documentation sources
 
-The user manual is published at
-[stable](https://www.itstorque.com/CircuitDynamics.jl/stable/) and
-[development](https://www.itstorque.com/CircuitDynamics.jl/dev/) versions. The
-stable URL becomes available with the first non-prerelease version tag.
+The user manual is published on GitHub Pages at
+<https://circuitdynamics.github.io/CircuitDynamics.jl/>. The
+[development version](https://circuitdynamics.github.io/CircuitDynamics.jl/dev/)
+follows `main`. A `stable/` version is published with the first non-prerelease
+version tag; until then the site root redirects to `dev/`.
 
 ## Layout
 
@@ -27,7 +28,7 @@ From the repository root, prepare the documentation environment with the same
 dependencies as CI, then run the SEO tests and build:
 
 ```sh
-julia --project=docs -e 'using Pkg; Pkg.develop([PackageSpec(path="lib/RFNetworks"), PackageSpec(path=pwd()), PackageSpec(path="helpers/NetlistSchematics")]); Pkg.instantiate()'
+julia --project=docs -e 'using Pkg; Pkg.develop([PackageSpec(path="lib/RFNetworks"), PackageSpec(path=pwd()), PackageSpec(path="helpers/NetlistSchematics"), PackageSpec(path="lib/SuperconductingDevices")]); Pkg.instantiate()'
 julia --project=docs docs/test_seo.jl
 DOCS_DEPLOY=false CI=true julia --project=docs docs/make.jl
 ```
@@ -51,39 +52,60 @@ available. Page metadata and sitemap discovery do not depend on JavaScript.
 Documenter 1.20 or newer writes description and OpenGraph tags into the HTML
 head. `make.jl` sets a site-wide description, and each page's
 `@meta Description` supplies a page-specific one. The sitemap lists only
-canonical content pages, not search, assets, `/dev/` or versioned duplicates.
+canonical content pages under `CANONICAL_URL`, not search, assets or the
+duplicates in other version directories.
 
-## Releasing stable documentation
+## Canonical URLs and releasing stable documentation
 
-The canonical host is `www.itstorque.com`, matching the GitHub Pages custom
-domain. `deploydocs` uses `devurl="dev"` and
-`versions=["stable" => "v^", "v#.#", "dev" => "dev"]`, so `stable` follows the
-newest non-prerelease version tag.
+The manual is served by GitHub Pages from the `gh-pages` branch of
+[CircuitDynamics/CircuitDynamics.jl](https://github.com/CircuitDynamics/CircuitDynamics.jl)
+at `https://circuitdynamics.github.io/CircuitDynamics.jl/`. `deploydocs` uses
+`devurl="dev"` and `versions=["stable" => "v^", "v#.#", "dev" => "dev"]`, so
+`stable` follows the newest non-prerelease version tag and the root
+`index.html` redirects to the newest available version.
+
+`CANONICAL_URL` in `seo.jl` is the single base for canonical links,
+`og:url`, the sitemap and the generated `robots.txt`. No release is tagged yet,
+so it is `https://circuitdynamics.github.io/CircuitDynamics.jl/dev/` and every
+version's canonical links point to the matching `dev/` page.
+
+> **On the first tagged release, switch the canonical base to `stable/`:** set
+> `CANONICAL_URL = "https://circuitdynamics.github.io/CircuitDynamics.jl/stable/"`
+> in `seo.jl` (`test_seo.jl` accepts either alias) and update the sitemap entry
+> of the organization `robots.txt` (step 3).
 
 1. Merge the documentation changes and publish a semantic version tag (for
    example `v0.1.0`) on the release commit. The docs workflow runs for `v*`
    tags, deploys that version and updates the stable alias.
-2. Check that the [stable homepage](https://www.itstorque.com/CircuitDynamics.jl/stable/)
-   and [stable sitemap](https://www.itstorque.com/CircuitDynamics.jl/stable/sitemap.xml)
+2. Check that the [stable homepage](https://circuitdynamics.github.io/CircuitDynamics.jl/stable/)
+   and [stable sitemap](https://circuitdynamics.github.io/CircuitDynamics.jl/stable/sitemap.xml)
    return HTTP 200 (CI checks this after non-prerelease tag deployments).
-   Canonical links of development and versioned pages point to the matching
-   stable page.
-3. Allow crawling in the host-root `https://www.itstorque.com/robots.txt`,
-   preserving rules needed by other sites on the host:
+   After the switch above, canonical links of development and versioned pages
+   point to the matching stable page.
+3. Crawlers read `robots.txt` only from the host root,
+   `https://circuitdynamics.github.io/robots.txt`, which is served by the
+   organization site repository
+   [CircuitDynamics/circuitdynamics.github.io](https://github.com/CircuitDynamics/circuitdynamics.github.io)
+   together with the host-root `/sitemap.xml`. The `robots.txt` that this build
+   writes into each version directory is not read by crawlers. The host-root
+   file must allow crawling and reference this package's sitemap at the
+   canonical base, preserving the entries of the other organization packages:
 
    ```text
    User-agent: *
    Allow: /
 
-   Sitemap: https://www.itstorque.com/CircuitDynamics.jl/stable/sitemap.xml
+   Sitemap: https://circuitdynamics.github.io/CircuitDynamics.jl/dev/sitemap.xml
    ```
 
-   Crawlers read only the host-root file; the generated `/stable/robots.txt`
-   is not sufficient. Do not disallow `/dev/`, because crawlers need to read
-   its canonical links.
-4. Verify the domain in Google Search Console, submit the stable sitemap and
-   inspect the stable homepage and one tutorial.
+   After the switch to `stable/`, replace `dev/sitemap.xml` with
+   `stable/sitemap.xml` there. Do not disallow `/dev/`, because crawlers need
+   to read the canonical links of its pages.
+4. Verify the site in Google Search Console, submit the canonical sitemap and
+   inspect the homepage and one tutorial.
 
-After the stable URLs resolve, point the repository's **About / Website**
-field to the stable homepage. Repository settings, release tags and search
-console changes require maintainer access and are not performed by the build.
+Point the repository's **About / Website** field to
+`https://circuitdynamics.github.io/CircuitDynamics.jl/`, which follows the
+newest version. Repository settings, release tags, the organization site and
+search console changes require maintainer access and are not performed by the
+build.
