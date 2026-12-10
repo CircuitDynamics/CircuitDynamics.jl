@@ -25,8 +25,32 @@ jobs:
         with:
           version: ${{ matrix.julia-version }}
       - uses: julia-actions/cache@v2
+      # lib/RFNetworks is resolved through [sources] on Julia 1.11+; Julia 1.10 needs it developed.
+      - name: Develop lib/RFNetworks
+        run: julia --project=. --startup-file=no -e 'using Pkg; Pkg.develop(path="lib/RFNetworks")'
       - uses: julia-actions/julia-buildpkg@v1
       - uses: julia-actions/julia-runtest@v1
+
+  rfnetworks:
+    name: RFNetworks tests (Julia ${{ matrix.julia-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        julia-version: ['1.10', '1.11', '1.12']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: ${{ matrix.julia-version }}
+      - uses: julia-actions/cache@v2
+      - uses: julia-actions/julia-buildpkg@v1
+        with:
+          project: lib/RFNetworks
+      - uses: julia-actions/julia-runtest@v1
+        with:
+          project: lib/RFNetworks
 
   threads:
     # Threaded paths (sweep, AC chunks, TD kernels/samples, HB samples) must be
@@ -40,6 +64,9 @@ jobs:
         with:
           version: '1.11'
       - uses: julia-actions/cache@v2
+      # lib/RFNetworks is resolved through [sources] on Julia 1.11+; Julia 1.10 needs it developed.
+      - name: Develop lib/RFNetworks
+        run: julia --project=. --startup-file=no -e 'using Pkg; Pkg.develop(path="lib/RFNetworks")'
       - uses: julia-actions/julia-buildpkg@v1
       - name: Threaded test files
         run: |
@@ -66,7 +93,7 @@ jobs:
           version: '1.11'
       - uses: julia-actions/cache@v2
       - name: Instantiate test/optional with this checkout
-        run: julia --project=test/optional --startup-file=no -e 'using Pkg; Pkg.develop(PackageSpec(path=pwd())); Pkg.instantiate()'
+        run: julia --project=test/optional --startup-file=no -e 'using Pkg; Pkg.develop([PackageSpec(path="lib/RFNetworks"), PackageSpec(path=pwd())]); Pkg.instantiate()'
       - name: Linear backends (Symbolics, SciMLBase)
         run: julia --project=test/optional --startup-file=no test/optional/linear_backends.jl
       - name: SciML nonlinear DAE
@@ -90,7 +117,7 @@ jobs:
         env:
           JULIA_PKG_PRECOMPILE_AUTO: '0'
         run: |
-          julia --project=. --startup-file=no -e 'using Pkg; Pkg.instantiate()'
+          julia --project=. --startup-file=no -e 'using Pkg; Pkg.develop(path="lib/RFNetworks"); Pkg.instantiate()'
           julia --project=benchmark/josephson_circuits/josephson_env --startup-file=no -e 'using Pkg; Pkg.instantiate()'
           julia --compiled-modules=existing --compile=min -O0 --project=benchmark/josephson_circuits/josephson_env --startup-file=no test/josephson/reject_legacy.jl
 
@@ -104,6 +131,9 @@ jobs:
         with:
           version: '1.11'
       - uses: julia-actions/cache@v2
+      # lib/RFNetworks is resolved through [sources] on Julia 1.11+; Julia 1.10 needs it developed.
+      - name: Develop lib/RFNetworks
+        run: julia --project=. --startup-file=no -e 'using Pkg; Pkg.develop(path="lib/RFNetworks")'
       - uses: julia-actions/julia-buildpkg@v1
       - name: Worked examples
         run: |

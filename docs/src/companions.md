@@ -1,8 +1,39 @@
 # Companion packages
 
 ```@meta
-Description = "Extend CircuitDynamics.jl with NetlistSchematics.jl for SPICE-to-SVG schematics, CircuitDynamicsGPU.jl for GPU circuit simulation and PortEmbedCertificates.jl for certified error bounds on S-parameter transients."
+Description = "The RFNetworks.jl network layer in the CircuitDynamics.jl repository, and companion packages: NetlistSchematics.jl for SPICE-to-SVG schematics, CircuitDynamicsGPU.jl for GPU circuit simulation and PortEmbedCertificates.jl for certified error bounds on S-parameter transients."
 ```
+
+## Packages in this repository
+
+The repository contains two packages that are installed and loaded together:
+
+| Package | Path | Contents |
+|---|---|---|
+| CircuitDynamics.jl | repository root | circuit compilation, analyses, devices, model reduction and circuit-level RF embeddings |
+| RFNetworks.jl | `lib/RFNetworks` | [`Network`](@ref) data, S/Z/Y/T conversions, connections, ideal media, Touchstone files, noise networks and vector fitting; depends only on standard libraries |
+
+CircuitDynamics.jl depends on RFNetworks.jl and re-exports its complete public
+API, so `using CircuitDynamics` provides every name documented under
+[RF networks and vector fitting](rf-networks.md) and [Noise analysis](noise.md).
+RFNetworks.jl can also be used on its own with `using RFNetworks`. Neither
+package is registered yet; install RFNetworks.jl from its subdirectory before
+CircuitDynamics.jl:
+
+```julia
+using Pkg
+Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl", subdir="lib/RFNetworks")
+Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl")
+```
+
+In a clone of the repository, Julia 1.11 and newer find `lib/RFNetworks`
+through the `[sources]` section of `Project.toml`. Julia 1.10 does not support
+`[sources]`, so develop the sub-package explicitly before instantiating:
+`julia --project=. -e 'using Pkg; Pkg.develop(path="lib/RFNetworks"); Pkg.instantiate()'`.
+RFNetworks.jl has its own test suite:
+`julia --project=lib/RFNetworks -e 'using Pkg; Pkg.test()'`.
+
+## Separately loaded packages
 
 Three separately loaded packages extend CircuitDynamics.jl. NetlistSchematics.jl
 and CircuitDynamicsGPU.jl are in the repository's `helpers/` folder;
@@ -14,7 +45,7 @@ depend on any of them.
 
 ![How the packages relate](assets/ecosystem.svg)
 
-## NetlistSchematics.jl
+### NetlistSchematics.jl
 
 A dependency-free helper that converts a **SPICE netlist to an SVG schematic**. It
 does not simulate, evaluate expressions or call LTspice, and it is independent of
@@ -49,7 +80,7 @@ Other entry points are `circuit_graph`, `write_svg`, `netlist_to_svg` and
 `read_netlist`; see the package
 [README](https://github.com/itstorque/CircuitDynamics.jl/blob/main/helpers/NetlistSchematics/README.md).
 
-## CircuitDynamicsGPU.jl
+### CircuitDynamicsGPU.jl
 
 A separately loaded simulation package for existing CircuitDynamics.jl netlists and
 model assemblies, running on Metal (Apple Silicon), CUDA or the CPU through
@@ -87,7 +118,7 @@ because it requires GPU hardware. See the package
 [README](https://github.com/itstorque/CircuitDynamics.jl/blob/main/helpers/CircuitDynamicsGPU/README.md)
 for details.
 
-## PortEmbedCertificates.jl
+### PortEmbedCertificates.jl
 
 [PortEmbedCertificates.jl](https://github.com/itstorque/PortEmbedCertificates.jl)
 computes **certified time-domain error bounds for circuit simulations that embed
@@ -112,10 +143,11 @@ adapter is a package extension that loads when both packages are present. The
 bounds are conditional on the recorded assumptions and cover supported linear
 embeddings and exact-delay cases only; nonlinear circuits and arbitrary or
 uncertain delays are not supported. The package requires Julia 1.11 or newer.
-Both packages are unregistered:
+The packages are unregistered:
 
 ```julia
 using Pkg
+Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl", subdir="lib/RFNetworks")
 Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl")
 Pkg.add(url="https://github.com/itstorque/PortEmbedCertificates.jl")
 ```

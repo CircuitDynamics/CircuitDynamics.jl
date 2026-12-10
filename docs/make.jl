@@ -1,5 +1,6 @@
 using Documenter
 using CircuitDynamics
+using RFNetworks
 
 include(joinpath(@__DIR__, "api_groups.jl"))
 include(joinpath(@__DIR__, "seo.jl"))
@@ -12,9 +13,10 @@ const PRETTY_URLS = get(ENV, "CI", "false") == "true"
 include(joinpath(@__DIR__, "diagrams", "build.jl"))
 
 DocMeta.setdocmeta!(CircuitDynamics, :DocTestSetup, :(using CircuitDynamics); recursive=true)
+DocMeta.setdocmeta!(RFNetworks, :DocTestSetup, :(using CircuitDynamics); recursive=true)
 
 makedocs(;
-    modules=[CircuitDynamics],
+    modules=[CircuitDynamics, RFNetworks],
     sitename="CircuitDynamics.jl",
     authors="CircuitDynamics.jl contributors",
     format=Documenter.HTML(;

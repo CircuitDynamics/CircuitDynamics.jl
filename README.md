@@ -40,18 +40,38 @@ Julia 1.10 or newer is required (CI tests 1.10, 1.11 and 1.12).
 ```sh
 git clone https://github.com/itstorque/CircuitDynamics.jl
 cd CircuitDynamics.jl
-julia --project=. -e 'using Pkg; Pkg.instantiate()'
+julia --project=. -e 'using Pkg; Pkg.develop(path="lib/RFNetworks"); Pkg.instantiate()'
 ```
 
-To use it from another project:
-`using Pkg; Pkg.develop(path="/path/to/CircuitDynamics.jl")`. Precompilation
-takes about two minutes; afterwards `using CircuitDynamics` takes about 1.5 s
+The RF network layer is the sub-package [`lib/RFNetworks`](lib/RFNetworks/README.md)
+(see [Packages in this repository](#packages-in-this-repository)). Julia 1.11
+and newer locate it through the `[sources]` entry of `Project.toml`; Julia 1.10
+does not read `[sources]` and needs the explicit `Pkg.develop` above, which is
+harmless on newer versions. Neither package is registered yet. To install both
+from GitHub, add RFNetworks first:
+`using Pkg; Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl", subdir="lib/RFNetworks"); Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl")`.
+To use a local checkout from another project, develop both:
+`Pkg.develop([PackageSpec(path="/path/to/CircuitDynamics.jl/lib/RFNetworks"), PackageSpec(path="/path/to/CircuitDynamics.jl")])`.
+Precompilation takes about two minutes; afterwards `using CircuitDynamics` takes about 1.5 s
 and the precompiled analyses return their first results in well under a
-second. Runtime dependencies are FFTW, ForwardDiff, KLU, Krylov,
+second. Runtime dependencies are RFNetworks, FFTW, ForwardDiff, KLU, Krylov,
 PrecompileTools, StaticArrays and standard libraries; Symbolics, SciMLBase and
 the JosephsonCircuits HB backend are optional package extensions. The
 [JosephsonCircuits backend guide](docs/src/josephson-backend.md) describes the
 supported upstream revision and automatic lowering of compatible HB problems.
+
+### Packages in this repository
+
+| Package | Path | Contents |
+|---|---|---|
+| CircuitDynamics | [`.`](Project.toml) | circuit compilation, analyses, devices, reduction and the circuit-level RF embeddings |
+| [RFNetworks](lib/RFNetworks/README.md) | [`lib/RFNetworks`](lib/RFNetworks) | `Network` data, S/Z/Y/T conversions, connections, ideal media, Touchstone files, noise networks and vector fitting; standard libraries only |
+
+`using CircuitDynamics` re-exports the complete RFNetworks API, so code written
+for either package works unchanged with `using CircuitDynamics`. RFNetworks can
+also be used on its own (`using RFNetworks`) without loading the circuit
+simulator. The separately loaded [companion packages](#companion-packages) are
+listed below.
 
 ## Quick start: a SPICE deck
 
@@ -252,8 +272,10 @@ The third has its own repository:
   around the CircuitDynamics transient result that is guaranteed under those
   assumptions, or refuses when the requested accuracy cannot be proved. Its
   CircuitDynamics adapter loads as a package extension when both packages
-  are present. Both packages are unregistered; on Julia 1.11 or newer,
-  install them with `Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl")` and
+  are present. The packages are unregistered; on Julia 1.11 or newer,
+  install them with
+  `Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl", subdir="lib/RFNetworks")`,
+  `Pkg.add(url="https://github.com/itstorque/CircuitDynamics.jl")` and
   `Pkg.add(url="https://github.com/itstorque/PortEmbedCertificates.jl")`.
 
 All three are at version 0.1 and under active development. A command-line entry
@@ -264,12 +286,14 @@ point and a system-image recipe are in [`app/`](app/README.md).
 ```sh
 OPENBLAS_NUM_THREADS=1 julia --project=. -e 'using Pkg; Pkg.test()'   # about 15 minutes
 julia -t 4 --project=. test/performance/threading.jl                  # threaded paths
+julia --project=lib/RFNetworks -e 'using Pkg; Pkg.test()'              # RFNetworks, about 1 minute
 ```
 
-The suite covers analytic circuit identities, SPICE-model physics,
+The CircuitDynamics suite covers analytic circuit identities, SPICE-model physics,
 finite-difference Jacobians, LTspice-generated fixtures and golden waveforms,
 scaling and allocation gates, the worked examples and the code blocks of this
-README and of several manual pages. Optional-extension tests use the separate
+README and of several manual pages; the network, Touchstone, network-noise and
+vector-fitting tests are the RFNetworks suite. Optional-extension tests use the separate
 environment in `test/optional/` (see [`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
 Wall-clock assertions (speed ratios, scaling exponents, time limits) run only on
 Apple Silicon macOS outside CI, or wherever `CIRCUITDYNAMICS_TIMING_TESTS=1` is
@@ -283,8 +307,9 @@ allocation checks always run.
 | [`src/modeling`](src/modeling) | authoring frontends, IR types, assembly, compilation, validation |
 | [`src/analysis`](src/analysis) | DC, AC, transient, harmonic balance, noise, sweeps |
 | [`src/core`](src/core) | sparse linear solves, evaluators, precompile workloads |
-| [`src/io`](src/io) | Touchstone, netlists, SPICE decks, `.raw` files |
-| [`src/reduction`](src/reduction), [`src/rf`](src/rf) | reduction; RF linear blocks and vector fitting |
+| [`src/io`](src/io) | netlists, SPICE decks, `.raw` files |
+| [`src/reduction`](src/reduction), [`src/rf`](src/rf) | reduction; RF linear blocks and circuit realizations of fitted models |
+| [`lib/RFNetworks`](lib/RFNetworks/README.md) | the RFNetworks sub-package: networks, Touchstone, network noise, vector fitting |
 | [`models`](models) | device implementations and versioned catalogs |
 | [`test`](test), [`benchmark`](benchmark), [`examples`](examples) | tests, benchmark scripts, examples |
 | [`docs`](docs/README.md) | manual sources, [benchmark records](docs/benchmarks/README.md) and [design records](docs/design/README.md) |

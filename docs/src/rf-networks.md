@@ -4,6 +4,14 @@
 Description = "N-port RF network analysis in Julia: S/Z/Y/T conversions, complex reference impedances, cascade and connect, media, Touchstone files and passive vector fitting."
 ```
 
+The network layer described on this page is the
+[RFNetworks](companions.md#Packages-in-this-repository) package, developed in
+this repository under `lib/RFNetworks` and re-exported by CircuitDynamics.jl:
+`using CircuitDynamics` provides every function below, and `using RFNetworks`
+provides the same network functions without loading the circuit simulator.
+Embedding networks in circuits ([`LinearBlock`](@ref), [`netlist_network`](@ref),
+`state_space(model; block=true)`) requires CircuitDynamics.jl.
+
 The RF layer follows the conventions of [scikit-rf](https://github.com/scikit-rf/scikit-rf)
 for network parameters, media and Touchstone files, with one deliberate
 difference: S-parameters are indexed **`s[output_port, input_port, frequency]`**

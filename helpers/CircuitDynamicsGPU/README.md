@@ -20,6 +20,7 @@ In your own Julia environment:
 
 ```julia
 using Pkg
+Pkg.develop(path="/absolute/path/to/CircuitDynamics.jl/lib/RFNetworks")  # needed on Julia 1.10
 Pkg.develop(path="/absolute/path/to/CircuitDynamics.jl")
 Pkg.develop(path="/absolute/path/to/CircuitDynamics.jl/helpers/CircuitDynamicsGPU")
 Pkg.add("Metal")  # Apple Silicon; use CUDA instead for an NVIDIA GPU
