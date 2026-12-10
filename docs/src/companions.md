@@ -46,6 +46,68 @@ code stays in this repository, and their full API is documented in this manual:
 | RFNetworks.jl | `lib/RFNetworks` in CircuitDynamics.jl | [CircuitDynamics/RFNetworks.jl](https://github.com/CircuitDynamics/RFNetworks.jl) | [circuitdynamics.github.io/RFNetworks.jl](https://circuitdynamics.github.io/RFNetworks.jl/) |
 | SuperconductingDevices.jl | `lib/SuperconductingDevices` in CircuitDynamics.jl | [CircuitDynamics/SuperconductingDevices.jl](https://github.com/CircuitDynamics/SuperconductingDevices.jl) | [circuitdynamics.github.io/SuperconductingDevices.jl](https://circuitdynamics.github.io/SuperconductingDevices.jl/) |
 
+### RFNetworks.jl
+
+The **sampled RF network layer**: measured or computed multiport data on a
+frequency grid, independent of any circuit. It holds the `Network` type
+(`s[output, input, frequency]` with per-port reference impedances and power,
+pseudo or traveling waves), S/Z/Y/T conversions and renormalization,
+`cascade`/`connect`/`terminate`, ideal media, Touchstone 1.x files, correlated
+network noise and vector fitting to rational models.
+
+It is a separate package because this layer has no dependency on circuit
+compilation or the solvers: it depends only on Julia's standard libraries, so
+S-parameter post-processing, de-embedding or fitting scripts can use it without
+loading the simulator. CircuitDynamics.jl builds on
+it and re-exports it, so nothing changes for `using CircuitDynamics`. The circuit
+side, which embeds networks in netlists and harmonic balance, realizes rational fits
+as `LinearBlock`/`LinearStateSpaceBlock` elements and reduces ports of compiled
+circuits, stays in CircuitDynamics.jl.
+
+```@example rfnetworks
+using RFNetworks
+
+f = Frequency(0.1, 10, 201; unit=:GHz)
+line = transmission_line(f, x -> 2pi * im * x / 3e8, 50, 0.03)
+chain = cascade(attenuator(f, 3), line)
+maximum(abs, s_db(chain)[2, 1, :])    # worst-case |S21| in dB
+```
+
+Full API: [RF networks and vector fitting](rf-networks.md) and
+[Noise analysis](noise.md).
+
+### SuperconductingDevices.jl
+
+The **superconducting device library**: the RCSJ Josephson junction, the
+kinetic inductor, lumped and distributed nanowire, SNSPD and nTron models, and
+hotspot and moving-boundary models for transient analysis. Loading the package
+registers its models in the CircuitDynamics.jl model catalog, so SPICE decks and
+`run_netlist` can use them (for example `X1 a 0 nonlinear.josephson_rcsj`); a deck
+that references them without the package fails with a message naming it.
+
+It is a separate package so that circuit users who do not need superconducting
+physics do not load, precompile or test it, and so that the models can evolve on
+their own schedule. It is also the reference example of an external model
+library. It is written against the public CircuitDynamics.jl model API
+(`BranchConstitutive`, `TerminalDevice`, transient events) and the documented
+extension points `register_catalog_model!` and
+`CircuitDynamics.hb_backend_descriptor`. Generic support for phase variables,
+harmonic balance and the JosephsonCircuits backend stays in CircuitDynamics.jl.
+
+```@example superconducting
+using CircuitDynamics, SuperconductingDevices
+
+registry = load_model_catalog()
+jj = instantiate_model(registry, "nonlinear.josephson_rcsj", "xjj";
+    parameters=Dict("critical_current" => 2e-6), ports=Dict("branch" => ("a", "0")))
+circuit = compile_models(ModelAssembly(registry, parse_netlist("I1 0 a DC 1u"); instances=[jj]))
+op = solve_dc(circuit)
+op.state[findfirst(==("xjj.phase"), circuit.unknown_names)]   # asin(1 µA / 2 µA) = π/6
+```
+
+Full API: [SuperconductingDevices.jl](superconducting.md) and
+[Superconducting nanowires](nanowires.md).
+
 ## Separately loaded packages
 
 Three separately loaded packages extend CircuitDynamics.jl. The code of
